@@ -1,0 +1,1813 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""影刀 RPA 子流程定点定位与无损 AST 解包工具。
+
+仅使用 Python 3.8+ 标准库，面向单子流程定点提取：
+1. 支持 `--file <processN.py>` 或 `--project <影刀目录> --name "<中文子流程名>"` 定点切入，绝不全盘盲扫无关流程；
+2. 深度解析 Python AST，提取出入参契约、全局变量读写、紧凑业务步骤摘要与语义陷阱提示；
+3. 自动递归追踪同应用辅助子流程（`xbot_visual.process.run(process="processM")`，带防环保护）；
+4. 定点反解 `xbot_extensions` 扩展指令中文名称、出入参与依赖；
+5. 穿透 `lambda`、字符串拼接、f-string 与前文变量定义，无损提取并多层递归解码 100KB+ `rest_request` 报文与百列 `rpt_config`，自动扫描抓包硬编码隐患，支持 `--dump-payloads` 独立落盘；
+6. 按需从同目录 `selectorsV2.xml` 提取被引用的 UI 选择器定义。
+"""
+
+import argparse
+import ast
+import difflib
+import html
+import json
+import os
+import re
+import sys
+import urllib.parse
+import warnings
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8")
+
+
+# 抓包瞬态参数或租户硬编码正则模式（纯通用规则，不含任何业务样本常量）
+_RE_HARDCODED_TS = re.compile(
+    r"(?:^|[?&\s])(?P<key>ts___|ts|_t|_timestamp|timestamp)=(?P<val>\d{10,13})(?=$|[&\s\"'])"
+)
+_RE_HARDCODED_ID = re.compile(
+    r"(?:^|[?&\s])(?P<key>owner_co_id|authorize_co_id|co_id|company_id|shop_id|seller_id|member_id|wms_co_id)=(?P<val>\d{4,})(?=$|[&\s\"'])"
+)
+_RE_HARDCODED_PAGE_CNT = re.compile(
+    r"(?:^|[?&])(?P<key>dataPageCount)=(?P<val>\d{3,})(?=$|&)"
+)
+_RE_HARDCODED_VIEWSTATE = re.compile(
+    r"(?:^|[?&])(?P<key>__VIEWSTATE)=(?P<val>(?:/wEP|%2FwEP)[A-Za-z0-9+/=%_-]{16,})(?=$|&)"
+)
+_RE_UNQUOTED_PLACEHOLDER_IN_JSON = re.compile(
+    r'(?<=[:\[,])(\s*)(\{\{[^{}"]+\}\})(?=\s*[,\]\}])'
+)
+
+
+@dataclass
+class VarBinding:
+    """记录函数内局部变量的符号来源与可选静态字符串模板。"""
+
+    name: str
+    origin_expr: str
+    template_str: Optional[str] = None
+    lineno: int = 0
+
+
+def _read_json_file(path: Path) -> Any:
+    """以 UTF-8（兼容 BOM）安全读取 JSON 文件。"""
+    text = path.read_text(encoding="utf-8-sig")
+    return json.loads(text)
+
+
+def _normalize_flow_name(text: str) -> str:
+    """统一中英文括号与首尾空白，辅助名称近似比对。"""
+    return (
+        text.strip()
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace("—", "-")
+        .replace("＿", "_")
+    )
+
+
+def _resolve_robot_and_project_dir(project_arg: Path) -> Tuple[Path, Path]:
+    """兼容传入影刀工程根目录或 `xbot_robot` 子目录。"""
+    p = project_arg.resolve()
+    if (p / "xbot_robot" / "package.json").is_file():
+        return p, p / "xbot_robot"
+    if (p / "package.json").is_file():
+        project_root = p.parent if p.name == "xbot_robot" else p
+        return project_root, p
+    raise FileNotFoundError(
+        f"未找到影刀流程清单 package.json（已检查 '{p / 'xbot_robot' / 'package.json'}' 与 '{p / 'package.json'}'）"
+    )
+
+
+def _locate_flow_by_name(
+    project_arg: Path, target_name: str
+) -> Tuple[Path, Path, Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """仅读取 `xbot_robot/package.json` 定点查找目标中文流程名。
+
+    返回: `(project_root, robot_dir, matched_flow_or_None, candidate_flows)`
+    """
+    project_root, robot_dir = _resolve_robot_and_project_dir(project_arg)
+    pkg_data = _read_json_file(robot_dir / "package.json")
+    flows: List[Dict[str, Any]] = pkg_data.get("flows", []) if isinstance(pkg_data, dict) else []
+
+    query = target_name.strip()
+    norm_query = _normalize_flow_name(query)
+
+    # 1. 精确匹配中文名或文件名
+    for flow in flows:
+        fname = str(flow.get("name", "")).strip()
+        fcode = str(flow.get("filename", "")).strip()
+        if fname == query or fcode == query or f"{fcode}.py" == query:
+            return project_root, robot_dir, flow, []
+
+    # 2. 全半角括号归一化精确匹配（唯一命中时直接采用）
+    norm_matches = [
+        flow for flow in flows if _normalize_flow_name(str(flow.get("name", ""))) == norm_query
+    ]
+    if len(norm_matches) == 1:
+        return project_root, robot_dir, norm_matches[0], []
+
+    # 3. 构造模糊候选列表（绝不扫描源码文件）
+    scored: List[Tuple[float, Dict[str, Any]]] = []
+    for flow in flows:
+        fname = str(flow.get("name", "")).strip()
+        fcode = str(flow.get("filename", "")).strip()
+        if not fname or fname == "main":
+            continue
+        norm_fname = _normalize_flow_name(fname)
+        ratio = difflib.SequenceMatcher(None, norm_query.lower(), norm_fname.lower()).ratio()
+        if norm_query.lower() in norm_fname.lower() or norm_fname.lower() in norm_query.lower():
+            ratio += 0.5
+        if ratio >= 0.35:
+            scored.append((ratio, flow))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    candidates = [item[1] for item in scored[:10]]
+    if not candidates:
+        candidates = [f for f in flows if f.get("filename") != "main"][:10]
+    return project_root, robot_dir, None, candidates
+
+
+def _get_dotted_name(node: ast.AST) -> str:
+    """提取 AST 属性链或标识符的点分名称，如 `xbot_visual.web_service.rest_request`。"""
+    parts: List[str] = []
+    curr = node
+    while isinstance(curr, ast.Attribute):
+        parts.append(curr.attr)
+        curr = curr.value
+    if isinstance(curr, ast.Name):
+        parts.append(curr.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _short_unparse(node: Optional[ast.AST], max_len: int = 120) -> str:
+    """安全将 AST 节点反解为简短可读表达式（兼容 Python 3.8+）。"""
+    if node is None:
+        return "None"
+    if hasattr(ast, "unparse"):
+        try:
+            text = ast.unparse(node)
+        except Exception:
+            text = ast.dump(node)
+    else:
+        text = _fallback_unparse(node)
+    text = " ".join(text.split())
+    if len(text) > max_len:
+        return text[: max_len - 3] + "..."
+    return text
+
+
+def _parse_ast_quiet(source: str, filename: str) -> ast.Module:
+    """静默解析 Python AST，屏蔽被检旧代码中的反斜杠转义 SyntaxWarning。"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return ast.parse(source, filename=filename)
+
+
+def _unwrap_slice(slice_node: ast.AST) -> ast.AST:
+    """兼容 Python 3.8 `ast.Index` 与 Python 3.9+ 直接节点下标。"""
+    index_cls = getattr(ast, "Index", None)
+    if index_cls is not None and isinstance(slice_node, index_cls):
+        return slice_node.value  # type: ignore[attr-defined]
+    return slice_node
+
+
+def _fallback_unparse(node: ast.AST) -> str:
+    """Python 3.8 无 `ast.unparse` 时的轻量降级序列化。"""
+    if isinstance(node, ast.Constant):
+        return repr(node.value)
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return f"{_fallback_unparse(node.value)}.{node.attr}"
+    if isinstance(node, ast.Subscript):
+        slc = _unwrap_slice(node.slice)
+        return f"{_fallback_unparse(node.value)}[{_fallback_unparse(slc)}]"
+    if isinstance(node, ast.Lambda):
+        return _fallback_unparse(node.body)
+    if isinstance(node, ast.Call):
+        fn = _fallback_unparse(node.func)
+        args = [_fallback_unparse(a) for a in node.args]
+        kws = [f"{k.arg}={_fallback_unparse(k.value)}" for k in node.keywords if k.arg]
+        return f"{fn}({', '.join(args + kws)})"
+    return ast.dump(node)
+
+
+def _get_kwarg(call: ast.Call, name: str) -> Optional[ast.AST]:
+    """获取函数调用中的指定关键字参数 AST 节点。"""
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _extract_block_meta(call: ast.Call) -> Optional[Tuple[str, int, str]]:
+    """提取影刀 `_block=("流程名", 行序号, "积木名称")` 元信息。"""
+    blk = _get_kwarg(call, "_block")
+    if isinstance(blk, ast.Tuple) and len(blk.elts) >= 3:
+        vals = [e.value if isinstance(e, ast.Constant) else None for e in blk.elts[:3]]
+        if isinstance(vals[0], str) and isinstance(vals[2], str):
+            idx = int(vals[1]) if isinstance(vals[1], (int, float)) else 0
+            return vals[0], idx, vals[2]
+    return None
+
+
+def _flatten_add_chain(node: ast.BinOp) -> List[ast.AST]:
+    """迭代展开左递归 `a + b + c` 拼接链，避免超长表达式触发递归栈溢出。"""
+    items: List[ast.AST] = []
+    curr: ast.AST = node
+    while isinstance(curr, ast.BinOp) and isinstance(curr.op, ast.Add):
+        items.append(curr.right)
+        curr = curr.left
+    items.append(curr)
+    items.reverse()
+    return items
+
+
+def _eval_template(
+    node: Optional[ast.AST],
+    sym_table: Dict[str, VarBinding],
+    used_vars: Optional[Dict[str, str]] = None,
+    strict_static: bool = False,
+) -> Optional[str]:
+    """将 AST 表达式求值为无损字符串模板，动态变量统一表示为 `{{变量名}}`。
+
+    支持穿透：
+    - `lambda: ...`
+    - `xbot_visual.sh_str(...)` / `str(...)`
+    - `+` 字符串拼接链
+    - f-string (`ast.JoinedStr`)
+    - 同函数前文已赋值的字符串模板变量
+    """
+    if node is None:
+        return None
+    while isinstance(node, ast.Lambda):
+        node = node.body
+
+    if isinstance(node, ast.Constant):
+        if node.value is None:
+            return "" if not strict_static else None
+        if isinstance(node.value, str):
+            return node.value
+        if isinstance(node.value, (int, float, bool)):
+            return None if strict_static else str(node.value)
+        return None
+
+    if isinstance(node, ast.Name):
+        vname = node.id
+        binding = sym_table.get(vname)
+        if binding and binding.template_str is not None:
+            return binding.template_str
+        if strict_static:
+            return None
+        if used_vars is not None:
+            used_vars[vname] = binding.origin_expr if binding else "外部/运行时变量"
+        return f"{{{{{vname}}}}}"
+
+    if isinstance(node, ast.JoinedStr):
+        segs: List[str] = []
+        for part in node.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                segs.append(part.value)
+            elif isinstance(part, ast.FormattedValue):
+                sub = _eval_template(part.value, sym_table, used_vars, strict_static=strict_static)
+                if sub is None:
+                    return None
+                segs.append(sub)
+            else:
+                sub = _eval_template(part, sym_table, used_vars, strict_static=strict_static)
+                if sub is None:
+                    return None
+                segs.append(sub)
+        return "".join(segs)
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = _flatten_add_chain(node)
+        rendered: List[str] = []
+        has_str_hint = False
+        for p in parts:
+            if isinstance(p, (ast.JoinedStr,)) or (
+                isinstance(p, ast.Constant) and isinstance(p.value, str)
+            ):
+                has_str_hint = True
+            elif isinstance(p, ast.Call) and _get_dotted_name(p.func) in (
+                "xbot_visual.sh_str",
+                "str",
+            ):
+                has_str_hint = True
+            elif isinstance(p, ast.Name) and sym_table.get(p.id) and sym_table[p.id].template_str is not None:
+                has_str_hint = True
+
+            sub = _eval_template(p, sym_table, used_vars, strict_static=False)
+            if sub is None:
+                if strict_static:
+                    return None
+                sub = f"{{{{{_short_unparse(p, 60)}}}}}"
+            rendered.append(sub)
+        if strict_static and not has_str_hint:
+            return None
+        return "".join(rendered) if has_str_hint or not strict_static else None
+
+    if isinstance(node, ast.Call):
+        fn_name = _get_dotted_name(node.func)
+        if fn_name in ("xbot_visual.sh_str", "str") and node.args:
+            inner = _eval_template(node.args[0], sym_table, used_vars, strict_static=False)
+            return inner
+        if strict_static:
+            return None
+        expr_txt = _short_unparse(node, 60)
+        if used_vars is not None:
+            used_vars[expr_txt] = "函数调用返回值"
+        return f"{{{{{expr_txt}}}}}"
+
+    if strict_static:
+        return None
+    expr_txt = _short_unparse(node, 60)
+    if used_vars is not None:
+        used_vars[expr_txt] = "表达式求值"
+    return f"{{{{{expr_txt}}}}}"
+
+
+def _parse_headers_text(headers_str: str) -> Dict[str, str]:
+    """解析影刀 `rest_request` 中以 `\\r\\n` 或 `\\n` 分隔的 HTTP 请求头文本。"""
+    headers: Dict[str, str] = {}
+    if not headers_str:
+        return headers
+    for raw_line in headers_str.replace("\r\n", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        headers[k.strip()] = v.strip()
+    return headers
+
+
+def _split_top_level_form_pairs(body_str: str) -> List[Tuple[str, str]]:
+    """在保护未转义 JSON `{...}` / `[...]` 与双引号的前提下拆分 `k=v&k2=v2` 表单串。"""
+    pairs: List[Tuple[str, str]] = []
+    if not body_str:
+        return pairs
+
+    buf: List[str] = []
+    in_quotes = False
+    escape = False
+    brace_depth = 0
+    bracket_depth = 0
+
+    for ch in body_str:
+        if escape:
+            buf.append(ch)
+            escape = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            if in_quotes:
+                escape = True
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            buf.append(ch)
+            continue
+        if not in_quotes:
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}" and brace_depth > 0:
+                brace_depth -= 1
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]" and bracket_depth > 0:
+                bracket_depth -= 1
+            elif ch == "&" and brace_depth == 0 and bracket_depth == 0:
+                seg = "".join(buf)
+                buf = []
+                if "=" in seg:
+                    k, v = seg.split("=", 1)
+                    pairs.append((urllib.parse.unquote(k), v))
+                elif seg:
+                    pairs.append((urllib.parse.unquote(seg), ""))
+                continue
+        buf.append(ch)
+
+    tail = "".join(buf)
+    if tail:
+        if "=" in tail:
+            k, v = tail.split("=", 1)
+            pairs.append((urllib.parse.unquote(k), v))
+        else:
+            pairs.append((urllib.parse.unquote(tail), ""))
+    return pairs
+
+
+def _try_parse_json_str(text: str) -> Tuple[bool, Any]:
+    """尝试把字符串解析为 JSON（支持 URL 编码还原与未加引号的 `{{变量}}` 占位容错）。"""
+    s = text.strip()
+    if not s:
+        return False, text
+
+    candidates = [s]
+    if "%" in s:
+        unq = urllib.parse.unquote(s).strip()
+        if unq != s:
+            candidates.append(unq)
+
+    for cand in candidates:
+        if not (
+            (cand.startswith("{") and cand.endswith("}"))
+            or (cand.startswith("[") and cand.endswith("]"))
+        ):
+            continue
+        try:
+            return True, json.loads(cand)
+        except Exception:
+            # 容错处理未加引号的动态变量占位，如 `"count":{{cnt}}`
+            patched = _RE_UNQUOTED_PLACEHOLDER_IN_JSON.sub(r'\1"\2"', cand)
+            if patched != cand:
+                try:
+                    return True, json.loads(patched)
+                except Exception:
+                    pass
+    return False, text
+
+
+def _deep_unpack_json(value: Any, depth: int = 0, max_depth: int = 6) -> Any:
+    """递归解包多层转义的 JSON 字符串（例如 `__CALLBACKPARAM` -> `Args` -> `rpt_config`）。"""
+    if depth >= max_depth:
+        return value
+
+    if isinstance(value, str):
+        ok, parsed = _try_parse_json_str(value)
+        if ok:
+            return _deep_unpack_json(parsed, depth + 1, max_depth)
+        if "%" in value:
+            return urllib.parse.unquote(value)
+        return value
+
+    if isinstance(value, list):
+        return [_deep_unpack_json(item, depth + 1, max_depth) for item in value]
+
+    if isinstance(value, dict):
+        return {k: _deep_unpack_json(v, depth + 1, max_depth) for k, v in value.items()}
+
+    return value
+
+
+def _looks_like_column_list(obj: Any) -> bool:
+    """判断一个列表是否为报表导出列配置数组（如 `rpt_config` 或 `ExportExcelByCondition` 列定义）。"""
+    if not isinstance(obj, list) or len(obj) < 2:
+        return False
+    if not all(isinstance(x, dict) for x in obj):
+        return False
+    col_like = 0
+    for item in obj:
+        keys = set(item.keys())
+        if (
+            ("id" in keys and ("text" in keys or "defaultText" in keys or "visible" in keys))
+            or ("field" in keys and ("title" in keys or "name" in keys))
+            or ("col" in keys and "name" in keys)
+        ):
+            col_like += 1
+    return col_like >= max(2, int(len(obj) * 0.6))
+
+
+def _extract_column_configs(unpacked_obj: Any, path_prefix: str = "body") -> List[Dict[str, Any]]:
+    """从多层解包后的结构中递归搜集全部报表列配置清单。"""
+    found: List[Dict[str, Any]] = []
+
+    def _walk(curr: Any, curr_path: str) -> None:
+        if _looks_like_column_list(curr):
+            cols_summary: List[Dict[str, Any]] = []
+            data_col_names: List[str] = []
+            index_col_count = 0
+            for idx, col in enumerate(curr):
+                is_idx = bool(col.get("is_index", False))
+                col_id = str(col.get("id", col.get("field", "")) or "")
+                col_title = str(
+                    col.get("text")
+                    or col.get("defaultText")
+                    or col.get("title")
+                    or col.get("name")
+                    or col_id
+                    or ""
+                )
+                visible = col.get("visible", True)
+                if is_idx:
+                    index_col_count += 1
+                else:
+                    label = col_title if (not col_id or col_title == col_id) else f"{col_title}({col_id})"
+                    data_col_names.append(label)
+                cols_summary.append(
+                    {
+                        "pos": idx,
+                        "index": col.get("index", idx),
+                        "id": col_id,
+                        "title": col_title,
+                        "is_index": is_idx,
+                        "visible": visible,
+                    }
+                )
+            found.append(
+                {
+                    "json_path": curr_path,
+                    "total_items": len(curr),
+                    "index_col_count": index_col_count,
+                    "data_col_count": len(curr) - index_col_count,
+                    "data_col_labels": data_col_names,
+                    "columns_brief": cols_summary,
+                    "raw_columns": curr,
+                }
+            )
+            return
+
+        if isinstance(curr, dict):
+            for k, v in curr.items():
+                _walk(v, f"{curr_path}.{k}")
+        elif isinstance(curr, list):
+            for i, v in enumerate(curr):
+                _walk(v, f"{curr_path}[{i}]")
+
+    _walk(unpacked_obj, path_prefix)
+    return found
+
+
+def _scan_payload_hazards(
+    url_str: str, headers_dict: Dict[str, str], raw_body: str, unpacked_body: Any
+) -> List[str]:
+    """自动扫描请求 URL、Headers、Body 中残留的抓包硬编码隐患。"""
+    hazards: List[str] = []
+    seen: Set[str] = set()
+
+    def _add(msg: str) -> None:
+        if msg not in seen:
+            seen.add(msg)
+            hazards.append(msg)
+
+    # 1. URL / Referer / Body 中的硬编码时间戳与公司/店铺 ID
+    sources = [("URL", url_str), ("Body", raw_body)]
+    for hk, hv in headers_dict.items():
+        if hk.lower() in ("referer", "origin", "cookie"):
+            sources.append((f"Header[{hk}]", hv))
+
+    for label, text in sources:
+        if not text:
+            continue
+        for m in _RE_HARDCODED_TS.finditer(text):
+            _add(
+                f"{label} 存在写死的时间戳 `{m.group('key')}={m.group('val')}`，迁移时应改为动态时间戳"
+            )
+        for m in _RE_HARDCODED_ID.finditer(text):
+            _add(
+                f"{label} 存在写死的租户/店铺标识 `{m.group('key')}={m.group('val')}`，迁移时应改为动态提取或配置读取"
+            )
+        for m in _RE_HARDCODED_PAGE_CNT.finditer(text):
+            _add(
+                f"{label} 存在写死的分页条数 `{m.group('key')}={m.group('val')}`，建议确认是否应传入前序查询总条数"
+            )
+        for m in _RE_HARDCODED_VIEWSTATE.finditer(text):
+            _add(
+                f"{label} 存在写死的静态 `__VIEWSTATE` 令牌，建议确认是否需先通过 GET 页面动态提取"
+            )
+
+    # 2. 扫描解包后的 search 过滤条件中是否写死 shop_id / co_id 等纯数字串
+    def _walk_filters(obj: Any, loc: str) -> None:
+        if isinstance(obj, dict):
+            k_field = obj.get("k")
+            v_field = obj.get("v")
+            if isinstance(k_field, str) and isinstance(v_field, (str, int)):
+                v_str = str(v_field).strip()
+                if (
+                    any(tok in k_field.lower() for tok in ("shop_id", "co_id", "wms_co_id", "seller_id"))
+                    and v_str
+                    and "{{" not in v_str
+                    and re.fullmatch(r"\d+(?:,\d+)*", v_str)
+                ):
+                    _add(
+                        f"{loc} 筛选条件 `{k_field}` 写死了固定 ID 值 `{v_str}`，请核实是否为单客户硬编码残留"
+                    )
+            for dk, dv in obj.items():
+                if (
+                    isinstance(dk, str)
+                    and any(tok in dk.lower() for tok in ("owner_co_id", "authorize_co_id", "shop_id"))
+                    and isinstance(dv, (str, int))
+                    and str(dv).strip()
+                    and "{{" not in str(dv)
+                    and re.fullmatch(r"\d{4,}(?:,\d{4,})*", str(dv).strip())
+                ):
+                    _add(f"{loc}.{dk} 写死了固定数值 `{dv}`，请核实是否需动态化")
+                _walk_filters(dv, f"{loc}.{dk}")
+        elif isinstance(obj, list):
+            for idx, item in enumerate(obj):
+                _walk_filters(item, f"{loc}[{idx}]")
+
+    _walk_filters(unpacked_body, "Body")
+    return hazards
+
+
+class ExtensionMetadataResolver:
+    """按需读取并缓存 `<project>/xbot_extensions/<activity>/package.json` 及对应指令源码头。"""
+
+    def __init__(self, project_root: Path) -> None:
+        self.ext_root = project_root / "xbot_extensions"
+        self._pkg_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+        self._flow_io_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def resolve(self, activity_code: str, sub_target: str) -> Dict[str, Any]:
+        pkg_dir = self.ext_root / activity_code
+        if activity_code not in self._pkg_cache:
+            pkg_json_path = pkg_dir / "package.json"
+            if pkg_json_path.is_file():
+                try:
+                    self._pkg_cache[activity_code] = _read_json_file(pkg_json_path)
+                except Exception:
+                    self._pkg_cache[activity_code] = None
+            else:
+                self._pkg_cache[activity_code] = None
+
+        pkg_data = self._pkg_cache[activity_code] or {}
+        pkg_cn_name = str(pkg_data.get("name") or activity_code)
+        pkg_desc = str(pkg_data.get("description") or "")
+        ext_deps = list(pkg_data.get("external_dependencies") or [])
+
+        flow_cn_name = sub_target
+        flow_kind = "Unknown"
+        for fitem in pkg_data.get("flows") or []:
+            if str(fitem.get("filename")) == sub_target:
+                raw_name = str(fitem.get("name") or sub_target)
+                flow_cn_name = pkg_cn_name if raw_name == "main" and pkg_cn_name else raw_name
+                flow_kind = str(fitem.get("kind") or "Visual")
+                break
+
+        cache_key = (activity_code, sub_target)
+        if cache_key not in self._flow_io_cache:
+            self._flow_io_cache[cache_key] = self._inspect_ext_source(pkg_dir / f"{sub_target}.py")
+
+        io_meta = self._flow_io_cache[cache_key]
+        return {
+            "activity_code": activity_code,
+            "package_name": pkg_cn_name,
+            "package_description": pkg_desc,
+            "target": sub_target,
+            "instruction_name": flow_cn_name,
+            "kind": flow_kind,
+            "source_file": str(pkg_dir / f"{sub_target}.py") if (pkg_dir / f"{sub_target}.py").is_file() else None,
+            "declared_inputs": io_meta.get("inputs", []),
+            "declared_outputs": io_meta.get("outputs", []),
+            "external_dependencies": ext_deps,
+        }
+
+    @staticmethod
+    def _inspect_ext_source(py_path: Path) -> Dict[str, Any]:
+        """定点解析单个扩展子流程源码的 `args.get(...)` 入参与 `args[...] = ...` 出参。"""
+        if not py_path.is_file():
+            return {"inputs": [], "outputs": []}
+        try:
+            tree = _parse_ast_quiet(py_path.read_text(encoding="utf-8-sig"), filename=str(py_path))
+        except Exception:
+            return {"inputs": [], "outputs": []}
+
+        inputs: List[str] = []
+        outputs: List[str] = []
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "args"
+                and node.func.attr == "get"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                k = node.args[0].value
+                if k not in inputs:
+                    inputs.append(k)
+            elif (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(t, ast.Subscript)
+                    and isinstance(t.value, ast.Name)
+                    and t.value.id == "args"
+                    for t in node.targets
+                )
+            ):
+                for t in node.targets:
+                    if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == "args":
+                        slc = _unwrap_slice(t.slice)
+                        if isinstance(slc, ast.Constant) and isinstance(slc.value, str):
+                            if slc.value not in outputs:
+                                outputs.append(slc.value)
+        return {"inputs": inputs, "outputs": outputs}
+
+
+def _extract_selectors_from_xml(
+    xml_path: Path, selector_names: Set[str]
+) -> Dict[str, Dict[str, Any]]:
+    """仅从 `selectorsV2.xml` 中按需提取被引用的选择器节点定义。"""
+    result: Dict[str, Dict[str, Any]] = {}
+    if not selector_names or not xml_path.is_file():
+        return result
+
+    try:
+        raw_xml = xml_path.read_text(encoding="utf-8-sig")
+        root = ET.fromstring(raw_xml)
+    except Exception as exc:
+        return {"__parse_error__": {"error": str(exc), "xml_path": str(xml_path)}}
+
+    def _strip_ns(tag: str) -> str:
+        return tag.split("}", 1)[1] if "}" in tag else tag
+
+    def _clean_attrs(attrib: Dict[str, str]) -> Dict[str, str]:
+        cleaned: Dict[str, str] = {}
+        for k, v in attrib.items():
+            short_k = k.split("}", 1)[1] if "}" in k else k
+            if short_k == "screenshot" or short_k == "icon":
+                continue
+            cleaned[short_k] = html.unescape(v)
+        return cleaned
+
+    for group in list(root):
+        group_tag = _strip_ns(group.tag)
+        candidates = list(group) if group_tag == "group" else [group]
+        group_name = group.attrib.get("name", "") if group_tag == "group" else ""
+        for sel in candidates:
+            if _strip_ns(sel.tag) != "selector":
+                continue
+            sname = sel.attrib.get("name", "")
+            if sname not in selector_names:
+                continue
+            layers: List[Dict[str, Any]] = []
+            xpath_parts: List[str] = []
+            for layer in list(sel):
+                ltag = _strip_ns(layer.tag)
+                lattrs = _clean_attrs(layer.attrib)
+                opt_attrs: Dict[str, str] = {}
+                for child in list(layer):
+                    if _strip_ns(child.tag) == "optional":
+                        opt_attrs.update(_clean_attrs(child.attrib))
+                merged = {**opt_attrs, **lattrs}
+                layers.append({"kind": ltag, "attributes": merged})
+
+                if ltag == "web":
+                    html_tag = merged.get("name", "*")
+                    if merged.get("id"):
+                        xpath_parts.append(f"//{html_tag}[@id='{merged['id']}']")
+                    elif merged.get("innerText"):
+                        xpath_parts.append(f"//{html_tag}[normalize-space()='{merged['innerText']}']")
+                    elif merged.get("class"):
+                        xpath_parts.append(f"{html_tag}[@class='{merged['class']}']")
+                    else:
+                        xpath_parts.append(html_tag)
+
+            xpath_hint = sel.attrib.get("xpath") or sel.attrib.get("value") or ""
+            if not xpath_hint and xpath_parts:
+                raw_join = "/".join(xpath_parts).replace("///", "//")
+                xpath_hint = raw_join if raw_join.startswith("//") else "//" + raw_join
+
+            result[sname] = {
+                "group": group_name,
+                "type": sel.attrib.get("type", ""),
+                "framework": sel.attrib.get("framework", ""),
+                "winTitle": sel.attrib.get("winTitle", ""),
+                "xpath_hint": xpath_hint,
+                "layers": layers,
+            }
+
+    return result
+
+
+def _parse_yingdao_flow(
+    file_path: Path,
+    robot_dir: Path,
+    project_root: Path,
+    pkg_flows_by_filename: Dict[str, Dict[str, Any]],
+    ext_resolver: ExtensionMetadataResolver,
+    visited: Set[Path],
+    req_counter: List[int],
+    dump_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """用 Python AST 深度解析单个影刀 `processN.py` 并递归追踪被调同包辅助子流程。"""
+    resolved_file = file_path.resolve()
+    visited.add(resolved_file)
+
+    source = resolved_file.read_text(encoding="utf-8-sig")
+    line_count = source.count("\n") + 1
+    byte_size = resolved_file.stat().st_size
+    tree = _parse_ast_quiet(source, filename=str(resolved_file))
+
+    stem = resolved_file.stem
+    pkg_entry = pkg_flows_by_filename.get(stem, {})
+    flow_cn_name = str(pkg_entry.get("name") or stem)
+    flow_group = pkg_entry.get("groupName")
+
+    sym_table: Dict[str, VarBinding] = {}
+    inputs: Dict[str, Dict[str, Any]] = {}
+    outputs: List[Dict[str, str]] = []
+    glv_reads: Set[str] = set()
+    glv_writes: Set[str] = set()
+    selectors_used: Set[str] = set()
+    semantic_traps: List[str] = []
+    steps: List[Dict[str, Any]] = []
+    http_requests: List[Dict[str, Any]] = []
+    extension_calls: List[Dict[str, Any]] = []
+    subflow_calls: List[Dict[str, Any]] = []
+
+    # 收集全树引用的 selector / glv 读写
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = _get_dotted_name(node.func)
+            if fn in ("package.selector", "package.image_selector") and node.args:
+                if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    selectors_used.add(node.args[0].value)
+        elif isinstance(node, ast.Subscript):
+            owner = _get_dotted_name(node.value)
+            if owner in ("glv", "package.variables"):
+                slc = _unwrap_slice(node.slice)
+                if isinstance(slc, ast.Constant) and isinstance(slc.value, str):
+                    if isinstance(node.ctx, ast.Store):
+                        glv_writes.add(slc.value)
+                    else:
+                        glv_reads.add(slc.value)
+
+    main_fn: Optional[ast.FunctionDef] = None
+    for top in tree.body:
+        if isinstance(top, ast.FunctionDef) and top.name == "main":
+            main_fn = top
+            break
+
+    def _extract_assign_targets(stmt: ast.AST) -> List[str]:
+        names: List[str] = []
+        if isinstance(stmt, ast.Assign):
+            for t in stmt.targets:
+                if isinstance(t, ast.Name) and t.id != "_":
+                    names.append(t.id)
+                elif isinstance(t, ast.Tuple):
+                    for elt in t.elts:
+                        if isinstance(elt, ast.Name) and elt.id != "_":
+                            names.append(elt.id)
+        return names
+
+    def _record_step(lineno: int, depth: int, action: str, detail: str, target_vars: List[str]) -> None:
+        lhs = f" -> {', '.join(target_vars)}" if target_vars else ""
+        steps.append(
+            {
+                "line": lineno,
+                "depth": depth,
+                "action": action,
+                "detail": f"{detail}{lhs}",
+            }
+        )
+
+    def _handle_call(call: ast.Call, lineno: int, depth: int, target_vars: List[str]) -> None:
+        fn_name = _get_dotted_name(call.func)
+        blk = _extract_block_meta(call)
+        blk_title = blk[2] if blk else fn_name
+
+        # 1) 入参读取 args.get(...)
+        if fn_name == "args.get" and call.args and isinstance(call.args[0], ast.Constant):
+            param_key = str(call.args[0].value)
+            default_type = (
+                type(call.args[1].value).__name__
+                if len(call.args) > 1 and isinstance(call.args[1], ast.Constant)
+                else "expr"
+            )
+            var_name = target_vars[0] if target_vars else param_key
+            inputs[param_key] = {"var_name": var_name, "default_type": default_type, "line": lineno}
+            sym_table[var_name] = VarBinding(
+                name=var_name, origin_expr=f'args.get("{param_key}")', template_str=None, lineno=lineno
+            )
+            return
+
+        # 2) programing.variable 变量定义（穿透 lambda 与静态拼接模板）
+        if fn_name == "xbot_visual.programing.variable":
+            val_node = _get_kwarg(call, "value")
+            static_tpl = _eval_template(val_node, sym_table, strict_static=True)
+            origin = _short_unparse(val_node, 100)
+            for tv in target_vars:
+                sym_table[tv] = VarBinding(
+                    name=tv, origin_expr=origin, template_str=static_tpl, lineno=lineno
+                )
+            _record_step(lineno, depth, blk_title, f"设置变量 `{', '.join(target_vars)}` = `{origin}`", [])
+            return
+
+        # 3) HTTP rest_request 深度解包
+        if fn_name == "xbot_visual.web_service.rest_request":
+            req_counter[0] += 1
+            req_idx = req_counter[0]
+            used_vars: Dict[str, str] = {}
+
+            method_node = _get_kwarg(call, "method")
+            method = (
+                str(method_node.value).upper()
+                if isinstance(method_node, ast.Constant) and method_node.value
+                else (_eval_template(method_node, sym_table, used_vars) or "GET")
+            )
+            url_str = _eval_template(_get_kwarg(call, "url"), sym_table, used_vars) or ""
+            headers_raw = _eval_template(_get_kwarg(call, "headers"), sym_table, used_vars) or ""
+            body_raw = _eval_template(_get_kwarg(call, "body"), sym_table, used_vars) or ""
+            send_by_web_node = _get_kwarg(call, "send_by_web")
+            send_by_web = bool(
+                isinstance(send_by_web_node, ast.Constant) and send_by_web_node.value is True
+            )
+            timeout_str = _eval_template(_get_kwarg(call, "connect_timeout_seconds"), sym_table) or "30"
+
+            parsed_url = urllib.parse.urlsplit(url_str)
+            base_url = f"{parsed_url.scheme}://{parsed_url.netloc}{parsed_url.path}" if parsed_url.scheme else url_str
+            query_pairs = _split_top_level_form_pairs(parsed_url.query)
+            decoded_query = {k: _deep_unpack_json(v) for k, v in query_pairs}
+            headers_dict = _parse_headers_text(headers_raw)
+
+            unpacked_body: Any
+            ok_whole_json, parsed_whole = _try_parse_json_str(body_raw)
+            if ok_whole_json:
+                unpacked_body = _deep_unpack_json(parsed_whole)
+            elif body_raw.strip():
+                form_pairs = _split_top_level_form_pairs(body_raw)
+                body_map: Dict[str, Any] = {}
+                for fk, fv in form_pairs:
+                    unpacked_val = _deep_unpack_json(fv)
+                    if fk in body_map:
+                        if not isinstance(body_map[fk], list):
+                            body_map[fk] = [body_map[fk]]
+                        body_map[fk].append(unpacked_val)
+                    else:
+                        body_map[fk] = unpacked_val
+                unpacked_body = body_map
+            else:
+                unpacked_body = ""
+
+            col_configs = _extract_column_configs(unpacked_body, path_prefix="body")
+            hazards = _scan_payload_hazards(url_str, headers_dict, body_raw, unpacked_body)
+
+            dumped_files: List[str] = []
+            if dump_dir is not None:
+                dump_dir.mkdir(parents=True, exist_ok=True)
+                req_file = dump_dir / f"req_{req_idx:02d}_{stem}_L{lineno}_{method}.json"
+                dump_payload = {
+                    "request_index": req_idx,
+                    "flow_file": resolved_file.name,
+                    "flow_name": flow_cn_name,
+                    "line": lineno,
+                    "method": method,
+                    "send_by_web": send_by_web,
+                    "timeout_seconds": timeout_str,
+                    "base_url": base_url,
+                    "raw_url_template": url_str,
+                    "decoded_query": decoded_query,
+                    "headers": headers_dict,
+                    "raw_body_template": body_raw,
+                    "unpacked_body": unpacked_body,
+                    "referenced_variables": used_vars,
+                    "column_configs_summary": [
+                        {
+                            "json_path": c["json_path"],
+                            "total_items": c["total_items"],
+                            "index_col_count": c["index_col_count"],
+                            "data_col_count": c["data_col_count"],
+                            "data_col_labels": c["data_col_labels"],
+                        }
+                        for c in col_configs
+                    ],
+                    "hazards": hazards,
+                }
+                req_file.write_text(
+                    json.dumps(dump_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                dumped_files.append(str(req_file))
+
+                for c_i, col_cfg in enumerate(col_configs, start=1):
+                    suffix = f"_{c_i}" if len(col_configs) > 1 else ""
+                    col_file = dump_dir / f"cols_{req_idx:02d}_{stem}_L{lineno}{suffix}.json"
+                    col_file.write_text(
+                        json.dumps(col_cfg["raw_columns"], ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    dumped_files.append(str(col_file))
+
+            # 报告展示用精简列信息（避免将百列原始字典塞爆终端）
+            slim_cols = [
+                {
+                    "json_path": c["json_path"],
+                    "total_items": c["total_items"],
+                    "index_col_count": c["index_col_count"],
+                    "data_col_count": c["data_col_count"],
+                    "data_col_labels": c["data_col_labels"],
+                }
+                for c in col_configs
+            ]
+
+            http_requests.append(
+                {
+                    "request_index": req_idx,
+                    "line": lineno,
+                    "target_vars": target_vars,
+                    "method": method,
+                    "send_by_web": send_by_web,
+                    "timeout_seconds": timeout_str,
+                    "base_url": base_url,
+                    "url_template": url_str,
+                    "decoded_query": decoded_query,
+                    "headers_keys": list(headers_dict.keys()),
+                    "content_type": headers_dict.get("Content-Type") or headers_dict.get("content-type", ""),
+                    "body_keys": list(unpacked_body.keys()) if isinstance(unpacked_body, dict) else [],
+                    "unpacked_body_preview": _summarize_body_for_report(unpacked_body),
+                    "referenced_variables": used_vars,
+                    "column_configs": slim_cols,
+                    "hazards": hazards,
+                    "dumped_files": dumped_files,
+                }
+            )
+
+            for tv in target_vars:
+                sym_table[tv] = VarBinding(
+                    name=tv, origin_expr=f"rest_request({method} {base_url})", lineno=lineno
+                )
+            col_note = (
+                f"（含导出列配置 {slim_cols[0]['total_items']} 项）" if slim_cols else ""
+            )
+            _record_step(
+                lineno,
+                depth,
+                "HTTP 请求",
+                f"`{method} {base_url}`{' [浏览器上下文发送]' if send_by_web else ''}{col_note}",
+                target_vars,
+            )
+            return
+
+        # 4) 子流程或扩展指令调用 `xbot_visual.process.run` / `invoke_module`
+        if fn_name in ("xbot_visual.process.run", "xbot_visual.process.invoke_module"):
+            proc_node = _get_kwarg(call, "process") or _get_kwarg(call, "module")
+            pkg_node = _get_kwarg(call, "package")
+            proc_val = str(proc_node.value) if isinstance(proc_node, ast.Constant) else _short_unparse(proc_node)
+            pkg_val = str(pkg_node.value) if isinstance(pkg_node, ast.Constant) else _short_unparse(pkg_node)
+
+            inputs_node = _get_kwarg(call, "inputs") or _get_kwarg(call, "params")
+            call_inputs: Dict[str, str] = {}
+            if isinstance(inputs_node, ast.Dict):
+                for dk, dv in zip(inputs_node.keys, inputs_node.values):
+                    k_str = str(dk.value) if isinstance(dk, ast.Constant) else _short_unparse(dk, 40)
+                    call_inputs[k_str] = _short_unparse(dv, 100)
+
+            outputs_node = _get_kwarg(call, "outputs")
+            call_outputs: List[str] = []
+            if isinstance(outputs_node, ast.List):
+                for elt in outputs_node.elts:
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                        call_outputs.append(elt.value)
+
+            # 判断是否为扩展包调用
+            ext_match: Optional[Tuple[str, str]] = None
+            if proc_val.startswith("xbot_extensions."):
+                segs = proc_val.split(".")
+                if len(segs) >= 3:
+                    ext_match = (segs[1], segs[2])
+            elif pkg_val.startswith("xbot_extensions."):
+                segs = pkg_val.split(".")
+                if len(segs) >= 2:
+                    ext_match = (segs[1], proc_val)
+            elif pkg_val.startswith("activity_"):
+                ext_match = (pkg_val, proc_val)
+
+            if ext_match is not None:
+                act_code, sub_target = ext_match
+                ext_info = ext_resolver.resolve(act_code, sub_target)
+                ext_record = {
+                    "line": lineno,
+                    "block_label": blk_title,
+                    "activity_code": act_code,
+                    "target": sub_target,
+                    "package_name": ext_info["package_name"],
+                    "instruction_name": ext_info["instruction_name"],
+                    "call_inputs": call_inputs,
+                    "call_outputs": call_outputs,
+                    "assigned_vars": target_vars,
+                    "declared_inputs": ext_info["declared_inputs"],
+                    "declared_outputs": ext_info["declared_outputs"],
+                    "external_dependencies": ext_info["external_dependencies"],
+                    "source_file": ext_info["source_file"],
+                }
+                extension_calls.append(ext_record)
+                for tv in target_vars:
+                    sym_table[tv] = VarBinding(
+                        name=tv,
+                        origin_expr=f"{act_code}.{sub_target}({ext_info['instruction_name']})",
+                        lineno=lineno,
+                    )
+                _record_step(
+                    lineno,
+                    depth,
+                    "扩展指令",
+                    f"调用 `{act_code}.{sub_target}`（{ext_info['package_name']} · {ext_info['instruction_name']}）",
+                    target_vars,
+                )
+                return
+
+            # 同应用内部子流程调用（如 process10）
+            sub_py = robot_dir / f"{proc_val}.py"
+            sub_parsed: Optional[Dict[str, Any]] = None
+            is_cycle = False
+            if sub_py.is_file():
+                if sub_py.resolve() in visited:
+                    is_cycle = True
+                else:
+                    sub_parsed = _parse_yingdao_flow(
+                        file_path=sub_py,
+                        robot_dir=robot_dir,
+                        project_root=project_root,
+                        pkg_flows_by_filename=pkg_flows_by_filename,
+                        ext_resolver=ext_resolver,
+                        visited=visited,
+                        req_counter=req_counter,
+                        dump_dir=dump_dir,
+                    )
+                    selectors_used.update(sub_parsed.get("selectors_referenced", []))
+
+            sub_cn = (
+                sub_parsed["flow_name"]
+                if sub_parsed
+                else str(pkg_flows_by_filename.get(proc_val, {}).get("name") or proc_val)
+            )
+            subflow_calls.append(
+                {
+                    "line": lineno,
+                    "process": proc_val,
+                    "flow_name": sub_cn,
+                    "source_file": str(sub_py) if sub_py.is_file() else None,
+                    "call_inputs": call_inputs,
+                    "call_outputs": call_outputs,
+                    "assigned_vars": target_vars,
+                    "cycle_detected": is_cycle,
+                    "subflow_detail": sub_parsed,
+                }
+            )
+            for tv in target_vars:
+                sym_table[tv] = VarBinding(
+                    name=tv, origin_expr=f"子流程 {proc_val}({sub_cn})", lineno=lineno
+                )
+            _record_step(
+                lineno,
+                depth,
+                "调用同应用子流程",
+                f"`{proc_val}`（{sub_cn}），入参 `{call_inputs}`，出参 `{call_outputs}`",
+                target_vars,
+            )
+            return
+
+        # 5) 直接调用 `xbot_extensions.<activity>.<func>(...)`
+        if fn_name.startswith("xbot_extensions."):
+            segs = fn_name.split(".")
+            act_code = segs[1] if len(segs) > 1 else fn_name
+            sub_target = segs[2] if len(segs) > 2 else "main"
+            ext_info = ext_resolver.resolve(act_code, sub_target)
+            call_inputs = {
+                (kw.arg or f"arg{i}"): _short_unparse(kw.value, 100)
+                for i, kw in enumerate(call.keywords)
+            }
+            extension_calls.append(
+                {
+                    "line": lineno,
+                    "block_label": blk_title,
+                    "activity_code": act_code,
+                    "target": ".".join(segs[2:]) or sub_target,
+                    "package_name": ext_info["package_name"],
+                    "instruction_name": ext_info["instruction_name"],
+                    "call_inputs": call_inputs,
+                    "call_outputs": [],
+                    "assigned_vars": target_vars,
+                    "declared_inputs": ext_info["declared_inputs"],
+                    "declared_outputs": ext_info["declared_outputs"],
+                    "external_dependencies": ext_info["external_dependencies"],
+                    "source_file": ext_info["source_file"],
+                }
+            )
+            _record_step(
+                lineno,
+                depth,
+                "扩展函数调用",
+                f"`{fn_name}`（{ext_info['package_name']}）",
+                target_vars,
+            )
+            return
+
+        # 6) 语义陷阱检测：`workflow.test(..., operator="in", ...)`
+        if fn_name == "xbot_visual.workflow.test":
+            op_node = _get_kwarg(call, "operator")
+            if isinstance(op_node, ast.Constant) and op_node.value == "in":
+                op1 = _short_unparse(_get_kwarg(call, "operand1"), 60)
+                op2 = _short_unparse(_get_kwarg(call, "operand2"), 60)
+                semantic_traps.append(
+                    f"行 {lineno}: `workflow.test(operand1={op1}, operator='in', operand2={op2})` 影刀语义为包含关系，必须转写为 `{op2} in {op1}`（方向切勿写反）"
+                )
+            return
+
+        # 7) 其它有业务意义的 xbot_visual 关键动作（跳过纯日志与短 sleep 噪音）
+        if fn_name in ("xbot_visual.programing.log", "print"):
+            return
+        if fn_name == "xbot_visual.programing.sleep":
+            sec = _short_unparse(_get_kwarg(call, "seconds"), 20)
+            if sec.strip("\"'") not in ("1", "3", "5"):
+                _record_step(lineno, depth, "等待", f"休眠 `{sec}` 秒", [])
+            return
+
+        for tv in target_vars:
+            sym_table[tv] = VarBinding(
+                name=tv, origin_expr=f"{fn_name}(...)", template_str=None, lineno=lineno
+            )
+
+        if fn_name.startswith("xbot_visual.web."):
+            url_or_mode = (
+                _short_unparse(_get_kwarg(call, "value") or _get_kwarg(call, "url") or _get_kwarg(call, "mode"), 80)
+            )
+            _record_step(lineno, depth, blk_title, f"`{fn_name}` ({url_or_mode})", target_vars)
+        elif fn_name == "xbot_visual.web_service.download":
+            dl_url = _short_unparse(_get_kwarg(call, "url"), 60)
+            dl_file = _short_unparse(_get_kwarg(call, "save_filename"), 60)
+            _record_step(lineno, depth, "HTTP 下载", f"下载 `{dl_url}` 保存为 `{dl_file}`", target_vars)
+        elif fn_name.startswith("xbot_visual.text.extract_content"):
+            pat = _short_unparse(_get_kwarg(call, "regular_pattern"), 80)
+            _record_step(lineno, depth, "正则提取", f"模式 `{pat}`", target_vars)
+        elif fn_name.startswith("xbot_visual.datetime."):
+            _record_step(lineno, depth, blk_title, f"`{fn_name}`", target_vars)
+        elif fn_name.startswith("xbot_visual.json."):
+            src_txt = _short_unparse(_get_kwarg(call, "text"), 60)
+            _record_step(lineno, depth, "JSON 解析", f"解析 `{src_txt}`", target_vars)
+
+    def _walk_stmts(stmts: List[ast.stmt], depth: int, in_args_init: bool = False) -> None:
+        for stmt in stmts:
+            # 识别顶部 `if args is None: ... else: ...` 入参初始化块
+            if (
+                depth == 0
+                and isinstance(stmt, ast.If)
+                and isinstance(stmt.test, ast.Compare)
+                and isinstance(stmt.test.left, ast.Name)
+                and stmt.test.left.id == "args"
+            ):
+                _walk_stmts(stmt.body, depth, in_args_init=True)
+                _walk_stmts(stmt.orelse, depth, in_args_init=True)
+                continue
+
+            if isinstance(stmt, ast.Assign):
+                # 检查 `args["out"] = ...` 子流程出参写回
+                wrote_args_out = False
+                for t in stmt.targets:
+                    if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == "args":
+                        slc = _unwrap_slice(t.slice)
+                        out_key = str(slc.value) if isinstance(slc, ast.Constant) else _short_unparse(slc, 40)
+                        outputs.append(
+                            {
+                                "output_key": out_key,
+                                "value_expr": _short_unparse(stmt.value, 80),
+                                "line": stmt.lineno,
+                            }
+                        )
+                        wrote_args_out = True
+                if wrote_args_out:
+                    continue
+
+                t_vars = _extract_assign_targets(stmt)
+                if in_args_init:
+                    if isinstance(stmt.value, ast.Call):
+                        _handle_call(stmt.value, stmt.lineno, depth, t_vars)
+                    else:
+                        for tv in t_vars:
+                            if tv not in inputs:
+                                default_type = (
+                                    type(stmt.value.value).__name__
+                                    if isinstance(stmt.value, ast.Constant)
+                                    else "expr"
+                                )
+                                inputs[tv] = {"var_name": tv, "default_type": default_type, "line": stmt.lineno}
+                            sym_table[tv] = VarBinding(
+                                name=tv, origin_expr=f'args.get("{tv}")', template_str=None, lineno=stmt.lineno
+                            )
+                    continue
+
+                if isinstance(stmt.value, ast.Call):
+                    _handle_call(stmt.value, stmt.lineno, depth, t_vars)
+                else:
+                    static_tpl = _eval_template(stmt.value, sym_table, strict_static=True)
+                    origin = _short_unparse(stmt.value, 100)
+                    for tv in t_vars:
+                        sym_table[tv] = VarBinding(
+                            name=tv, origin_expr=origin, template_str=static_tpl, lineno=stmt.lineno
+                        )
+
+            elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                _handle_call(stmt.value, stmt.lineno, depth, [])
+
+            elif isinstance(stmt, ast.For):
+                iter_desc = _short_unparse(stmt.iter, 90)
+                if isinstance(stmt.iter, ast.Call):
+                    iter_fn = _get_dotted_name(stmt.iter.func)
+                    if iter_fn == "xbot_visual.workflow.range_iterator":
+                        s_v = _short_unparse(_get_kwarg(stmt.iter, "start"), 30)
+                        e_v = _short_unparse(_get_kwarg(stmt.iter, "stop"), 30)
+                        step_v = _short_unparse(_get_kwarg(stmt.iter, "step"), 20)
+                        iter_desc = f"闭区间次数循环 start={s_v}, stop={e_v}, step={step_v}"
+                        semantic_traps.append(
+                            f"行 {stmt.lineno}: `range_iterator(start={s_v}, stop={e_v}, step={step_v})` 为【闭区间（含 stop）】，迁移为 Python `range(...)` 时结束值必须 `+ 1`！"
+                        )
+                    elif iter_fn == "xbot_visual.workflow.list_iterator":
+                        lst_v = _short_unparse(_get_kwarg(stmt.iter, "list"), 60)
+                        iter_desc = f"遍历列表 {lst_v}"
+                loop_var = _short_unparse(stmt.target, 30)
+                _record_step(stmt.lineno, depth, "循环块", f"`for {loop_var}` ({iter_desc})", [])
+                _walk_stmts(stmt.body, depth + 1)
+
+            elif isinstance(stmt, ast.While):
+                # 影刀自动生成的网页重试包装 `_xbot_retry_time <= 3` 直接穿透内部主体
+                test_str = _short_unparse(stmt.test, 60)
+                if "_xbot_retry_time" in test_str:
+                    _walk_stmts(stmt.body, depth)
+                else:
+                    _record_step(stmt.lineno, depth, "条件循环", f"`while {test_str}`", [])
+                    _walk_stmts(stmt.body, depth + 1)
+
+            elif isinstance(stmt, ast.If):
+                if isinstance(stmt.test, ast.Call):
+                    _handle_call(stmt.test, stmt.lineno, depth, [])
+                _walk_stmts(stmt.body, depth + 1)
+                if stmt.orelse:
+                    _walk_stmts(stmt.orelse, depth + 1)
+
+            elif isinstance(stmt, ast.Try):
+                _walk_stmts(stmt.body, depth)
+                for h in stmt.handlers:
+                    _walk_stmts(h.body, depth)
+                if stmt.finalbody:
+                    _walk_stmts(stmt.finalbody, depth)
+
+    if main_fn is not None:
+        _walk_stmts(main_fn.body, 0)
+
+    plan_summary = _build_plan_summary(
+        flow_cn_name=flow_cn_name,
+        steps=steps,
+        http_requests=http_requests,
+        extension_calls=extension_calls,
+        subflow_calls=subflow_calls,
+        selectors_used=selectors_used,
+    )
+
+    return {
+        "flow_name": flow_cn_name,
+        "group_name": flow_group,
+        "filename": resolved_file.name,
+        "file_path": str(resolved_file),
+        "line_count": line_count,
+        "byte_size": byte_size,
+        "inputs": inputs,
+        "outputs": outputs,
+        "glv_reads": sorted(glv_reads),
+        "glv_writes": sorted(glv_writes),
+        "plan_summary": plan_summary,
+        "semantic_traps": semantic_traps,
+        "steps": steps,
+        "subflow_calls": subflow_calls,
+        "extension_calls": extension_calls,
+        "http_requests": http_requests,
+        "selectors_referenced": sorted(selectors_used),
+    }
+
+
+def _summarize_body_for_report(unpacked_body: Any) -> Any:
+    """生成适合报告展示的紧凑 Body 预览（长字符串截断、百列配置仅保留元信息摘要）。"""
+    if isinstance(unpacked_body, str):
+        return unpacked_body if len(unpacked_body) <= 240 else unpacked_body[:237] + "..."
+    if _looks_like_column_list(unpacked_body):
+        return f"<列配置数组: 共 {len(unpacked_body)} 项>"
+    if isinstance(unpacked_body, list):
+        if len(unpacked_body) > 15:
+            return [_summarize_body_for_report(x) for x in unpacked_body[:5]] + [
+                f"... 其余 {len(unpacked_body) - 5} 项已省略"
+            ]
+        return [_summarize_body_for_report(x) for x in unpacked_body]
+    if isinstance(unpacked_body, dict):
+        out: Dict[str, Any] = {}
+        for k, v in unpacked_body.items():
+            if k == "__VIEWSTATE" and isinstance(v, str) and len(v) > 40:
+                out[k] = v[:32] + "...<截断>"
+            else:
+                out[k] = _summarize_body_for_report(v)
+        return out
+    return unpacked_body
+
+
+def _build_plan_summary(
+    flow_cn_name: str,
+    steps: List[Dict[str, Any]],
+    http_requests: List[Dict[str, Any]],
+    extension_calls: List[Dict[str, Any]],
+    subflow_calls: List[Dict[str, Any]],
+    selectors_used: Set[str],
+) -> List[str]:
+    """将底层 AST 积木轨迹归纳为 3~5 行高信噪比业务步骤概要（直接供极简 Plan 使用）。"""
+    bullets: List[str] = []
+
+    # 1. 上下文准备与幂等/分日策略
+    has_web_open = any("web.create" in s["detail"] for s in steps)
+    has_web_get = any("web.get" in s["detail"] for s in steps)
+    has_cookie = any("cookie" in e["instruction_name"].lower() for e in extension_calls)
+    has_idempotency = any("判断执行消息" in e["instruction_name"] for e in extension_calls)
+    has_day_loop = any("闭区间次数循环" in s["detail"] and "days" in s["detail"] for s in steps)
+
+    prep_parts: List[str] = []
+    if has_day_loop:
+        prep_parts.append("按起止日期逐日循环")
+    if has_idempotency:
+        prep_parts.append("执行 `deter_exe_msg` 幂等跳过检查")
+    if has_web_open:
+        prep_parts.append("打开目标报表页面")
+    elif has_web_get:
+        prep_parts.append("复用当前已登录浏览器页签")
+    if has_cookie:
+        prep_parts.append("提取登录态 Cookie")
+    if prep_parts:
+        bullets.append("上下文与前置准备：" + "，".join(prep_parts) + "。")
+
+    # 2. HTTP 查询与导出 / UI 交互
+    if http_requests:
+        max_cols = 0
+        for req in http_requests:
+            for col in req.get("column_configs", []):
+                max_cols = max(max_cols, int(col["total_items"]))
+        endpoints = []
+        for req in http_requests:
+            ep = f"{req['method']} {req['base_url']}"
+            if ep not in endpoints:
+                endpoints.append(ep)
+        col_desc = f"（含 {max_cols} 项列配置无损提交）" if max_cols else ""
+        bullets.append(
+            f"接口查询与触发导出：依次调用 {len(http_requests)} 次 HTTP 请求（涉及 {', '.join(endpoints[:3])}），完成页面状态令牌提取、单量查询及导出任务提交{col_desc}。"
+        )
+    elif selectors_used:
+        bullets.append(
+            f"页面 UI 自动化交互：基于 {len(selectors_used)} 个元素选择器完成页面筛选、查询与导出触发。"
+        )
+
+    # 3. 异步任务轮询与文件下载
+    if subflow_calls:
+        sub_names = [f"{s['process']}({s['flow_name']})" for s in subflow_calls]
+        bullets.append(
+            f"异步任务轮询与文件落盘：内联同应用辅助子流程 {', '.join(sub_names)} 按任务 ID 轮询导出状态获取下载链接，将报表下载至标准日期目录。"
+        )
+    elif any(s["action"] == "HTTP 下载" for s in steps):
+        bullets.append("异步任务轮询与文件落盘：循环轮询导出任务列表匹配目标任务 ID，生成完成后下载 Excel 文件至本地标准目录。")
+
+    # 4. 补列、入库与消息保存
+    has_add_col = any("表格新增列" in e["instruction_name"] for e in extension_calls)
+    has_storage = any("数据存储" in e["instruction_name"] for e in extension_calls)
+    has_save_msg = any("保存执行消息" in e["instruction_name"] for e in extension_calls)
+    post_parts: List[str] = []
+    if has_add_col:
+        post_parts.append("追加 `'RPA日期'`（带前导单引号）等标准审计列")
+    if has_storage:
+        post_parts.append("调用 `data_storage` 推送入库")
+    if has_save_msg:
+        post_parts.append("调用 `save_msg` 记录成功状态")
+    if post_parts:
+        bullets.append("表格补列与数据入库：" + "，".join(post_parts) + "。")
+
+    if not bullets:
+        bullets.append(f"执行 `{flow_cn_name}` 共 {len(steps)} 个核心步骤并回传结果。")
+    return bullets[:5]
+
+
+def _render_markdown_report(report: Dict[str, Any]) -> str:
+    """将提取结果格式化为清晰易扫读的中文 Markdown 结构化报告。"""
+    flow = report["target_flow"]
+    lines: List[str] = []
+    lines.append(f"# 影刀子流程定点解包报告：{flow['flow_name']} (`{flow['filename']}`)")
+    lines.append("")
+    lines.append("## 1. 流程定位与元信息")
+    lines.append(f"- **流程中文名**：`{flow['flow_name']}`")
+    lines.append(f"- **所属分组**：`{flow['group_name'] or '未分组'}`")
+    lines.append(f"- **源文件路径**：`{flow['file_path']}`（{flow['line_count']} 行，{flow['byte_size']:,} 字节）")
+    lines.append(
+        f"- **全局变量读取 (`glv`)**：{', '.join(f'`{k}`' for k in flow['glv_reads']) if flow['glv_reads'] else '无'}"
+    )
+    lines.append(
+        f"- **全局变量写入 (`glv`)**：{', '.join(f'`{k}`' for k in flow['glv_writes']) if flow['glv_writes'] else '无'}"
+    )
+    lines.append("")
+
+    lines.append("## 2. 出入参契约 (`args`)")
+    if flow["inputs"]:
+        lines.append("- **输入参数**：")
+        for pk, pmeta in flow["inputs"].items():
+            lines.append(f"  - `{pk}` → 局部变量 `{pmeta['var_name']}`（默认类型: `{pmeta['default_type']}`，行 {pmeta['line']}）")
+    else:
+        lines.append("- **输入参数**：无显式 `args` 读取")
+
+    if flow["outputs"]:
+        lines.append("- **输出回传 (`finally: args[...] = ...`)**：")
+        for out in flow["outputs"]:
+            lines.append(f"  - `args[\"{out['output_key']}\"] = {out['value_expr']}`（行 {out['line']}）")
+    else:
+        lines.append("- **输出回传**：无 `args[...]` 写回")
+    lines.append("")
+
+    lines.append("## 3. 极简 Plan 业务步骤摘要（3~5 行辅助）")
+    for idx, item in enumerate(flow["plan_summary"], start=1):
+        lines.append(f"{idx}. {item}")
+    lines.append("")
+
+    if flow["semantic_traps"]:
+        lines.append("## 4. 高危语义转换提醒")
+        for trap in flow["semantic_traps"]:
+            lines.append(f"- [注意] {trap}")
+        lines.append("")
+
+    lines.append("## 5. 核心执行步骤轨迹")
+    for st in flow["steps"]:
+        indent = "  " * st["depth"]
+        lines.append(f"- {indent}[L{st['line']}] **{st['action']}**：{st['detail']}")
+    lines.append("")
+
+    lines.append("## 6. 同应用辅助子流程追踪（内联参考）")
+    if not flow["subflow_calls"]:
+        lines.append("- 未调用其他同应用 `processM` 辅助子流程。")
+    else:
+        for sc in flow["subflow_calls"]:
+            lines.append(
+                f"### 6.1 `{sc['process']}` —— {sc['flow_name']}（主流程 L{sc['line']} 调用）"
+            )
+            lines.append(f"- **源码路径**：`{sc['source_file']}`")
+            lines.append(f"- **调用入参映射**：`{json.dumps(sc['call_inputs'], ensure_ascii=False)}`")
+            lines.append(f"- **期望出参接收**：`{sc['call_outputs']}` → 赋值给 `{sc['assigned_vars']}`")
+            sub = sc.get("subflow_detail")
+            if sub:
+                if sub["outputs"]:
+                    out_desc = ", ".join(
+                        f"`args['{o['output_key']}'] = {o['value_expr']}` (L{o['line']})"
+                        for o in sub["outputs"]
+                    )
+                    lines.append(f"- **子流程内部出参写回**：{out_desc}")
+                if sub["semantic_traps"]:
+                    for t in sub["semantic_traps"]:
+                        lines.append(f"- **子流程语义提醒**：{t}")
+                lines.append("- **子流程内部步骤**：")
+                for sst in sub["steps"]:
+                    s_indent = "  " * (sst["depth"] + 1)
+                    lines.append(f"{s_indent}- [L{sst['line']}] **{sst['action']}**：{sst['detail']}")
+                if sub["extension_calls"]:
+                    lines.append("- **子流程调用的扩展指令**：")
+                    for ec in sub["extension_calls"]:
+                        lines.append(
+                            f"  - [L{ec['line']}] `{ec['activity_code']}.{ec['target']}`（{ec['package_name']} · {ec['instruction_name']}）"
+                        )
+                if sub["http_requests"]:
+                    lines.append("- **子流程内部 HTTP 请求**：")
+                    for sreq in sub["http_requests"]:
+                        lines.append(
+                            f"  - [请求 #{sreq['request_index']} / L{sreq['line']}] `{sreq['method']} {sreq['url_template']}`"
+                        )
+                        for hz in sreq["hazards"]:
+                            lines.append(f"    - [隐患] {hz}")
+                        for df in sreq["dumped_files"]:
+                            lines.append(f"    - [已导出报文] `{df}`")
+    lines.append("")
+
+    lines.append("## 7. `xbot_extensions` 扩展指令反解清单")
+    if not flow["extension_calls"]:
+        lines.append("- 未调用 `xbot_extensions` 扩展指令。")
+    else:
+        for ec in flow["extension_calls"]:
+            lines.append(
+                f"- **[L{ec['line']}] `{ec['activity_code']}.{ec['target']}`** → **{ec['package_name']} / `{ec['instruction_name']}`**"
+            )
+            lines.append(f"  - 调用入参：`{json.dumps(ec['call_inputs'], ensure_ascii=False)}`")
+            lines.append(f"  - 调用出参：`{ec['call_outputs']}` → `{ec['assigned_vars']}`")
+            if ec["external_dependencies"]:
+                lines.append(f"  - 扩展包声明第三方依赖：`{', '.join(ec['external_dependencies'])}`")
+    lines.append("")
+
+    lines.append("## 8. HTTP `rest_request` 无损解包与列配置摘要")
+    if not flow["http_requests"]:
+        lines.append("- 当前主流程无直接 `rest_request` 调用。")
+    else:
+        for req in flow["http_requests"]:
+            lines.append(
+                f"### 请求 #{req['request_index']}（L{req['line']}）：`{req['method']} {req['base_url']}`"
+            )
+            lines.append(f"- **完整 URL 模板**：`{req['url_template']}`")
+            lines.append(
+                f"- **发送方式**：`{'浏览器上下文 (send_by_web=True)' if req['send_by_web'] else '独立 HTTP 请求'}`，超时 `{req['timeout_seconds']}s`"
+            )
+            if req["decoded_query"]:
+                lines.append(
+                    f"- **Query 参数解码**：`{json.dumps(req['decoded_query'], ensure_ascii=False)}`"
+                )
+            lines.append(f"- **Headers 键清单**：`{', '.join(req['headers_keys'])}`")
+            if req["body_keys"]:
+                lines.append(f"- **Body 顶层字段**：`{', '.join(req['body_keys'])}`")
+                lines.append(
+                    f"- **Body 解包结构预览**：`{json.dumps(req['unpacked_body_preview'], ensure_ascii=False)}`"
+                )
+            elif req["unpacked_body_preview"]:
+                lines.append(
+                    f"- **Body 内容预览**：`{json.dumps(req['unpacked_body_preview'], ensure_ascii=False)}`"
+                )
+            if req["column_configs"]:
+                for ccfg in req["column_configs"]:
+                    lines.append(
+                        f"- **无损提取导出列配置 (`{ccfg['json_path']}`)**：共 **{ccfg['total_items']}** 项（含序号列 {ccfg['index_col_count']} 项，业务数据列 **{ccfg['data_col_count']}** 列）"
+                    )
+                    lines.append(f"  - 列清单：{', '.join(f'`{c}`' for c in ccfg['data_col_labels'])}")
+            if req["hazards"]:
+                lines.append("- **抓包硬编码隐患告警**：")
+                for hz in req["hazards"]:
+                    lines.append(f"  - [WARN] {hz}")
+            if req["dumped_files"]:
+                lines.append("- **独立 UTF-8 JSON 落盘路径**：")
+                for df in req["dumped_files"]:
+                    lines.append(f"  - `{df}`")
+    lines.append("")
+
+    lines.append("## 9. 按需提取的 `selectorsV2.xml` 选择器")
+    sel_map = report["selectors"]
+    if not flow["selectors_referenced"] and not sel_map:
+        lines.append("- 未引用任何 `package.selector(...)` 元素选择器（纯接口/扩展驱动流程）。")
+    else:
+        for sname in sorted(set(flow["selectors_referenced"]) | set(sel_map.keys())):
+            sinfo = sel_map.get(sname)
+            if not sinfo:
+                lines.append(f"- `{sname}`：`selectorsV2.xml` 中未找到同名节点")
+            else:
+                lines.append(
+                    f"- **`{sname}`**（分组: `{sinfo.get('group') or '-'}`, 框架: `{sinfo.get('framework') or '-'}`, XPath 参考: `{sinfo.get('xpath_hint') or '-'}`）"
+                )
+    return "\n".join(lines)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="定点定位并无损解包指定影刀 RPA 子流程（纯 Python 标准库 AST 工具）。"
+    )
+    parser.add_argument(
+        "--file",
+        type=str,
+        default=None,
+        help="目标影刀子流程源码路径（如 .../xbot_robot/process2.py）",
+    )
+    parser.add_argument(
+        "--project",
+        type=str,
+        default=None,
+        help="影刀工程根目录或 xbot_robot 目录路径（须配合 --name 使用）",
+    )
+    parser.add_argument(
+        "--name",
+        type=str,
+        default=None,
+        help="目标影刀中文子流程名称（配合 --project 定点查询 package.json）",
+    )
+    parser.add_argument(
+        "--dump-payloads",
+        type=str,
+        default=None,
+        help="可选：将无损解码后的 HTTP 请求与百列配置导出为独立 UTF-8 JSON 文件的目录",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="以完整 JSON 格式输出提取报告（默认输出结构化 Markdown）",
+    )
+    return parser
+
+
+def main() -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args()
+
+    # 严格门禁：必须提供 `--file` 或 (`--project` + `--name`)，绝不无参全盘扫目录
+    has_file = bool(args.file and args.file.strip())
+    has_proj_name = bool(args.project and args.project.strip() and args.name and args.name.strip())
+    if not has_file and not has_proj_name:
+        if args.project and not args.name:
+            sys.stderr.write("错误：使用 `--project` 时必须同时提供 `--name \"<中文子流程名>\"`，禁止无目标全盘扫描。\n")
+        elif args.name and not args.project:
+            sys.stderr.write("错误：使用 `--name` 时必须同时提供 `--project \"<影刀工程目录>\"`。\n")
+        else:
+            sys.stderr.write(
+                "错误：必须指定 `--file <processN.py>` 或 `--project <影刀工程目录> --name \"<中文子流程名>\"`。\n"
+            )
+        return 1
+
+    dump_dir = Path(args.dump_payloads).resolve() if args.dump_payloads else None
+
+    try:
+        if has_file:
+            target_py = Path(args.file).resolve()
+            if not target_py.is_file():
+                sys.stderr.write(f"错误：指定的影刀源码文件不存在：{target_py}\n")
+                return 1
+            robot_dir = target_py.parent
+            project_root = robot_dir.parent if robot_dir.name == "xbot_robot" else robot_dir
+            pkg_flows_by_filename: Dict[str, Dict[str, Any]] = {}
+            pkg_json_path = robot_dir / "package.json"
+            if pkg_json_path.is_file():
+                pkg_data = _read_json_file(pkg_json_path)
+                for f in pkg_data.get("flows", []) if isinstance(pkg_data, dict) else []:
+                    if f.get("filename"):
+                        pkg_flows_by_filename[str(f["filename"])] = f
+        else:
+            project_root, robot_dir, matched_flow, candidates = _locate_flow_by_name(
+                Path(args.project), args.name
+            )
+            if matched_flow is None:
+                cand_payload = [
+                    {
+                        "name": c.get("name"),
+                        "groupName": c.get("groupName"),
+                        "filename": f"{c.get('filename')}.py",
+                    }
+                    for c in candidates
+                ]
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "matched": False,
+                                "query_name": args.name,
+                                "robot_dir": str(robot_dir),
+                                "candidates": cand_payload,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                else:
+                    sys.stderr.write(
+                        f"未在 `{robot_dir / 'package.json'}` 中精确命中子流程名 `{args.name}`。\n"
+                        "以下为近似候选流程（请确认准确名称或直接传入 `--file`）：\n"
+                    )
+                    for c in cand_payload:
+                        sys.stderr.write(
+                            f"  - `{c['name']}`（分组: {c['groupName'] or '无'}，文件: `{c['filename']}`）\n"
+                        )
+                return 1
+
+            pkg_data = _read_json_file(robot_dir / "package.json")
+            pkg_flows_by_filename = {
+                str(f["filename"]): f
+                for f in (pkg_data.get("flows", []) if isinstance(pkg_data, dict) else [])
+                if f.get("filename")
+            }
+            target_py = robot_dir / f"{matched_flow['filename']}.py"
+            if not target_py.is_file():
+                sys.stderr.write(f"错误：package.json 指向的源码文件不存在：{target_py}\n")
+                return 1
+
+        ext_resolver = ExtensionMetadataResolver(project_root)
+        visited: Set[Path] = set()
+        req_counter = [0]
+
+        flow_report = _parse_yingdao_flow(
+            file_path=target_py,
+            robot_dir=robot_dir,
+            project_root=project_root,
+            pkg_flows_by_filename=pkg_flows_by_filename,
+            ext_resolver=ext_resolver,
+            visited=visited,
+            req_counter=req_counter,
+            dump_dir=dump_dir,
+        )
+
+        all_selectors = set(flow_report["selectors_referenced"])
+        selectors_detail = _extract_selectors_from_xml(
+            robot_dir / "selectorsV2.xml", all_selectors
+        )
+
+        full_report = {
+            "matched": True,
+            "project_root": str(project_root),
+            "robot_dir": str(robot_dir),
+            "dump_payloads_dir": str(dump_dir) if dump_dir else None,
+            "target_flow": flow_report,
+            "selectors": selectors_detail,
+        }
+
+        if args.json:
+            print(json.dumps(full_report, ensure_ascii=False, indent=2))
+        else:
+            print(_render_markdown_report(full_report))
+        return 0
+
+    except Exception as exc:
+        sys.stderr.write(f"解析影刀流程失败：{exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
