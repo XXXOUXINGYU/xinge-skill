@@ -53,7 +53,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
 ### 2. 按需查阅参考手册（生成修复建议需核对规范时读取）
 
 - `<CORE_DIR>/references/xinge-conventions.md`：核对 v2.0 单函数顺序积木风格、动态入口签名对齐、`start_execute.py` 标准挂载结构与幂等补列契约。
-- `<CORE_DIR>/references/zbot-and-packs-api.md`：核对 `zbot` SDK（含 `page.downlaod` 正确拼写）与 6 大顶层 `a*` 公共指令包精确函数签名。
+- `<CORE_DIR>/references/zbot-and-packs-api.md`：核对 `zbot` SDK（含 `page.downlaod` 正确拼写）与常见顶层企业 `a*` 指令包函数签名。
 
 ---
 

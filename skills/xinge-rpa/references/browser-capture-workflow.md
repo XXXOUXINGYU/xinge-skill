@@ -1,108 +1,109 @@
-# `xinge-create` 高阶浏览器自动抓包与强风控处置规约 (`browser-capture-workflow.md`)
+# `xinge-create` 浏览器接管抓包与加签留空规约 (`browser-capture-workflow.md`)
 
-本手册指导 AI 在执行 `xinge-create`（新建信鸽业务子流程）且用户未粘贴现成 `cURL`/HAR 报文时，如何利用 **`chrome-devtools` MCP** 在用户已登录的浏览器中通过**真实页面 UI 交互**捕获一手 `Network` 请求链路，按 **v2.0 单函数 `def start(...)` 顺序积木风格**生成代码，并对强风控动态签名执行标准三级处置。
+本手册指导 AI 在执行 `/xinge-create` 开发全新信鸽业务子流程时，如何唯一通过 **`chrome-devtools` MCP** 直接接管开发者当前已登录的 Chrome 浏览器，通过真实页面 UI 交互抓取一手 `Network` 接口报文，并按 **单函数 `def start(...)` 从上至下顺序可读积木风格**搭建完整子流程代码框架。
 
-> **最高抓包红线（反 `workbuddy_deepseek` 反例铁律）**：
-> 1. **严禁搜索、下载、反编译或正则硬扒前端打包混淆的 `.js` 静态资源（Webpack / Vite chunk bundle）去盲猜接口 URL、请求参数名或 `dateType` / ` orderType` 枚举值！** 前端混淆包中包含大量废弃接口与死分支，硬扒必导致参数幻觉与线上故障。
-> 2. **一切接口契约必须 100% 来自真实页面交互产生的 `Network` 抓包报文**（先在已登录页面选筛选条件 → 点查询 → 点导出 → 用 `list_network_requests` + `get_network_request` 提取真实发送的请求 URL、Headers、Query/Body 与响应结构）。
-> 3. **受阻即停，绝不盲猜**：若页面被权限弹窗遮挡、「导出」按钮置灰无权限、需要子账号二次短信认证或出现任何滑块/点选验证码（CAPTCHA），**必须立即停止自动化点击并如实向用户汇报**，请用户手动点击一次导出或直接粘贴一条 `cURL`，严禁自行绕过或猜测报文。
-
----
-
-## 1. 触发条件与安全操作边界
-
-### 1.1 适用前置条件
-当同时满足以下三个条件时，进入本手册定义的浏览器交互抓包流程：
-1. 用户调用 `xinge-create` 请求新建信鸽子流程，已提供**目标信鸽路径**与**业务流程需求**；
-2. 用户未直接提供现成 `cURL`/HAR 报文，但给出了**目标平台导出菜单路径或报表页面 URL**，且本机 Chrome 已处于登录状态；
-3. 当前宿主环境可用 `chrome-devtools` MCP 工具集（`list_pages`、`select_page`、`take_snapshot`、`click`、`fill`、`list_network_requests`、`get_network_request`、`evaluate_script` 等）。
-
-### 1.2 安全与合规铁律
-- **零明文账密与零真实 Cookie 落盘**：直接复用浏览器现有登录会话，严禁向用户索要明文密码，也严禁将抓包捕获的真实 `Cookie` 字符串硬编码进生成的 `.py` 源码（运行期一律通过 `page.downlaod`、`page.httpsend(func='httpthissend')` 或 `page.get_cookies()` 动态携带）。
-- **验证码与未登录门禁即停**：若快照显示未登录、会话失效跳回登录页，或触发任何滑块/点选/短信人机验证（CAPTCHA），**立即暂停自动化操作**，交由用户在可见浏览器窗口手动完成后再继续，严禁尝试破解或绕过任何验证码门禁。
-- **最小业务负载原则**：抓包探测时仅选择**最小时间范围（如昨天单日）**触发 **1 次**查询与 **1 次**导出，绝不批量触发大跨度历史导出任务。
-- **严守极简 Plan 闸门**：浏览器交互抓包与 `Network` 报文分析均属于**只读探查阶段**；解析完毕后必须先向用户输出极简 Plan 确认单（`目标落盘路径` + `3~5 行实现步骤概要`，含强风控加签探测结论），待用户确认后方可落盘生成 `.py` 文件。
+> **三条不可违背的浏览器抓包铁律**：
+> 1. **抓取接口唯一锁定 `chrome-devtools` MCP 接管当前浏览器**：严禁使用 Playwright、Selenium、Puppeteer、内置其他浏览器工具或 Python 爬虫脚本抓包；**严禁执行 `chrome.exe --remote-debugging-port=... --user-data-dir=...` 另起空白浏览器实例**（开发者登录态与插件均在当前正在运行的日常 Chrome 中，必须通过 `--autoConnect` 直接接管）。
+> 2. **未安装 MCP 时主动询问代装；版本不符或未开调试开关时立即提示用户，绝不死磕**：
+>    - 若当前会话工具列表中**未检测到 `chrome-devtools` MCP 工具**（未安装/未启用），**先礼貌询问用户是否需要帮你一键安装配置**（严禁未经同意私自改配置，也严禁换其他工具硬抓）；
+>    - 若 MCP 已安装但首次调用 `list_pages` 连接失败、报 `Could not find DevToolsActivePort`、超时，或检测到用户 Chrome 版本低于 **Chrome 144**、尚未开启远程调试开关、尚未点击授权弹窗「允许」，**必须立即停止一切重试、重启浏览器或绕行折腾**，直接按第 1 节标准话术提示用户完成后再继续！
+> 3. **严禁扒前端混淆 `.js` 源码盲猜参数**：严禁搜索、下载、反编译或正则硬扒前端打包混淆的 `.js` 静态资源（Webpack / Vite bundle）盲猜接口 URL、参数名或枚举值！一切接口契约必须 100% 来自真实点击页面控件触发的 `Network` 请求；遇无导出权限、弹窗遮挡或任何验证码（CAPTCHA）时同样立即停下汇报用户，绝不硬猜。
 
 ---
 
-## 2. 基于 `chrome-devtools` MCP 的六步真实交互抓包 SOP
+## 1. MCP 安装自检、代装流程与「绝不死磕」用户指引
 
-### Step 1：前置检查（绑定已登录页签与核实菜单路径）
-1. 调用 `list_pages` 枚举当前浏览器标签页，定位目标平台页签后调用 `select_page`。
+### 1.1 检测到未安装 `chrome-devtools` MCP 时 —— 主动询问并协助一键配置
+当发现当前客户端工具列表中没有 `chrome-devtools` MCP（例如无 `list_pages` / `list_network_requests` 工具）时：
+1. **先询问确认**：暂停抓包并直接询问用户：
+   > “检测到当前 AI 客户端尚未安装或启用 `chrome-devtools` MCP，是否需要我现在帮你自动配置（采用 `--autoConnect` 直接接管当前 Chrome 模式）？”
+2. **用户同意后执行无损增量配置**（先确认本机 `npx -v` 可用；若无 Node.js 则提示用户先装 Node.js LTS；**修改任何 JSON/TOML 配置文件时必须先读取原文件做增量合并，严禁覆盖用户原有的其他 `mcpServers`！**）：
+   - **Antigravity**：优先引导启用插件市场的官方 **Chrome DevTools** 插件，或增量合并写入 `~/.gemini/config/mcp_config.json` 的 `mcpServers["chrome-devtools"]`；
+   - **Claude Code**：执行 `claude mcp add chrome-devtools -s user -- npx -y chrome-devtools-mcp@latest --autoConnect`（Windows 下若报 `npx` 启动失败则用 `cmd /c npx -y chrome-devtools-mcp@latest --autoConnect`）；
+   - **Codex**：执行 `codex mcp add chrome-devtools -- npx -y chrome-devtools-mcp@latest --autoConnect`（或增量写入 `~/.codex/config.toml` 的 `[mcp_servers.chrome-devtools]`）；
+   - **WorkBuddy / CodeBuddy / 其他标准 MCP 客户端**：定位客户端全局 MCP 配置文件（如 `~/.workbuddy/mcp.json`、`~/.codebuddy/mcp.json` 或客户端设置目录中的 MCP 配置文件），在 `mcpServers` 下增量添加：
+     ```json
+     "chrome-devtools": {
+       "command": "npx",
+       "args": ["-y", "chrome-devtools-mcp@latest", "--autoConnect"]
+     }
+     ```
+     *（注：Windows 客户端若直接调 `npx` 找不到可执行文件，可将 `"command"` 设为 `"cmd"`，`"args"` 设为 `["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--autoConnect"]`。）*
+3. **配置完成后的收尾提示**：告知用户配置文件已写入，请**在客户端刷新/重载 MCP 服务（或重开当前对话）**使工具挂载生效，同时顺手完成下方 1.2 的 Chrome 远程调试勾选即可开始抓包。
+
+### 1.2 标准接管前置条件（无需命令行，不新开浏览器）
+`chrome-devtools` MCP（`--autoConnect` 模式）接管当前 Chrome 需满足：
+1. 本机正在运行的 Chrome 版本为 **Chrome 144 及以上**；
+2. 用户已在当前 Chrome 地址栏打开 **`chrome://inspect/#remote-debugging`**，并勾选 **`Allow remote debugging for this browser instance`**；
+3. AI 首次调用 `list_pages` 发起连接时，用户在 Chrome 弹出的授权提示框中点击 **「允许（Allow）」**。
+
+### 1.3 MCP 已安装但连接失败时的标准提示话术（立即停止，绝不死磕）
+当调用 `list_pages` 失败（如 `Could not find DevToolsActivePort`、连接被拒绝、返回空空白配置实例或超时）时，**严禁连续重试或执行终端命令干预用户浏览器**，直接向用户输出以下提示并等待用户回复：
+
+```markdown
+当前无法通过 `chrome-devtools` MCP 接管你的 Chrome 浏览器，请按以下 3 步检查完成后告知我继续（无需重启或新开空白浏览器）：
+1. **确认 Chrome 版本**：需为 **Chrome 144+**（可在 `chrome://settings/help` 查看）；
+2. **开启远程调试按钮**：在当前已登录业务后台的 Chrome 地址栏输入 `chrome://inspect/#remote-debugging`，勾选 **`Allow remote debugging for this browser instance`**；
+3. **点击允许授权**：客户端 MCP 配置使用 `chrome-devtools-mcp@latest --autoConnect`，首次连接时请在 Chrome 弹出的提示框中点击 **「允许（Allow）」**。
+```
+
+---
+
+## 2. 基于 `chrome-devtools` MCP 的真实界面操作抓包 SOP
+
+### Step 1：绑定当前已登录业务标签页
+1. 调用 `list_pages` 枚举当前浏览器标签页，定位目标业务后台页签后调用 `select_page`（或传对应 `pageId`）。
 2. 调用 `take_snapshot` 读取页面无障碍树（Accessibility Tree）：
-   - 核实页面已处于登录后的业务工作台（可见侧边菜单、店铺名称）；若处于登录页，立即提示用户先完成登录。
-   - 对照用户给出的菜单路径（例如「生意参谋 → 品类 → 商品排行」或「电商罗盘 → 商品 → 商品榜单」），定位菜单入口 `uid`。
+   - 确认已处于登录后的业务工作台；若处于未登录页或弹出滑块/短信人机验证（CAPTCHA），**立即停止自动化操作**，提示用户在浏览器窗口手动完成登录/验证后再继续。
+   - 对照用户给出的目标菜单路径定位导航入口 `uid`。
 
-### Step 2：页面快照导航与定位筛选/查询/导出控件
-1. 按菜单层级调用 `click` 进入目标报表页，并用 `wait_for` 等待筛选栏与数据表格加载完毕。
-2. 再次执行 `take_snapshot` 识别真实交互控件（注意：聚水潭等传统 ERP 常在外层 `default.aspx` 内嵌套业务 `iframe`，必要时仅可用 `evaluate_script` 读取 `iframe.src` 确认文档地址，**严禁用 `evaluate_script` 拉取或搜寻 `.js` 源码包**）：
+### Step 2：进入目标报表页并识别筛选/查询/导出控件
+1. 按菜单层级调用 `click` 进入目标报表页，调用 `wait_for` 等待筛选栏与表格加载完成。
+2. 再次调用 `take_snapshot` 识别交互控件 `uid`（若页面含嵌套业务 `iframe`，仅可用 `evaluate_script` 核实 `iframe` 文档地址，**严禁拉取或搜寻 `.js` 混淆源码包**）：
    - 时间粒度切换项（日 / 周 / 月 / 自定义区间）与起止日期输入框；
-   - 业务必选筛选条件（如订单状态、类目、交易口径）；
-   - 「查询 / 搜索」按钮、「导出 / 生成报表」按钮，以及「导出记录 / 下载中心」抽屉或跳转入口。
+   - 必要业务筛选条件；
+   - 「查询 / 搜索」按钮、「导出 / 生成报表」按钮及「导出记录 / 下载中心」入口。
 
-### Step 3：真实点击触发单次最小范围查询与导出
-1. 使用 `click` / `fill` 将日期设为**单日**（如昨日），点击「查询」按钮，等待页面列表刷新（使 `Network` 捕获完整查询报文）。
-2. 点击「导出」按钮（若弹出导出字段确认框或异步任务提示框，点击确认，保持平台默认全量列或用户指定列）。
-3. 若导出进入异步下载中心（如聚水潭「导出记录」抽屉、抖店/罗盘下载中心），点击打开下载列表并等待任务变为「可下载」状态；若下载按钮是动态接口而非静态 `href`，点击一次「下载」以捕获最终文件流请求。
+### Step 3：最小范围真实点击触发一次查询与导出
+1. **最小业务负载原则**：使用 `click` / `fill` 将日期设为**最小单日范围**（如昨天单日），点击「查询」按钮等待列表刷新。
+2. 点击「导出」按钮（若弹出导出确认框则点击确认；若「导出」按钮置灰提示无权限，立即停止并如实告知用户）。
+3. 若平台采用异步下载中心（如「导出记录」抽屉或下载任务列表），点击打开下载列表等待该条任务就绪；若下载动作为动态接口请求而非静态直链，点击一次「下载」以捕获最终下载请求。
 
-### Step 4：提取真实 `Network` 请求（锁定 6 大核心契约）
-调用 `list_network_requests`（筛选 `xhr`、`fetch`、`document` 类型，**跳过 `.js` / `.css` / 图片资源**）定位刚才交互触发的业务请求，逐条调用 `get_network_request` 核实以下 6 项契约：
+### Step 4：从 `Network` 提取一手请求契约
+调用 `list_network_requests`（仅筛选 `xhr`、`fetch`、`document` 类型，**忽略 `.js` / `.css` / 图片资源**），对刚才点击触发的查询、创建导出、轮询列表、文件下载请求逐一调用 `get_network_request`，提取并清洗以下要素：
 
-| 提取维度 | 核查要点与信鸽 v2.0 代码映射规则 |
+| 提取要素 | 核查与动态化清洗规则（直接就近写入 `def start(...)` 对应步骤） |
 | :--- | :--- |
-| **1. 同源归属与多域 Cookie** | 核查请求 `Origin` / `Referer` 与 `Host`：<br/>• 同源电商后台（生意参谋、电商罗盘、抖店、淘系）：记录报表页面 URL，信鸽代码中先 `page.goto(report_url)` 再用 `page.downlaod` 或 `page.httpsend(func='httpthissend')` 同源直发。<br/>• 跨子域 ERP（如聚水潭查询在 `bi.erp321.com`、下载在 `www.erp321.com`）：主站复用 `web.get_current_page()`，子站用 `temp_page = web.open(bi_url)` 且**必须包裹 `try...finally: temp_page.close()`**。 |
-| **2. 页面隐藏令牌与存储态** | 检查 Header / Query / Form 中是否携带 `__VIEWSTATE`、`x-secsdk-csrf-token`、`msToken`、`_m_h5_tk`、`_lid` 等会话令牌；回查前置请求或 `localStorage` / Cookie 来源，在 `def start(...)` 内按顺序步骤实时动态提取。 |
-| **3. 查询接口与数据量判定** | 记录前置查询接口 URL、Method、请求体及总条数字段（如 `DataCount`、`total`），用于无数据时提前记录日志跳过导出，或传给导出接口的 `dataPageCount`。 |
-| **4. 导出接口与完整列配置** | 无损提取导出接口中的**完整列配置 JSON**（如百列 `rpt_config` / `fields`），**严禁删减或重排任何一列**，就地写在 `def start(...)` 的提交导出步骤中（不抽顶层全局常量）；记录同步返回直链还是异步返回 `task_id`。 |
-| **5. 异步轮询与精确 `task_id`** | 提取任务列表轮询接口与完成态条件；按提交返回的精确 `task_id`（或提交时刻 `abs(submit_ts - created_ts) <= 15` + 报表类型）锁定本次任务，**严禁无条件取列表第 1 条 `list[0]`**。 |
-| **6. 动态风控签名识别** | 检查 Query 或 Header 是否包含强风控动态签名参数（如淘系 MTOP `sign`、抖音 `a_bogus` / `X-Bogus`、拼多多 `anti_content`、京东 `h5st`、小红书 `X-s`），并按第 3 节三级处置策略选型。 |
+| **1. 页面同源上下文与多域归属** | 记录报表页 URL：信鸽代码中先 `page = web.get_current_page()` + `page.goto(report_url)` 激活同源上下文；若跨子域需临时 `temp_page = web.open(sub_url)`，**必须包裹 `try...finally: temp_page.close()`**（主登录页 `get_current_page()` 严禁关闭）。 |
+| **2. 会话凭证与页面隐藏令牌** | 严禁把抓包中的真实 `Cookie` 字符串硬编码进 `.py` 文件！运行期统一用 `page.downlaod`、`page.httpsend(..., func='httpthissend')` 或 `ck = page.get_cookies()`（`ck.str` / `ck.dic`）动态携带；若请求携带 `__VIEWSTATE`、CSRF Token 或 `localStorage` 令牌，在 `start()` 内按前置步骤实时动态提取。 |
+| **3. 瞬态时间戳与写死租户 ID 清洗** | • 13 位毫秒时间戳（`ts___` / `_t`）→ `int(time.time() * 1000)`；<br/>• 10 位秒级业务起止时间戳 → `int(datetime.strptime(f"{tem_date} 00:00:00", "%Y-%m-%d %H:%M:%S").timestamp())`（日末用 `23:59:59`）；<br/>• URL/Body 中写死的租户/公司/店铺 ID → 改为从 `ck.dic` 或前置用户信息接口动态获取；<br/>• 写死的查询日期 → 绑定 `start(...)` 入参或分天循环变量 `tem_date`。 |
+| **4. 完整导出列配置与精确 `task_id`** | 导出请求若携带列配置 JSON（如百列 `rpt_config` / `fields`），**必须 100% 原样完整保留，严禁删减或重排**；异步导出轮询必须按本次提交返回的精确 `task_id` 匹配，**严禁无条件取列表首项 `list[0]`**。 |
+| **5. 接口加签参数判定** | 检查 Query / Header / Body 是否存在加密加签参数（如 `sign`、`a_bogus`、`X-Bogus`、`h5st`、`X-s`、`anti_content` 等），严格按第 3 节规则处理。 |
 
-### Step 5：剥离抓包瞬态硬编码参数（动态化清洗必查表）
-在把真实 `Network` 报文转化为 `def start(...)` 内的顺序代码前，必须逐项清洗以下抓包瞬态值：
-
-| 抓包报文中的瞬态硬编码特征 | 脱敏示例（严禁保留抓包原值） | 信鸽代码标准动态化写法 |
-| :--- | :--- | :--- |
-| 13 位毫秒级时间戳 | `ts___=1700000000000`、`_t=1700000000000` | `int(time.time() * 1000)` |
-| 10 位秒级业务起止时间戳 | `begin_time=1700000000`、`end_time=1700086399` | `int(datetime.strptime(f"{tem_date} 00:00:00", "%Y-%m-%d %H:%M:%S").timestamp())`（当日末用 `23:59:59`） |
-| 防缓存随机数 / `_lid` | `r=0.657032`、`_lid=782341901234` | `random.random()` / `generate_auth_lid()` |
-| URL / `Referer` / Body 中的租户或公司 ID | `owner_co_id=10000001`、`authorize_co_id=10000001` | 从当前登录 Cookie 动态读取：`ck.dic.get('u_co_id', '')` |
-| 写死的特定店铺 ID 或店铺名 | `"shop_id": "10001"` | 动态调用店铺信息接口（如 `fxg_shop_info`）或移除写死过滤 |
-| 写死的查询日期字符串 | `"2026-06-01"` | 绑定 `start(...)` 入参或按日循环变量 `tem_date` |
-| 写死的总条数 | `dataPageCount=481284` | 绑定前置查询接口实时返回的条数变量 |
-| 写死的 `Cookie` / `__VIEWSTATE` | `Cookie: session=...` | 走浏览器同源会话 `page.downlaod` / `page.httpsend(func='httpthissend')`，或动态读取 `page.get_cookies().str` |
-
-### Step 6：评估风控处置级别并输出极简 Plan 确认单
-对照第 3 节确定接口实现方式后，先输出极简 Plan 确认单：
-- **目标落盘路径**：`<目标目录>/<前缀>_<英文语义>_create_temp.py`（或用户明确指定的路径）
-- **3~5 行实现步骤概要**：说明对齐的 `start(...)` 参数签名、真实抓包接口链路、下载方式（`page.downlaod` / `page.httpsend` / `requests`）以及是否存在需 `# TODO: [强风控加签]` 移交的动态签名参数。
-
-用户确认后生成单函数 `def start(...)` 顺序风格代码，并静默运行 `validate_xinge_flow.py --mode file` 自检。
+### Step 5：输出极简 Plan 确认单（只读闸门）
+抓包分析完毕后，先停留在只读阶段向用户输出极简 Plan 确认单（`目标落盘路径` + `3~5 行顺序步骤概要`，若有需留空 `# TODO` 的加签字段一并点明），经用户确认后再落盘生成 `.py` 代码。
 
 ---
 
-## 3. 接口调用与强风控签名三级处置策略（v2.0 核心规约）
+## 3. 接口请求选型与加签参数处理边界（核心铁律）
 
-> **架构铁律**：在 `xinge-create` 接口逆向场景中，**彻底废除「遇强风控签名就擅自退化为纯 UI 元素点击流」的脆弱做法，同时严禁凭想象编造假的加密/哈希算法**！必须严格按以下 **Tier 1 → Tier 2 → Tier 3** 顺序处置（仅当目标页面本身根本不存在后端导出接口、或用户明确指定要求编写纯 UI 点击流程时，才使用 `flow_ui_automation.py.tpl` 编写 UI 自动化）。
+> **加签处理总原则**：**如果涉及加签，且当前工程的企业 `a*` 包与本地既有模块中没有现成加签方法，绝对不要让 AI 自行去解决、试错绕过或编写加签逻辑！直接留空标注 `# TODO` 让开发者完善，AI 的核心任务是把整个子流程从上到下的完整顺序代码框架无 Bug 地搭起来。**
 
-### 三级处置决策矩阵
-
-| 处置层级 | 适用场景与判定条件 | 标准信鸽实现方式（全部在单个 `def start(...)` 内顺序直写） |
-| :--- | :--- | :--- |
-| **Tier 1（首选）**<br/>**浏览器同源会话直发 / 标准 HTTP** | • 导出链接为同源 GET 直链（如生意参谋、电商罗盘导出 URL）；<br/>• 接口依赖浏览器同源 Cookie、TLS 指纹与登录态，但无需额外前端黑盒签名（或签名由浏览器同源请求自动豁免）；<br/>• 传统 ERP（如聚水潭）仅校验 Cookie + `__VIEWSTATE`。 | 1. 先 `page = web.get_current_page()` + `page.goto(report_page_url)` 确保处于同源域名上下文；<br/>2. **GET 导出直链落盘**：调用 **`page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)`**（**注意 SDK 原生拼写为 `downlaod`，绝不可写成 `download`！**）+ `zbot.file.wait_file(file_path, timeout=20)`；<br/>3. **同源 API 查询 / 流式落盘**：调用 **`page.httpsend(method='GET'\|'POST', func='httpthissend', url=api_url, header=headers, body=payload, filename=..., timeout=30)`**（或 `http_module.opt_send_get/post`；传统 ERP 亦可用 `requests.request(..., timeout=30)`）。 |
-| **Tier 2（次选）**<br/>**复用已装 6 大 `a*` 公共指令集或工程本地既有加签模块** | `Network` 报文包含必传动态风控参数，且 `inspect_xinge_env.py` 探测确认当前工程**已安装对应平台 `a*` 公共包**或**已存在本地加签模块**。 | 直接导入现成受信任能力（**严禁擅自新建 `*_utils.py`**）：<br/>• **淘系 MTOP `sign`**：已装 `a8536964372896784384` 时调 `get_tb_H5APISign(page, app_key, data_json)` + `check_slider_info(resp_text)`，或复用工程本地 `taobao_utils`；<br/>• **拼多多 `anti_content` / 字体加密**：已装 `a8744590730164502528` 时调 `anti_info()`、`obtain_font_object` + `restore_font_data`；<br/>• **抖音 `_lid` / 店铺信息 / `X-Bogus` / `A-Bogus`**：已装 `a8728973842398773248` 时调 `generate_auth_lid()` / `fxg_shop_info()`；若工程根目录已有 `dy_sign.py` / `douyin_utils.py` 则直接 `from dy_sign import get_a_bogus, get_x_bogus`；<br/>• **京东京准通**：若工程根目录已有 `jzt_http.py` 等本地请求封装则直接导入复用。 |
-| **Tier 3（兜底）**<br/>**100% 顺序代码框架先行 + `# TODO: [强风控加签]` 移交联调** | `Network` 报文强校验 `a_bogus`、`X-Bogus`、`h5st`、`X-s`、`NS_sig3` 等前端黑盒签名，经 Tier 1 实测不带签名返回拦截错误，且当前信鸽工程**既未安装对应 `a*` 包也无本地加签模块**。 | 1. **严禁编造伪造的签名函数，严禁退化为脆弱的 UI 点击导出流**；<br/>2. **100% 写完完整顺序代码框架**：包括对齐兄弟流程的 `def start(...)` 签名、按日/整段循环、`deter_exe_msg` 幂等检查、真实抓包清洗后的 URL / Headers / Payload 字典、响应解析与异步任务轮询、`page.downlaod` / `page.httpsend` 文件落盘、`add_excel_col`（`'RPA日期': "'" + ...`）、`data_storage`、`save_msg` 与底部全注释 `__main__` 测试块；<br/>3. 在签名参数构造处留下标准化可检索标记：<br/>`# TODO: [强风控加签] <平台与接口名> 需接入 <签名参数名，如 a_bogus> 算法后联调`<br/>`a_bogus = ''`<br/>4. 在**三段式交付卡片第 ① 段与第 ③ 段**醒目说明该 `# TODO: [强风控加签]` 位置、抓包实测的待签名入参串格式及潜在运行环境依赖（如 `PyExecJS` + Node.js），交由开发者补齐签名调用后一键联调。 |
+| 接口类型 | 标准信鸽实现方式（全部在单个 `def start(...)` 内从上至下顺序直写） |
+| :--- | :--- |
+| **1. 常规无加签接口**<br/>（普通 Cookie / 同源会话鉴权） | • **同源 GET 直链文件下载**：先 `page.goto(report_url)`，再调 **`page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)`**（**注意 SDK 原生方法名拼写就是 `downlaod`，严禁写成 `download`！**）；<br/>• **同源 API 请求或带自定义头流式落盘**：调 **`page.httpsend(method='GET'\|'POST', func='httpthissend', url=api_url, header=headers, body=payload, filename=..., timeout=30)`**（或显式带 `timeout=30` 的 `requests.*`）。 |
+| **2. 带加签接口 —— 当前工程已有现成方法**<br/>（`inspect_xinge_env.py` 查到已装 `a*` 企业包或同目录本地模块已提供对应加签函数） | 直接 `import` 现成的企业 `a*` 指令包函数或同目录既有加签模块方法（**严禁擅自新建 `*_utils.py`**），与同工程兄弟流程保持一致。 |
+| **3. 带加签接口 —— 企业包与当前工程无现成方法**<br/>（需平台专属签名，但本地无现成封装） | 1. **严禁 AI 自行解决加签问题**：不尝试不带签名的试错绕过、不逆向前端混淆 JS、不编造假加密函数、**绝不擅自退化为脆弱的页面 UI 元素点击流**；<br/>2. **100% 搭好完整子流程顺序代码框架**：将对齐目标工程的 `def start(...)` 入口签名、网页接管、目录与文件名创建、按日/按段循环、`deter_exe_msg` 幂等判断、真实抓包清洗后的 URL / Headers / Payload 拼装、响应解析与异步任务轮询、下载落盘、`add_excel_col`（`'RPA日期': "'" + ...`）、`data_storage`、`save_msg` 以及底部全注释脱敏 `__main__` 单测块全部写完整；<br/>3. **签名变量直接留空并标明 `# TODO`**：<br/>`# TODO: 请开发者在此补充 <签名字段名> 加签逻辑`<br/>`sign_val = ''`<br/>4. 在**三段式交付卡片**中明确指出 `# TODO` 所在行号与字段名，交由开发者补充加签后直接联调。 |
 
 ---
 
-## 4. 新建子流程统一代码结构与收尾闭环核对单
+## 4. 新建子流程代码交付自检核对单
 
-无论走 Tier 1、Tier 2 还是 Tier 3，生成的 `*_create_temp.py` 都必须满足以下 8 项收尾标准（对标 `35/sycm_goods_product_ranking_day.py` 与 `42/p_compass_product_dwn.py`）：
-
-1. **极简模块顶层**：除必要 `import` 外，顶层仅允许保留 `web = zweb()`，**0 多余顶层常量，0 单次调用的 `_xxx()` 私有函数**；
-2. **动态对齐入口签名与日志**：`def start(...)`（或 `collect(...)`）参数个数、顺序及日志写法（`GLV_LOG.p()` 或 `zbot.log`）与目标工程 `start_execute.py` 及兄弟流程 100% 一致；
-3. **前置幂等跳过**：`if deter_exe_msg(GLV_Z, execute_tag, uni_ident=...): return True`；
-4. **标准归档路径**：`folder_create(...)` 创建目录 + `get_file_name(...)` 生成带起止日期前缀的文件名；
-5. **浏览器会话落盘与文件非空校验**：优先使用 `page.downlaod(url=..., path=zd_directory, file_name=zd_file_name)`（严格核对 `downlaod` 拼写！）或 `page.httpsend(..., filename=file_path)`，并校验文件存在且大小 `> 0`；
-6. **溯源列前导单引号**：`add_excel_col` 中 `'RPA日期': "'" + target_date` 必须带前导英文单引号 `"'"`，其余列名（如 `'店铺名'`、`'RPA账号'`）与兄弟流程保持一致；
-7. **入库与幂等闭环**：`data_storage(GLV_Z, file_path=file_path, file_ident=f'{flow_name}_unique', field_ver='跳过', ...)` + `save_msg(GLV_Z, ..., send='否', store='是', state='成功', sign=execute_tag, ...)`；
-8. **脱敏测试尾块**：底部仅保留 `### 测试` + 全注释脱敏 `if __name__ == '__main__':` 示例 + `pass`（严禁出现任何真实店铺名、真实 Cookie、真实手机号或真实客户 ID）。
+落盘 `*_create_temp.py` 后，必须静默运行 `validate_xinge_flow.py --mode file` 达成 `0 ERROR, 0 WARN`，并确保满足以下 7 点：
+1. **顶层极简**：除 docstring 与必要 `import` 外，顶层仅保留 `web = zweb()`，**0 多余顶层全局常量，0 单次调用的 `_xxx()` 私有函数**；
+2. **动态对齐入口签名与日志**：入口参数列表及日志写法（`GLV_LOG.p()` 或 `zbot.log`）与目标工程 `start_execute.py` 及兄弟流程严格一致；
+3. **幂等与归档标准**：前置 `deter_exe_msg` 幂等跳过 + `folder_create` 创建目录 + `get_file_name` 生成标准文件名；
+4. **SDK 原生拼写无误**：浏览器直下严格写作 `page.downlaod(...)`，页面会话请求请求头形参严格写作单数 `header=...`；
+5. **审计列前导单引号**：`add_excel_col` 中单日 `'RPA日期': "'" + target_date` 携带前导英文单引号 `"'"`；
+6. **入库与记录回写闭环**：`data_storage(..., file_ident=f'{flow_name}_unique')` + `save_msg(..., store='是', sign=execute_tag)`；
+7. **脱敏单测尾块**：底部仅保留 `### 测试` + 全注释脱敏 `if __name__ == '__main__':` 调试块 + `pass`（零真实 Cookie、零真实店铺名或敏感凭证残留）。

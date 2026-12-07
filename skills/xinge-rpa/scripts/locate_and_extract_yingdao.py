@@ -73,9 +73,8 @@ def _infer_xinge_extension_hint(activity_code: str, instruction_name: str, sub_t
         k in label for k in ("a-bogus", "a_bogus", "x-bogus", "x_bogus", "_token", "_lid", "ttwid", "加签")
     ):
         return (
-            "强风控/平台加签指令：1) 优先核实同域 `page.httpsend(..., func='httpthissend')` 是否可免签直发；"
-            "2) 用 `inspect_xinge_env.py` 检索目标工程顶层 `a8728973842398773248` 或本地加签模块（如 `dy_sign.py`、`douyin_utils.py`）；"
-            "3) 若目标环境无现成加签实现，保留完整接口请求顺序骨架并标注 `# TODO: [强风控加签]`，严禁擅自降级为纯 UI 点击导出"
+            "平台加签/令牌指令：1) 用 `inspect_xinge_env.py` 检查目标工程已装企业 `a*` 包或同目录本地模块是否有现成方法，有则直接复用；"
+            "2) 若无现成加签方法，严禁 AI 自行尝试解决加签或退化为 UI 点击，直接留空变量标注 `# TODO: 请开发者补充加签逻辑` 并搭齐完整顺序子流程框架"
         )
     if "cookie" in label:
         return "信鸽等价映射：`ck = page.get_cookies()`（取 `ck.str` 字符串或 `ck.dic` 字典）"
@@ -1927,10 +1926,9 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
         )
     if antibot_signals:
         hints.append(
-            f"检测到强风控/加签特征（{', '.join(f'`{s}`' for s in antibot_signals[:5])}）："
-            "1) 优先尝试同域 `page.httpsend(..., func='httpthissend')` 免签直发；"
-            "2) 用 `inspect_xinge_env.py` 检索目标信鸽工程顶层 `a*` 包及本地可复用加签模块（如 `dy_sign.py`、`douyin_utils.py`、`taobao_utils`）；"
-            "3) 若均无现成实现，须构建完整单函数顺序执行骨架并标注 `# TODO: [强风控加签]` 人工接入点，严禁擅自降级为纯 UI 点击导出！"
+            f"检测到接口加签特征（{', '.join(f'`{s}`' for s in antibot_signals[:5])}）："
+            "1) 用 `inspect_xinge_env.py` 检查目标信鸽工程顶层已装企业 `a*` 包及同目录本地模块是否有现成加签方法，有则直接导入调用；"
+            "2) 若无现成加签方法，严禁 AI 自行解决或试错绕过加签（更严禁退化为 UI 点击导出），直接留空签名参数标注 `# TODO` 交给开发者完善，专注搭好完整单函数顺序子流程框架！"
         )
     if has_send_by_web:
         dl_extra = "；其中 `save_to_file=True` 的浏览器上下文文件下载可映射为 `page.httpsend(..., filename=file_path)` 或 `page.downlaod(...)`（注意拼写为 `downlaod`）" if has_save_to_file_web else ""

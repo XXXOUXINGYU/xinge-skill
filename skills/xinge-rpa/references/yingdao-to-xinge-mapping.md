@@ -1,6 +1,6 @@
 # 影刀 `xbot_visual` 与扩展包迁移字典 (`yingdao-to-xinge-mapping.md`)
 
-本手册基于多平台双端真实生产源码（聚水潭 ERP、京东京准通、抖音抖店、抖音电商罗盘、淘宝商家后台、淘宝生意参谋等），提供从影刀（ShadowBot / `xbot` / `xbot_visual` / `xbot_extensions` / `magic_activities`）到信鸽（`zbot` / 六大 `a*` 公共指令集 / Python 标准库）的一手实证映射规范。
+本手册基于多套双端真实生产源码，提供从影刀（ShadowBot / `xbot` / `xbot_visual` / `xbot_extensions` / `magic_activities`）到信鸽（`zbot` / 企业 `a*` 公共指令集 / Python 标准库）的跨平台通用映射规范。
 
 > **v2.0 迁移总纲（1:1 顺序可读积木风格）**：
 > - 业务主干必须浓缩在**单个 `def start(...)`（或与目标工程对齐的入口函数）**内，用 `# 1. ...`、`# 2. ...` 步骤注释保持与影刀可视化积木一致的自上而下顺序阅读体验。
@@ -209,7 +209,7 @@ if "成功" in resp_text:
 | `process28` | `01抖店-获取BY_MSToken` | 直接在 `start()` 内执行 `ms_token = page.executescript('return localStorage.getItem("msToken");')`（兼容单元素 `list` 解包，兜底读 `page.get_cookies().dic.get('msToken', '')`） |
 | `process14` | `02获取罗盘店铺信息` | `from a8728973842398773248.opt_by_base import fxg_shop_info` → `_, shop_id, actual_shop_name = fxg_shop_info('电商罗盘')` |
 | `process29` | `06罗盘-获取成交金额（30天）` | 在罗盘页面会话下用 `page.httpsend(method='GET', func='httpthissend', ...)` 请求罗盘核心指标接口并解析近 30 天成交额（若工程已有现成辅助函数则直接复用） |
-| `process5` / `process12` | `01抖店-获取X-Bogus` / `01抖店-获取A-Bogus-去除版权符` | 1. 先检查目标信鸽工程是否已存在本地 `dy_sign.py`（如样本 `99` 中的 `from dy_sign import get_x_bogus, get_a_bogus`），有则直接导入调用；<br/>2. 若无本地签名模块，先验证 `page.httpsend(func='httpthissend')` 不带 Bogus 能否同源直通；仍受阻则保留 100% 顺序代码框架并标注 `# TODO: [强风控加签] 待接入 X-Bogus / A-Bogus 签名算法` |
+| `process5` / `process12` | `01抖店-获取X-Bogus` / `01抖店-获取A-Bogus-去除版权符` | 先检查目标信鸽工程已装企业 `a*` 包或同目录本地模块（如 `dy_sign.py`）是否有现成方法，有则直接导入调用；若无现成方法，**严禁 AI 自行尝试解决加签**，直接留空变量标注 `# TODO: 请开发者补充 X-Bogus / A-Bogus 加签逻辑` 并搭齐完整顺序框架 |
 
 ### 3.4 淘系、拼多多、京东与其它常见扩展包对照表
 
@@ -217,7 +217,7 @@ if "成功" in resp_text:
 | :--- | :--- | :--- |
 | `activity_55c03fbd` / `activity_62d305bf.process15` | `01淘宝H5APISign`（`process1`） / `99淘宝获取H5API店铺信息`（`process11`） / 阿里滑块 | • 若目标工程已装 `a8536964372896784384`：`sign, t_ms = get_tb_H5APISign(page, app_key, data_json)` + `check_slider_info(resp_text)`（需运行机具备 `PyExecJS` + Node.js）；<br/>• 若工程已有本地 `taobao_utils`（如样本 `124` 的 `mtop_request`），直接复用本地封装 |
 | 拼多多扩展指令集 | 获取店铺信息、`anti_content` 风控串、动态字体文件数字解密 | 映射至 `a8744590730164502528`：`shop_info()`、`anti_info()`、`obtain_font_object(font_path)` + `restore_font_data(font_map, text)`（`_lib.py` 依赖 `fonttools>=4.38.0`） |
-| `activity_1fb702bb.process7` | `01获取京东H5ST加签WEB` | 1. 若目标工程已有本地封装（如 `jzt_http.py`），直接复用；<br/>2. 若接口在已登录浏览器同源上下文无需额外 `h5st` 即可调通，用 `page.httpsend(func='httpthissend')`；<br/>3. 若必须动态 `h5st` 且本地无模块，搭好 100% 顺序代码框架并标 `# TODO: [强风控加签] 待接入京东 h5st 签名` |
+| `activity_1fb702bb.process7` | `01获取京东H5ST加签WEB` | 若目标工程已装企业 `a*` 包或本地模块已有现成封装则直接复用；若无现成方法，**严禁 AI 自行解决加签**，直接留空变量标注 `# TODO: 请开发者补充 h5st 加签逻辑` 并搭好 100% 顺序代码框架 |
 | `activity_d38b4d9c` / `activity_228201ae` / `activity_7bca6d` / `activity_d46c23e1` | 纵道各平台登录扩展指令集 | 映射至 `a8509782927837839360`（通常在 `main.py` 执行，务必对照 `zbot-and-packs-api.md` §2.3 核实 `tuple` 与 `dict` 返回形态） |
 | `activity_531848f2` | 纵道云雀 ERP 指令集 | 登录用 `a8509782927837839360.lark_erp_login.lark_login`；账单上传由 `data_storage` 或 `a8509353705923231744.larkerp_module` 处理 |
 | `activity_9b69dc` / `shadowbot_*` | URL 编解码 / 影刀市场通用小工具（正则、文件、剪贴板、压缩） | 直接替换为 Python 标准库（`urllib.parse.quote/unquote`、`re`、`os`、`shutil`、`zipfile`）或 `zbot.file` / `zbot.text` |
@@ -234,7 +234,7 @@ if "成功" in resp_text:
    - 若 `inspect_xinge_env.py` 探测到目标信鸽工程**已存在** `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等本地工具模块，直接 `import` 复用以保持全项目一致。
 3. **非风控自定义扩展 → 脱壳拍平内联进 `start()`**：
    - 若可读到扩展 `.py` 源码且属于常规数据组装或请求封装，剥离 `xbot` 依赖后按顺序直接拍平内联进 `def start(...)`（仅同文件重复调用 `>= 2` 次才抽局部函数）。
-4. **缺失强风控动态签名扩展 → 100% 顺序框架 + `# TODO: [强风控加签]`**：
-   - 若源流程调用了强风控签名扩展（如 `A-Bogus`、`X-Bogus`、`h5st`、小红书 `X-s`、快手 `NS_sig3`），且目标工程既未安装对应 `a*` 公共包、又无本地加签模块、同源 `page.httpsend(func='httpthissend')` 也无法绕过签名校验时：
-   - **严禁编造假加密/哈希函数充数，严禁擅自把接口导出流程退化为脆弱的 UI 元素点击流**！
-   - 必须把除签名计算外的 **100% 顺序代码框架**（入口签名、日期循环、幂等判断、真实请求 URL/Headers/Payload、响应解析与轮询、`page.downlaod`/`httpsend` 落盘、`'RPA日期': "'" + ...` 增列、`data_storage`、`save_msg`、底部注释测试块）完整写好，仅在签名变量处标记 `# TODO: [强风控加签] <参数名> 待接入平台签名算法后联调`，并在三段式交付卡片第 ①、③ 段清晰列出待补齐项与所需 `pip` / Node.js 环境依赖。
+4. **无现成企业包实现的加签扩展 → 留空 `# TODO` + 100% 搭好子流程顺序框架**：
+   - 若源流程调用了任意平台的签名/加密扩展，且 `inspect_xinge_env.py` 探测确认目标信鸽工程的企业 `a*` 包与同目录本地模块中均无现成对应方法时：
+   - **严禁 AI 自行尝试解决、试错绕过或编写加签算法，更严禁擅自把接口流程退化为脆弱的 UI 元素点击流**！
+   - 必须把除签名计算外的 **100% 子流程顺序代码框架**（入口签名、日期循环、幂等判断、真实请求 URL/Headers/Payload、响应解析与轮询、`page.downlaod`/`httpsend` 落盘、`'RPA日期': "'" + ...` 增列、`data_storage`、`save_msg`、底部注释测试块）完整搭好，仅将签名变量留空并标记 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，在交付卡片提示开发者完善该 TODO 即可。

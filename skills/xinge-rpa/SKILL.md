@@ -11,7 +11,7 @@ user-invocable: false
 
 本目录（`skills/xinge-rpa/`）是信鸽（Xinge / `zbot` SDK）RPA 工具链的**后台共享核心底座**：
 1. **斜杠菜单隐藏设计**：Frontmatter 已声明 `disable-slash-command: true` 与 `user-invocable: false`，使聊天框输入 `/xinge` 时仅精准弹出同级的 **`/xinge-migration`**、**`/xinge-create`**、**`/xinge-check`** 三个独立业务斜杠命令，避免出现多余的 `/xinge-rpa` 选项。
-2. **唯一事实源托管**：集中托管零依赖 AST 脚本（`scripts/`）、6 大 `a*` 指令集与平台映射手册（`references/`）及单函数顺序直写脱敏模板（`templates/`），供同级三个斜杠命令入口通过 `../xinge-rpa` 统一调用，零冗余副本。
+2. **唯一事实源托管**：集中托管零依赖 AST 脚本（`scripts/`）、通用工程规范与 API 映射手册（`references/`）及单函数顺序直写脱敏模板（`templates/`），面向任意业务平台动态感知当前工程已装企业 `a*` 指令集，供同级三个斜杠命令入口通过 `../xinge-rpa` 统一调用，零冗余副本。
 3. **自然语言兜底路由**：当用户未输入斜杠命令、直接用自然语言提出影刀迁移、信鸽新建或投产检查需求时，本规约提供完整的三命令路由与 v2.0 闭环约束。
 
 ---
@@ -35,7 +35,7 @@ user-invocable: false
 | 命令意图 | 最小必填入参 |
 | :--- | :--- |
 | **`/xinge-migration`** | ① **源影刀定位**：具体的 `processN.py` 文件路径，**或** `影刀工程目录 + 中文子流程名`<br/>② **目标信鸽定位**：已建好的目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录` |
-| **`/xinge-create`** | ① **目标信鸽定位**：目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`<br/>② **流程名称与业务需求**：目标平台、流程中文 KEY、日期粒度或筛选口径<br/>③ **实现依据**（四选一）：抓包 `cURL`/HAR/报文、已登录浏览器的平台导出菜单路径（用于 `chrome-devtools` 真实交互抓包）、同目录参考流程文件、或明确网页 UI 步骤 |
+| **`/xinge-create`** | ① **目标信鸽定位**：目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`<br/>② **流程名称与业务需求**：目标平台、流程中文 KEY、日期粒度或筛选口径<br/>③ **实现依据**：已登录浏览器的目标页面/导出菜单路径（由 `chrome-devtools` MCP 接管抓包）、同目录参考流程文件、明确纯网页 UI 步骤（或已提供的接口报文） |
 | **`/xinge-check`** | ① **目标信鸽路径**：待检查的信鸽应用目录（如 `.../95`），或待检查的子流程 `.py` 文件路径 |
 
 ### 红线 2：强制只读极简 Plan 闸门（先确认，后一气呵成交付）
@@ -45,14 +45,14 @@ user-invocable: false
 2. 只读分析完毕后，仅输出【第五节 · 模板 B：极简 Plan 确认单】（`源/实现依据 → 目标落盘路径` + `3~5 行顺序业务步骤概要`）。
 3. **未经用户明确确认，严禁落盘写文件**；确认后一次性完成代码生成与静态合规自检，中途不再琐碎追问。
 
-### 红线 3：抓包禁扒混淆 JS 猜参数 & 强风控禁退化为脆弱 UI 点击
+### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP（未开调试绝不死磕）& 无现成加签留空 `# TODO`
 
-1. **严禁检索或反编译前端打包混淆 JS 源码（Webpack/Vite bundle）猜测接口 URL、参数或 `dateType` 枚举**！使用 `chrome-devtools` MCP 抓包时必须在已登录页面**真实操控 UI 触发查询与导出**，从 Network 请求提取一手报文；遇弹窗/滑块无法触发时立即停下请用户手点或贴 `cURL`。
-2. **遇强风控动态签名时，严禁退化为点页面 UI 元素自动化，更严禁伪造加密算法**：① 先测 `page.httpsend(func='httpthissend')` 或 `page.downlaod` 同源会话直发；② 再查 6 大 `a*` 指令集或目标目录既有加签模块（如 `dy_sign.py`）；③ 均无现成实现时，**100% 搭好单函数从上至下完整顺序代码框架**，在签名处标注 `# TODO: [强风控加签] 请在此处接入平台动态签名算法后联调`，并在交付卡片第 ①、③ 段提示交回开发者联调。
+1. **抓取接口唯一使用 `chrome-devtools` MCP 接管当前浏览器（未装主动问代装，未开调试绝不死磕）**：严禁使用其他浏览器工具/爬虫脚本，严禁执行命令行另起空白浏览器，**严禁检索或反编译前端打包混淆 JS 源码（Webpack/Vite bundle）猜测接口参数**！若检测到当前客户端未安装 `chrome-devtools` MCP，主动询问用户是否代为安装配置 `--autoConnect` 模式（详见 `references/browser-capture-workflow.md`）；若已安装但连接失败、浏览器版本低于 **Chrome 144**、未在 **`chrome://inspect/#remote-debugging`** 勾选开启或未点击「**允许（Allow）**」，**立即停止重试并清晰提示用户完成操作**，绝不死磕。
+2. **涉及加签且企业包无现成方法时，严禁 AI 自行解决加签问题**：先查 `inspect_xinge_env.py` 扫描出的当前工程已装企业 `a*` 指令包或同目录既有模块，有现成加签方法直接调用；**若均无现成方法，严禁 AI 自行尝试解决、绕过或编写加签代码（更严禁退化为点页面 UI 元素）**，直接将签名变量留空并标注 `# TODO: 请开发者在此补充加签逻辑`，专注把整个子流程单函数从上至下的完整顺序代码框架 100% 搭好交付。
 
-### 红线 4：禁改 `start_execute.py`、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
+### 红线 4：禁改 `start_execute.py`、禁碰 `a<19位数字>` 企业包、禁擅建 `*_utils.py`
 
-1. **严禁自动修改 `start_execute.py`**（仅在交付卡片输出待粘贴挂载片段）；**严禁修改或嵌套拷贝 6 大 `a<19位数字>` 公共指令集目录**，严禁导入 `a<数字>.a<数字>.*`；**严禁擅自新建 `*_utils.py`** 拆分逻辑（目标工程已有的本地工具模块则灵活导入复用）。
+1. **严禁自动修改 `start_execute.py`**（仅在交付卡片输出待粘贴挂载片段）；**严禁修改或嵌套拷贝任何 `a<19位数字>` 企业公共指令集目录**，严禁导入 `a<数字>.a<数字>.*`；**严禁擅自新建 `*_utils.py`** 拆分逻辑（目标工程已有的本地工具模块则灵活导入复用）。
 2. **目标落盘命名规范**：用户指定了具体 `.py` 则写入该文件；仅提供目标信鸽目录时，自动跟随既有模块前缀新建 `<应用前缀>_<英文语义>_migration_temp.py` 或 `<应用前缀>_<英文语义>_create_temp.py`。
 
 ---
@@ -78,10 +78,10 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 
 | 资源路径（相对于 `<SKILL_DIR>`） | 触发读取时机 |
 | :--- | :--- |
-| `references/xinge-conventions.md` | 编码前必读：核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有工具复用、强风控 `# TODO` 规范与幂等补列契约 |
-| `references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与 6 大 `a*` 公共指令包签名 |
+| `references/xinge-conventions.md` | 编码前必读：核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有工具复用、加签留空 `# TODO` 规范与幂等补列契约 |
+| `references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与常见企业 `a*` 指令包签名 |
 | `references/yingdao-to-xinge-mapping.md` | 影刀迁移必读：核对闭区间/`in` 方向陷阱、`send_by_web`/`execute_javascript`、`moduleN`/`magic_activities` 与扩展映射 |
-| `references/browser-capture-workflow.md` | 新建流程启用 `chrome-devtools` MCP 真实页面交互抓包时必读 |
+| `references/browser-capture-workflow.md` | 新建流程通过 `chrome-devtools` MCP 接管当前浏览器抓包时必读（含防死磕门禁） |
 | `templates/flow_http_export.py.tpl` | 单函数顺序直写 HTTP 查询/导出/轮询或 `page.downlaod`/`page.httpsend` 标准模板 |
 | `templates/flow_ui_automation.py.tpl` | 单函数顺序直写 `zbot.zweb` (`XPATH`/`ZPATH`) 纯页面交互导出标准模板 |
 | `templates/app_scaffold/*.tpl` | **仅当用户显式要求“初始化全新信鸽应用框架/工程骨架”时读取** |
@@ -109,7 +109,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 ### 模板 A：缺参极简追问模板
 
 - **迁移缺参**：追问 ① **源影刀定位**（`processN.py` 或 `影刀目录 + 中文流程名`）+ ② **目标信鸽定位**（目录或 `.py`），附示例 `/xinge-migration 把 D:\Yingdao\JST_App 里的「报表-快递分析-快递运费计算」迁移到 D:\Xinge\JST_95`。
-- **新建缺参**：追问 ① **目标信鸽定位** + ② **流程名称与业务需求** + ③ **实现依据**（`cURL`/报文、已登录浏览器导出菜单路径、同目录参考 `.py`、或 UI 步骤），附示例 `/xinge-create 在 D:\Xinge\JST_95 新建「报表-资金分析-店铺日账单」，参考 r_sales_theme.py，抓包 cURL：...`。
+- **新建缺参**：追问 ① **目标信鸽定位** + ② **流程名称与业务需求** + ③ **实现依据**（已登录浏览器的目标页面/导出菜单路径、同目录参考 `.py`、或明确纯 UI 步骤），附示例 `/xinge-create 目标目录 D:\Xinge\App_35，新建「商品-商品排行-周」，Chrome 已开启远程调试并登录后台，请进入对应菜单操作抓包搭好框架`。
 - **检查缺参**：追问 **目标信鸽路径**（应用目录或 `.py`），附示例 `/xinge-check D:\Xinge\JST_95`。
 
 ### 模板 B：极简 Plan 确认单模板（只读阶段输出）

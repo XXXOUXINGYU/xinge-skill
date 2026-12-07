@@ -7,7 +7,7 @@
 2. 严格限制顶层与本地 1 层工具包扫描，显式跳过 `_lib.py` 依赖清单与所有 `a*/a*` 嵌套冗余包副本；
 3. 精确区分顶层**业务子流程**与**本地可复用工具/加签模块**（如 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/`），输出公开函数签名与首行说明供直接复用；
 4. 用 `ast` 解析顶层 `start_execute.py`（兼容 5/6/7/9/11 参、`start`/`collect`、`dete_exec_msg_sub`/`deter_exe_msg` 与关键字调用），同时探测工程主流日志风格（`GLV_LOG.p().info` vs `zbot.log.info`）；
-5. 读取顶层 `_tools.json` 与全部 6+ 顶层 `a<数字>` 指令集目录（结合 `_config.json` 与包内公开源码 AST 签名补全），输出可用公共指令集摘要。
+5. 读取顶层 `_tools.json` 与全部顶层 `a<数字>` 企业指令集目录（结合 `_config.json` 与包内公开源码 AST 签名补全），动态输出当前工程可用公共指令集摘要。
 """
 
 import argparse

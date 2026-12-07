@@ -40,7 +40,7 @@ description: >-
 ### 红线 3：禁改 `start_execute.py`、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
 
 1. **严禁自动修改 `start_execute.py`**：子流程迁移阶段绝不触碰 `start_execute.py`（除非用户在后续对话中显式要求代为挂载），仅在交付卡片第 ② 段输出待粘贴的挂载代码片段。
-2. **严禁触碰 `a<19位数字>` 公共指令集目录**：严禁修改、新增或嵌套拷贝 6 大 `a*` 公共包目录（`a8499646584401379328`、`a8509353705923231744`、`a8509782927837839360`、`a8728973842398773248`、`a8536964372896784384`、`a8744590730164502528` 等），严禁导入嵌套路径 `a<数字>.a<数字>.*`。
+2. **严禁触碰 `a<19位数字>` 企业公共指令集目录**：严禁修改、新增或嵌套拷贝任何 `a*` 企业公共包目录，严禁导入嵌套路径 `a<数字>.a<数字>.*`。
 3. **目标落盘命名与单文件边界**：
    - 用户已指定具体目标 `.py` 文件路径 → 直接写入该文件；
    - 用户仅提供目标信鸽应用目录、未指定具体文件名 → 自动跟随该目录既有业务模块前缀风格（如 `p_`、`r_`、`sycm_`、`dy_`、`taobao_`、`jzt_`；无既有前缀时按语义取 `p_`/`r_`/`flow_`），新建 **`<应用前缀>_<英文语义>_migration_temp.py`**（例：`r_express_freight_migration_temp.py`）；
@@ -70,8 +70,8 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 | 资源路径 | 读取时机 |
 | :--- | :--- |
 | `<CORE_DIR>/references/yingdao-to-xinge-mapping.md` | 核对 `xbot_visual` 闭区间/`in` 方向陷阱、`send_by_web`/`execute_javascript` 映射、`moduleN`/`magic_activities` 及扩展字典 |
-| `<CORE_DIR>/references/xinge-conventions.md` | 核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有工具复用、强风控 `# TODO` 框架规范与幂等补列契约 |
-| `<CORE_DIR>/references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与 6 大 `a*` 公共指令集精确签名 |
+| `<CORE_DIR>/references/xinge-conventions.md` | 核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有工具复用、加签留空 `# TODO` 框架规范与幂等补列契约 |
+| `<CORE_DIR>/references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与常见企业 `a*` 指令集精确签名 |
 | `<CORE_DIR>/templates/flow_http_export.py.tpl` | 单函数顺序直写：Cookie/会话 + HTTP 导出/轮询或 `page.downlaod`/`page.httpsend` + 加列 + 入库标准模板 |
 | `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | 单函数顺序直写：`zbot.zweb` (`XPATH`/`ZPATH`) 页面交互 + 下载落盘 + 加列 + 入库标准模板 |
 
@@ -101,7 +101,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
        - `rest_request(..., send_by_web=True)` → `page.httpsend(..., func='httpthissend')`（直落盘传 `filename=file_path`）；
        - `execute_javascript` → `page.executescriptV3(...)`；
        - **浏览器原生下载方法名固定拼写为 `page.downlaod(url=..., path=..., file_name=...)`**（注意是 **`downlaod`** 而非 `download`！）；
-    6. **强风控动态签名三级处置（严禁退化为脆弱 UI 点击）**：若源流程调用了平台强风控签名积木（如抖店 `A-Bogus`、淘系 `H5APISign`、拼多多 `anti_info`）：① 先看能否用 `page.httpsend(func='httpthissend')` / `page.downlaod` 同源会话直发；② 再优先映射已装 6 大 `a*` 指令集或目标目录既有加签模块（如 `dy_sign.py`）；③ 若目标环境均无现成加签实现，**绝不退化为点页面 UI 元素、绝不伪造加密算法**，100% 搭好完整顺序代码框架并在签名处标明 `# TODO: [强风控加签] 请在此处接入平台签名算法后联调`，在交付卡片第 ①、③ 段提示开发者补齐联调；
+    6. **涉及加签积木的清晰职责边界（无现成企业包则直接留空 `# TODO` 搭框架）**：若源流程调用了平台加签积木，先看 `inspect_xinge_env.py` 探测到的**当前目标工程已装企业 `a*` 指令集**或**同目录既有本地模块**中是否有现成匹配的加签函数，有则直接导入调用；**若当前工程的企业包与本地模块中均无现成加签方法，严禁 AI 自行尝试解决、绕过或编写加签算法（更严禁退化为点页面 UI 元素）**，直接将签名变量留空并标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，专注把整个子流程从上到下的完整顺序代码框架 100% 搭好并在交付卡片提示开发者完善；
     7. **净化硬编码、资源保护、幂等补列入库与脱敏单测**：剥离抓包写死的 `ts___`/`_t` 时间戳（改为 `int(time.time() * 1000)`）与写死公司/店铺 ID（动态提取），100% 无损保留全部导出列集合与列顺序；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 必须置于 `try...finally: page.close()`（主登录页 `web.get_current_page()` 勿关）；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**（或遵循同目录兄弟流程区间日期约定）、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附上 `### 测试` + `if __name__ == '__main__':` 全注释脱敏单测块 + `pass`。
 - **Step 5 · 静默单文件校验**：运行 `validate_xinge_flow.py --mode file --path "<生成的.py>"`；若有任何 `[ERROR]` 或 `[WARN]`（含 `page.download` 拼写错误或过多单次 `_xxx` 函数警告），立即自动修正并复检直至 `0 ERROR, 0 WARN`（顺手清理 `--dump-payloads` 临时目录）。
 - **Step 6 · 三段式交付**：按【模板 C】输出紧凑三段式交付卡片。

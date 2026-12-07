@@ -1,13 +1,13 @@
 ---
 name: xinge-create
 description: >-
-  Develop brand-new, top-to-bottom sequential Xinge (信鸽 / zbot) RPA business sub-flows from cURL/HAR network captures, live Chrome DevTools MCP UI-triggered network capture, sibling reference flows, or web UI steps, and optionally initialize a new Xinge app scaffold.
+  Develop brand-new, top-to-bottom sequential Xinge (信鸽 / zbot) RPA business sub-flows across any target platform via live Chrome DevTools MCP UI-triggered network capture, sibling reference flows, or web UI steps, and optionally initialize a new Xinge app scaffold.
   Trigger immediately when the user invokes `/xinge-create` or `xinge-create`, or asks to build a new Xinge RPA data-export sub-flow or initialize a Xinge RPA project skeleton.
 ---
 
 # `/xinge-create` — 全新开发信鸽 RPA 业务子流程规约（v2.0 顺序积木版）
 
-本命令按**信鸽生产级「单函数 `def start(...)` 从上至下顺序可读积木风格」**开发全新业务取数子流程（支持抓包 `cURL`/HAR 报文、基于 `chrome-devtools` MCP 的真实页面交互抓包、同目录参考流程、网页 UI 操作步骤，以及在显式要求时初始化四层应用入口骨架）。
+本命令面向任意业务平台，按**信鸽生产级「单函数 `def start(...)` 从上至下顺序可读积木风格」**开发全新业务取数子流程（抓取接口唯一通过 **`chrome-devtools` MCP** 接管用户当前已登录 Chrome 浏览器操作界面采集，亦支持结合同目录参考流程、纯网页 UI 操作步骤或用户已给出的现成报文，以及在显式要求时初始化四层应用入口骨架）。
 
 ---
 
@@ -30,7 +30,7 @@ description: >-
 收到请求的第一时间核对以下**三项最小必填入参**。**只要首句（含当前会话已知上下文）缺少任一项，严禁调用文件搜索、目录遍历或 AST 脚本盲目扫描工作区浪费 Token**，必须立即停止并输出【第五节 · 模板 A】追问缺失项：
 1. **目标信鸽定位**：目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`。
 2. **流程名称与业务需求**：目标平台、流程中文 KEY（如 `报表-资金分析-店铺日账单`）、日期拆分粒度或筛选口径。
-3. **实现依据**（四选一）：抓包 `cURL`/HAR/HTTP 报文、已登录浏览器的平台导出菜单路径（启用 `chrome-devtools` MCP 真实交互抓包）、同目录可复用的参考 `.py` 文件、或明确网页 UI 操作步骤。
+3. **实现依据**：已登录浏览器的目标页面/导出菜单路径（由 `chrome-devtools` MCP 接管抓包）、同目录可复用的参考 `.py` 文件、明确纯网页 UI 操作步骤（或用户已直接贴出的接口报文）。
 
 ### 红线 2：强制只读极简 Plan 闸门（先确认，后一气呵成交付）
 
@@ -38,13 +38,17 @@ description: >-
 2. 只读分析完毕后，仅输出【第五节 · 模板 B：极简 Plan 确认单】（`实现依据 → 目标落盘路径` + `3~5 行主要业务步骤概要`，仅存在无法推断的业务分歧时才附带 1 行提问）。
 3. **未经用户明确确认，严禁落盘写文件**；用户确认后一次性完成代码生成与静态合规自检，执行期间不再琐碎打扰。
 
-### 红线 3：浏览器抓包禁扒混淆 JS 猜参数 & 强风控禁退化为脆弱 UI 点击
+### 红线 3：接口抓取唯一锁定 `chrome-devtools` MCP（未开调试绝不死磕）& 无现成加签一律留空 `# TODO`
 
-1. **严禁检索或反编译前端打包混淆 JS 源码（Webpack/Vite bundle）盲猜接口 URL、查询参数或 `dateType` 枚举**！使用 `chrome-devtools` MCP 时，必须在已登录页面**真实操控 UI 控件**（选日期/筛选项 → 点击查询 → 点击导出），从真实触发的 Network 请求（`list_network_requests` / `get_network_request`）提取一手报文；若遇权限弹窗、滑块验证码或无法触发请求，立即停下请用户手动点击一次或贴出 `cURL`，绝不硬猜。
-2. **遇强风控动态签名时，严禁退化为脆弱的纯 UI 点击元素自动化，更严禁伪造编造假加密算法**！必须按三级策略处置：
-   - ① 优先测试 `page.goto` 到目标业务页后，用 **`page.httpsend(..., func='httpthissend')`** 或 **`page.downlaod(...)`** 借浏览器同源会话直发/直下；
-   - ② 检查已装 6 大 `a*` 指令集（如淘宝 `a8536964372896784384` 的 `get_tb_H5APISign`、拼多多 `a8744590730164502528` 的 `anti_info`）或目标目录既有加签模块（如 `dy_sign.get_a_bogus`）；
-   - ③ 若均无可用现成加签实现，**必须 100% 搭好从上至下完整顺序代码框架**（目录、幂等、请求头与参数拼装、下载、补列、入库、单测），在签名参数处显式标注 `# TODO: [强风控加签] 请在此处接入平台动态签名算法后联调`，并在三段式交付卡片第 ①、③ 段明确交回开发者补齐签名联调。
+1. **抓取接口只能使用 `chrome-devtools` MCP 接管当前浏览器，严禁使用任何其他工具或死磕环境**：
+   - 严禁调用 Playwright/Selenium/内置其他浏览器工具/Python 爬虫脚本，严禁执行 `chrome.exe --remote-debugging-port=...` 另起空白浏览器，**严禁检索或反编译前端打包混淆 JS 源码（Webpack/Vite bundle）盲猜接口 URL 与参数**！
+   - 抓包必须在用户当前已登录的页面**真实操控 UI 控件**（选日期/筛选项 → 点查询 → 点导出），从 `list_network_requests` / `get_network_request` 提取真实发送的 Network 报文。
+   - **未安装 MCP 时主动询问代装，环境不满足时绝不死磕**：
+     - **未安装检测**：若当前会话可用工具列表中不存在 `chrome-devtools` MCP 工具（如无 `list_pages`），**主动询问用户是否需要帮你自动安装配置 `chrome-devtools` MCP（`--autoConnect` 模式）**；用户同意后按 `<CORE_DIR>/references/browser-capture-workflow.md` §1.1 增量写入当前客户端 MCP 配置（严禁覆盖用户原有其他 MCP）并提醒重载 MCP 生效。
+     - **未开启调试防死磕**：若 `chrome-devtools` MCP 已安装但调用 `list_pages` 连接失败、发现浏览器版本过低（需 **Chrome 144+**）、用户尚未在 Chrome 地址栏打开 **`chrome://inspect/#remote-debugging`** 勾选 **`Allow remote debugging for this browser instance`**、未在浏览器弹窗点击「**允许（Allow）**」，或页面遇验证码/无权限阻断，**必须立即停止重试与折腾**，直接清晰提示用户完成开启/点击允许后再继续！
+2. **涉及接口加签且企业包无现成方法时，严禁 AI 自行解决加签问题，直接留空 `# TODO` 专注搭好子流程主框架**：
+   - 先查看 `inspect_xinge_env.py` 扫描出的**当前工程已安装企业 `a*` 指令集**及**同目录既有本地模块**：若有现成匹配的加签函数，直接导入调用；
+   - **只要当前工程的企业 `a*` 包与本地模块中没有现成加签方法**：**严禁 AI 自行尝试解决、试错绕过、逆向或编造加签算法，也严禁擅自退化为脆弱的纯 UI 点击流**！直接将签名变量留空（如 `sign = ''`）并标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，把全部精力放在**将整个子流程从上至下的完整顺序代码框架（接管页面、建目录、日期循环、幂等判断、URL/Headers/Payload 拼装、轮询与下载、Excel 补列、入库与消息保存、底部单测块）100% 干净无误地搭起来**，在交付卡片提示开发者完善该 TODO 即可。
 
 ### 红线 4：禁改 `start_execute.py`、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
 
@@ -70,9 +74,9 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 
 | 资源路径 | 读取时机 |
 | :--- | :--- |
-| `<CORE_DIR>/references/xinge-conventions.md` | 编码前必读：核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有工具复用、强风控 `# TODO` 规范与幂等补列契约 |
-| `<CORE_DIR>/references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与 6 大 `a*` 公共指令集精确签名 |
-| `<CORE_DIR>/references/browser-capture-workflow.md` | **启用 `chrome-devtools` MCP 真实页面交互抓包时必读**（含禁扒混淆 JS 红线与强风控三级处置 SOP） |
+| `<CORE_DIR>/references/xinge-conventions.md` | 编码前必读：核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有模块复用、加签留空 `# TODO` 规范与幂等补列契约 |
+| `<CORE_DIR>/references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与常见企业 `a*` 指令集签名 |
+| `<CORE_DIR>/references/browser-capture-workflow.md` | **通过 `chrome-devtools` MCP 接管当前浏览器操作抓包时必读**（含 `chrome://inspect/#remote-debugging` 防死磕门禁、禁扒混淆 JS 红线与加签留空 `# TODO` 规范） |
 | `<CORE_DIR>/templates/flow_http_export.py.tpl` | 单函数顺序直写：Cookie/会话 + HTTP 导出/轮询或 `page.downlaod`/`page.httpsend` + 加列 + 入库标准模板 |
 | `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | 单函数顺序直写：`zbot.zweb` (`XPATH`/`ZPATH`) 纯页面交互 + 下载落盘 + 加列 + 入库标准模板 |
 | `<CORE_DIR>/templates/app_scaffold/*.tpl` | **仅在用户显式要求初始化全新信鸽应用框架时读取**（`_tools.json` / `main.py` / `global_data.py` / `start_execute.py`） |
@@ -83,12 +87,11 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 
 - **Step 1 · 入参门禁与边界判定**：核对「目标信鸽定位」+「流程名称与业务需求」+「实现依据」，确认是否需初始化全新应用骨架。缺项立即输出【模板 A】追问并终止本轮。
 - **Step 2 · 只读环境探测与需求逆向**：
-  1. 运行 `inspect_xinge_env.py --xinge "<目标信鸽路径>"`，获取既有模块前缀、`start_execute.py` 与兄弟流程的**实际入口参数签名**（5/7/9 参数或 `collect` 等）、**主流日志写法**（`GLV_LOG.p()` 或 `zbot.log`）、**已有的本地工具/加签模块**（如 `dy_sign.py`、`douyin_utils.py`、`xhs_utils.py`、`jzt_http.py`、`taobao_utils/`）及顶层 `a*` 指令包。
+  1. 运行 `inspect_xinge_env.py --xinge "<目标信鸽路径>"`，动态获取既有模块前缀、`start_execute.py` 与兄弟流程的**实际入口参数签名**、**主流日志写法**（`GLV_LOG.p()` 或 `zbot.log`）、**当前工程已安装的企业 `a*` 指令包**以及**同目录已有的本地工具/加签模块**。
   2. 按实现依据采集技术契约：
-     - **分支 A（抓包 `cURL` / HAR / 报文）**：解析请求方法、会话鉴权、动态隐藏令牌、查询与导出参数及轮询下载链路，剥离写死时间戳（`ts___`）与写死租户 ID。
-     - **分支 B（已登录浏览器导出菜单路径 + `chrome-devtools` MCP）**：读取 `<CORE_DIR>/references/browser-capture-workflow.md`，在已登录页面真实操作 UI 触发查询与导出，从 Network 请求提取一手接口报文与完整导出列 JSON（**严禁扒前端混淆 JS 猜参数**；遇强风控按红线 3 三级策略处理；若未连接 `chrome-devtools` MCP，提示用户启用或提供 `cURL`）。
-     - **分支 C（同目录参考流程）**：只读阅读参考 `.py`，对齐其入口参数、会话请求、本地工具复用与入库写法。
-     - **分支 D（明确网页 UI 步骤）**：仅针对纯 UI 导出场景，规划 `zbot.zweb` (`PathType.XPATH` / `PathType.ZPATH`，跨 `iframe` 时将 `'zd-iframe-idx'` 置于 `iframe` 节点顶层键) 顺序交互与下载框接管逻辑。
+     - **分支 A（已登录浏览器页面/菜单路径 → 唯一通过 `chrome-devtools` MCP 接管抓包）**：读取 `<CORE_DIR>/references/browser-capture-workflow.md`；**若检测到当前客户端未安装 `chrome-devtools` MCP，先询问用户是否代为自动安装配置**；若已安装则调用 `list_pages` 校验连接（**若连接失败、浏览器版本低于 Chrome 144、未在 `chrome://inspect/#remote-debugging` 勾选开启或未点击允许，立即停下提示用户开启，严禁死磕或换用其他工具**）。接管成功后在已登录页面真实操作 UI 触发查询与导出，从 Network 请求提取一手接口报文与完整导出列 JSON（**严禁扒前端混淆 JS 猜参数**；涉及加签且企业包/本地无现成方法时直接规划留空 `# TODO` 搭完整框架）。
+     - **分支 B（同目录参考流程 / 用户已直接提供的接口报文）**：只读阅读参考 `.py` 或解析给定报文，对齐入口参数、会话请求、本地工具复用与入库写法，剥离写死时间戳（`ts___`）与写死租户 ID。
+     - **分支 C（明确纯网页 UI 操作步骤）**：仅针对纯 UI 交互场景，规划 `zbot.zweb` (`PathType.XPATH` / `PathType.ZPATH`，跨 `iframe` 时将 `'zd-iframe-idx'` 置于 `iframe` 节点顶层键) 顺序交互与下载框接管逻辑。
 - **Step 3 · 极简 Plan 闸门**：确定落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>_create_temp.py`），按【模板 B】输出极简 Plan 确认单并暂停等待用户确认。
 - **Step 4 · 单函数顺序直写代码生成**（用户确认后执行）：
   - 读取 `<CORE_DIR>/references/xinge-conventions.md`、`<CORE_DIR>/references/zbot-and-packs-api.md` 及对应模板，严守 v2.0 编码准则：
@@ -109,11 +112,11 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 请补充新建信鸽子流程所需的必填信息：
 1. **目标信鸽位置**：目标信鸽应用目录（将自动生成 `*_create_temp.py`），或指定的目标 `.py` 文件路径
 2. **流程名称与业务需求**：平台名称、流程中文 KEY 及取数日期/筛选规则
-3. **实现依据**（四选一）：抓包 `cURL`/报文、已登录浏览器的导出菜单路径（启用 `chrome-devtools` 真实操作抓包）、同目录参考 `.py` 文件、或明确网页 UI 操作步骤
+3. **实现依据**：已登录 Chrome 浏览器的目标页面/导出菜单路径（由 `chrome-devtools` MCP 直接接管操作抓包）、同目录参考 `.py` 文件、或明确纯网页 UI 步骤
 
 示例：
-- `/xinge-create 在 D:\Xinge\JST_95 新建「报表-资金分析-店铺日账单」，参考同目录 r_sales_theme.py，使用以下抓包 cURL：...`
-- `/xinge-create 目标目录 D:\Xinge\SYCM_35，新建「生意参谋-商品-商品排行-周」，已登录 Chrome 请进入对应菜单真实触发导出抓包实现`
+- `/xinge-create 目标目录 D:\Xinge\App_35，新建「商品-商品排行-周」，Chrome 已开启远程调试并登录好后台，请进入对应菜单操作一次查询与导出抓取接口并搭好代码框架`
+- `/xinge-create 在 D:\Xinge\App_95 新建「报表-资金分析-店铺日账单」，参考同目录 r_sales_theme.py 并通过 chrome-devtools 抓取该报表页面导出接口实现`
 ```
 
 ### 模板 B：极简 Plan 确认单模板（只读阶段输出）
