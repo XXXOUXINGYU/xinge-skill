@@ -830,6 +830,8 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
 
     inferred_prefixes = [k for k, _ in prefix_counter.most_common()]
     recommended_prefix = inferred_prefixes[0] if inferred_prefixes else "flow_"
+    is_blank_new_app = len(business_flows) == 0
+    has_base_flow_pack = any(p["pack_id"] == "a8509353705923231744" for p in packs_report)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     return {
@@ -837,6 +839,8 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
         "target_py_file": str(target_py) if target_py else None,
         "target_py_exists": target_py.exists() if target_py else None,
         "elapsed_ms": elapsed_ms,
+        "is_blank_new_app": is_blank_new_app,
+        "has_base_flow_pack": has_base_flow_pack,
         "framework_files_present": framework_files_present,
         "pip_requirements": pip_requirements,
         "scaffold_initialized": all(
@@ -925,7 +929,26 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             title_part = f" — {bf['docstring_title']}" if bf["docstring_title"] else ""
             lines.append(f"  - `{bf['filename']}` [{', '.join(tags)}]{title_part} | 入口: {sigs}")
     else:
-        lines.append("- **业务子流程清单**：当前目录暂无业务子流程 `.py`。")
+        lines.append("- **业务子流程清单**：当前目录暂无既有业务子流程 `.py`（全新空白应用）。")
+        lines.append(
+            "- **[空白新应用强制风格引导]**：当前工程无任何既有兄弟子流程代码可参考！生成代码前**必须强制读取** "
+            "`<CORE_DIR>/templates/flow_http_export.py.tpl`（或 `flow_ui_automation.py.tpl`）并严格复刻 `SKILL.md` 内嵌的"
+            "「信鸽标准单函数黄金代码骨架」（默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`，"
+            "顶层仅 `web = zweb()`，地道变量名 `_zd_flow_result`/`zd_directory`/`execute_tag`/`zd_file_name`），"
+            "严禁按通用 Python 习惯拆分 `_xxx` 私有函数或抽离顶层全局常量！"
+        )
+        missing_fw = [f for f in ("main.py", "global_data.py", "start_execute.py") if f not in data["framework_files_present"]]
+        if missing_fw or not data.get("has_base_flow_pack"):
+            fw_hint = f"缺少框架文件 `{', '.join(missing_fw)}`" if missing_fw else "框架入口已就绪"
+            pack_hint = (
+                "未检测到纵道基础流程指令集 `a8509353705923231744`"
+                if not data.get("has_base_flow_pack")
+                else "已检测到基础流程指令集"
+            )
+            lines.append(
+                f"- **[空白新应用骨架与指令集提醒]**：检测到当前目录{fw_hint}，且{pack_hint}。"
+                "请在输出 Plan 确认单时主动附带一行询问用户：是否需要基于 `<CORE_DIR>/templates/app_scaffold/` 一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。"
+            )
     lines.append("")
 
     lines.append("## 3. 本地可复用工具与加签模块（优先直接 `import` 复用，严禁重复造 `*_utils.py`）")

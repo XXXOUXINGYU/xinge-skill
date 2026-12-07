@@ -72,8 +72,9 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 | `<CORE_DIR>/references/yingdao-to-xinge-mapping.md` | 核对 `xbot_visual` 闭区间/`in` 方向陷阱、`send_by_web`/`execute_javascript` 映射、`moduleN`/`magic_activities` 及扩展字典 |
 | `<CORE_DIR>/references/xinge-conventions.md` | 核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有工具复用、加签留空 `# TODO` 框架规范与幂等补列契约 |
 | `<CORE_DIR>/references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与常见企业 `a*` 指令集精确签名 |
-| `<CORE_DIR>/templates/flow_http_export.py.tpl` | 单函数顺序直写：Cookie/会话 + HTTP 导出/轮询或 `page.downlaod`/`page.httpsend` + 加列 + 入库标准模板 |
-| `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | 单函数顺序直写：`zbot.zweb` (`XPATH`/`ZPATH`) 页面交互 + 下载落盘 + 加列 + 入库标准模板 |
+| `<CORE_DIR>/templates/flow_http_export.py.tpl` | **全新空白应用（无既有兄弟代码参考）时【强制必读】**：单函数顺序直写 Cookie/会话 + HTTP 导出/轮询或 `page.downlaod`/`page.httpsend` + 加列 + 入库标准模板 |
+| `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | **全新空白应用且属纯 UI 交互场景时【强制必读】**：单函数顺序直写 `zbot.zweb` (`XPATH`/`ZPATH`) 页面交互 + 下载落盘 + 加列 + 入库标准模板 |
+| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 目标目录为全新空白应用（缺 `global_data.py` / `start_execute.py`）且在 Plan 确认单经用户同意一并初始化工程骨架时读取 |
 
 ---
 
@@ -85,7 +86,8 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
   2. 并行运行 `inspect_xinge_env.py --xinge "<目标信鸽路径>"`，重点记录三项环境事实：
      - 目标工程既有**业务子流程入口签名**（如聚水潭/生意参谋 5 参数、抖店/淘宝商家 7 参数、电商罗盘 9 参数、京准通 `collect(...)` 等）与**主流日志写法**（`GLV_LOG.p().info/warn/error` 或 `zbot.log.info/warning/error`）；
      - 目标目录**已有的本地工具/加签模块**（如 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等公开函数）；
-     - 目标工程已安装的顶层 `a*` 公共指令集。
+     - 目标工程已安装的顶层 `a*` 公共指令集；
+     - **【全新空白应用零参考防跑偏规则】**：若探查显示目标信鸽目录**无任何既有业务子流程（`is_blank_new_app: true`）**，**必须强制读取** `<CORE_DIR>/templates/flow_http_export.py.tpl`（或 UI 模板）并严格复刻下方内嵌的「**信鸽标准单函数黄金代码骨架**」（严禁跳过 `.tpl` 凭通用 Python 习惯自由发挥！）；若同时缺少 `global_data.py` / `start_execute.py` 或未检测到基础流程包 `a8509353705923231744`，须在 Step 3 的 Plan 确认单中主动附带 1 行询问用户是否一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。
   3. 分段读取源 `processN.py`、脚本追踪出的被调同包 `processM.py` / `moduleN.py` / `magic_activities/*.py`，以及 `<CORE_DIR>/references/` 下三份迁移手册（必要时参考 1 个同目录兄弟业务流程文件对齐风格）。
 - **Step 3 · 极简 Plan 闸门**：确定落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>_migration_temp.py`），按【模板 B】输出极简 Plan 确认单并暂停等待用户确认。
 - **Step 4 · 单函数顺序直写代码生成**（用户确认后执行）：
@@ -105,6 +107,102 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
     7. **净化硬编码、资源保护、幂等补列入库与脱敏单测**：剥离抓包写死的 `ts___`/`_t` 时间戳（改为 `int(time.time() * 1000)`）与写死公司/店铺 ID（动态提取），100% 无损保留全部导出列集合与列顺序；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 必须置于 `try...finally: page.close()`（主登录页 `web.get_current_page()` 勿关）；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**（或遵循同目录兄弟流程区间日期约定）、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附上 `### 测试` + `if __name__ == '__main__':` 全注释脱敏单测块 + `pass`。
 - **Step 5 · 静默单文件校验**：运行 `validate_xinge_flow.py --mode file --path "<生成的.py>"`；若有任何 `[ERROR]` 或 `[WARN]`（含 `page.download` 拼写错误或过多单次 `_xxx` 函数警告），立即自动修正并复检直至 `0 ERROR, 0 WARN`（顺手清理 `--dump-payloads` 临时目录）。
 - **Step 6 · 三段式交付**：按【模板 C】输出紧凑三段式交付卡片。
+
+### 附：信鸽标准单函数黄金代码骨架（全新空白应用零参考时的强制风格锚点）
+
+当迁入的目标信鸽目录是**全新空白应用（无任何既有兄弟子流程代码可参考）**时，生成的代码结构、顶层极简度、步骤注释粒度、信鸽地道变量名（`_zd_flow_result`、`zd_directory`、`tem_date`、`execute_tag`、`zd_file_name`、`add_col`）与底部单测块**必须严格对齐以下黄金骨架**（迁入已有工程时则将 `def start(...)` 参数签名与日志写法动态对齐该工程既有约定）：
+
+```python
+'''
+示例平台-报表模块-原中文子流程名
+'''
+import os
+import time
+import zbot.log
+import zbot.date
+import global_data
+from zbot.zweb import zweb
+from zbot.by import GLV_Z, GLV_LOG, DateOptType, DateOptMode
+from a8509353705923231744.param_module import paramItal
+from a8509353705923231744.tool.Tools import get_file_name
+from a8509353705923231744.create_folder import folder_create
+from a8509353705923231744.excel_module import add_excel_col
+from a8509353705923231744.data_module import data_storage
+from a8509353705923231744.message_module import deter_exe_msg, save_msg
+
+# 顶层极简：仅保留 web = zweb()，严禁抽离多余全局常量，严禁拆出单次调用的 _xxx() 私有函数
+web = zweb()
+
+
+def start(start_date, end_date, account, shop_name, flow_name):
+    _zd_flow_result = True
+
+    # 1. 获取当前已登录网页并提取会话凭证（严禁写死抓包残留的租户/店铺 ID）
+    page = web.get_current_page()
+    page.goto('https://example.com/report/list')
+    time.sleep(3)
+    ck = page.get_cookies()
+    cookie_str = ck.str
+
+    # 2. 创建本地标准归档目录并计算分天循环次数
+    zd_directory = folder_create(
+        directory=GLV_Z['_glv_directory'], date=end_date, data_platform='示例平台', data_module='报表'
+    )
+    days = zbot.date.opt_difference_date(start_date, end_date)
+
+    # 3. 按天顺序循环与幂等校验（闭区间 days + 1）
+    for lp_day in range(days + 1):
+        tem_date = zbot.date.opt_increment_datetime(
+            date_str=start_date, duration=lp_day, type=DateOptType.ADD, mode=DateOptMode.DAY
+        )
+        execute_tag = f'{account}-{shop_name}-{flow_name}-{tem_date}'
+        if deter_exe_msg(glv=GLV_Z, sign=execute_tag, uni_ident='是') == True:
+            GLV_LOG.p().info(f'{execute_tag}，已执行过，跳过')
+            continue
+
+        # 4. 生成标准文件名并按顺序拍平请求/轮询/下载落盘（单次辅助流直接内联在此处）
+        GLV_LOG.p().info(f'{execute_tag}，开始执行下载')
+        zd_file_name = get_file_name(
+            start_date=tem_date, end_date=tem_date, file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'
+        )
+        file_path = os.path.join(zd_directory, zd_file_name)
+        ts_ms = int(time.time() * 1000)
+        # 若涉及加签且当前工程企业 a* 包与本地目录均无现成方法，直接留空并标注 TODO，严禁自行硬解加签：
+        sign_val = ''  # TODO: 请开发者在此补充 sign 加签逻辑
+        download_url = f'https://example.com/api/export?date={tem_date}&_t={ts_ms}&sign={sign_val}'
+        # 浏览器原生直链下载拼写固定为 downlaod（send_by_web=True 则用 page.httpsend(..., header=..., filename=file_path)）：
+        page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)
+        time.sleep(3)
+        if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+            raise ValueError(f'{execute_tag}，下载文件不存在或为空：{file_path}')
+
+        # 5. Excel 追加审计列（单日 'RPA日期' 值必须携带前导英文单引号 "'"）
+        add_col = {'RPA日期': "'" + tem_date, '店铺名': shop_name, 'RPA账号': account}
+        zd_row_count, zd_gauge_data = add_excel_col(
+            file_path=file_path, add_col=add_col, glv=GLV_Z, flow_key=flow_name
+        )
+
+        # 6. 数据入库并回写成功执行记录
+        data_storage(
+            glv=GLV_Z,
+            file_path=file_path,
+            file_ident=f'{flow_name}_unique',
+            split_table='否',
+            table_row_sum=zd_row_count,
+            table_head_data=zd_gauge_data,
+        )
+        save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)
+
+    return _zd_flow_result
+
+
+### 测试
+if __name__ == '__main__':
+    # global_data.config(['main.py'])
+    # paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+    # start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-原中文子流程名')
+    pass
+```
 
 ---
 
@@ -145,7 +243,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 ### ① 落盘路径与单测提示
 - **已生成文件**：`<目标落盘完整路径>`（已对齐目标工程入口签名并通过 `validate_xinge_flow.py --mode file` 静态合规自检）
 - **单文件调试**：文件底部已预置 `if __name__ == '__main__':` 脱敏单测块；单测前请先在**信鸽客户端 IDE 刷新项目文件树**确认新文件已被识别（确保后续能正常同步上传云端），取消单测块注释并填入后台调试参数即可独立运行。
-- **顺序化与自动加固摘要**：<1~2 行说明本次处理要点，例如：已按单 `start()` 从上至下顺序拍平内联被调辅助流，动态替换抓包写死的时间戳与租户 ID，补齐 `timeout=30` 与 `'RPA日期'` 前导单引号；若含 `# TODO: [强风控加签]` 则明确指出待补签名的代码行号。>
+- **顺序化与自动加固摘要**：<1~2 行说明本次处理要点，例如：已按单 `start()` 从上至下顺序拍平内联被调辅助流，动态替换抓包写死的时间戳与租户 ID，补齐 `timeout=30` 与 `'RPA日期'` 前导单引号；若含待补加签 `# TODO` 则明确指出待补签名的代码行号。>
 
 ### ② 待粘贴的 `start_execute.py` 挂载代码片段
 单测通过后，请将文件重命名为正式模块 `<正式模块名>.py`（去掉 `_migration_temp` 后缀），并将以下片段（已对齐当前工程 `start_execute.py` 实际调用签名）手动挂载至 `start_execute.py`，随后可运行 `/xinge-check <信鸽应用目录>` 一键投产验收：
@@ -174,5 +272,5 @@ else:
 - **入库与观远 BI 配置（`info.otherData`）**：
   - 数据库存储（MySQL / PostgreSQL）：核对 `otherData["<流程中文KEY>"]` 已配置 `表名称`、`字段对照表` 及 `索引字段`。
   - 观远 BI 追加存储：核对 `otherData["<流程中文KEY>_unique"]` 已配置对应的 24 位观远数据集 `dsId`（未配置会导致静默跳过入库）。
-- **依赖与联调核对**：<注明“仅使用标准库及当前工程既有 `zbot` / `a*` / 本地工具模块，无额外 `pip` 依赖”，或列出新增第三方包及 `# TODO: [强风控加签]` 待开发者接入联调说明>。
+- **依赖与联调核对**：<注明“仅使用标准库及当前工程既有 `zbot` / `a*` / 本地工具模块，无额外 `pip` 依赖”，或列出新增第三方包及待开发者补充加签 `# TODO` 联调说明>。
 ````

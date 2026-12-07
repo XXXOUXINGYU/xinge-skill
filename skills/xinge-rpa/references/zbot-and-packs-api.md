@@ -315,7 +315,7 @@ else:
 | `from a8728973842398773248.opt_by_base import dr_shop_switch_shops, dr_account_switch_actual` | `dr_shop_switch_shops(shop_name='全部')` -> `(True, zd_shop_list)`<br/>`dr_account_switch_actual(web_page=None, shop_name='')` -> `bool` | 巨量百应达人账号列表获取与切换 |
 | `from a8728973842398773248.opt_douyin_details import listen_request, opt_simulate_manual` | `listen_request(url='https://www.douyin.com/video/<video_id>', like_url='https://www.douyin.com/aweme/v1/web/aweme/detail')`<br/>`opt_simulate_manual(range_num=10)` | `listen_request` 打开目标页并监听匹配 `like_url` 的响应体，返回 `(zd_result: bool, zd_result_body: str)`；`opt_simulate_manual` 执行随机页面滚动模拟人工浏览 |
 
-> **抖音高级签名补充说明**：`a8728973842398773248` 不包含 `X-Bogus` 与 `A-Bogus` 算法。在抖店项目（如样本 `99`）中，先检查工程根目录是否已有本地 `dy_sign.py`（提供 `get_x_bogus(query_string, user_agent=...)` 与 `get_a_bogus(query_string, body='', user_agent=...)`）及 `douyin_utils.py`（提供 `get_secsdk_csrf_token`、`get_common_tokens` 等）；若有则直接导入复用，若无则保留完整顺序代码框架并标注 `# TODO: [强风控加签]`。
+> **抖音高级签名补充说明**：`a8728973842398773248` 不包含 `X-Bogus` 与 `A-Bogus` 算法。在抖店项目（如样本 `99`）中，先检查工程根目录是否已有本地 `dy_sign.py`（提供 `get_x_bogus(query_string, user_agent=...)` 与 `get_a_bogus(query_string, body='', user_agent=...)`）及 `douyin_utils.py`（提供 `get_secsdk_csrf_token`、`get_common_tokens` 等）；若有则直接导入复用，若无则严禁自行编写或逆向加签算法，直接保留完整顺序代码框架并将签名变量留空标注 `# TODO: 请开发者在此补充 a_bogus 加签逻辑`。
 
 ---
 

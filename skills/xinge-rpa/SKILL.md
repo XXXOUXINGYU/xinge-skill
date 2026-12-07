@@ -82,9 +82,9 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 | `references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与常见企业 `a*` 指令包签名 |
 | `references/yingdao-to-xinge-mapping.md` | 影刀迁移必读：核对闭区间/`in` 方向陷阱、`send_by_web`/`execute_javascript`、`moduleN`/`magic_activities` 与扩展映射 |
 | `references/browser-capture-workflow.md` | 新建流程通过 `chrome-devtools` MCP 接管当前浏览器抓包时必读（含防死磕门禁） |
-| `templates/flow_http_export.py.tpl` | 单函数顺序直写 HTTP 查询/导出/轮询或 `page.downlaod`/`page.httpsend` 标准模板 |
-| `templates/flow_ui_automation.py.tpl` | 单函数顺序直写 `zbot.zweb` (`XPATH`/`ZPATH`) 纯页面交互导出标准模板 |
-| `templates/app_scaffold/*.tpl` | **仅当用户显式要求“初始化全新信鸽应用框架/工程骨架”时读取** |
+| `templates/flow_http_export.py.tpl` | **全新空白应用（无既有兄弟代码参考）时【强制必读】**：单函数顺序直写 HTTP 查询/导出/轮询或 `page.downlaod`/`page.httpsend` 标准模板 |
+| `templates/flow_ui_automation.py.tpl` | **全新空白应用且属纯 UI 交互场景时【强制必读】**：单函数顺序直写 `zbot.zweb` (`XPATH`/`ZPATH`) 页面交互导出标准模板 |
+| `templates/app_scaffold/*.tpl` | 用户显式要求初始化应用框架，**或全新空白应用缺 `global_data.py`/`start_execute.py` 且在 Plan 确认单经用户同意一并初始化时读取** |
 
 ---
 
@@ -95,7 +95,9 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
    - 顶层仅保留中文流程名 docstring、必要 `import` 与 `web = zweb()`，**禁止抽离多余顶层全局常量**，**禁止拆出单次调用的 `_xxx()` 下划线私有函数**；
    - 主干逻辑在单个入口函数内按 `# 1. ...`、`# 2. ...` 步骤注释从上至下顺序一气呵成（100~300 行完全正常且鼓励）；
    - **【选项 A】单次辅助流拍平内联**：影刀被调同包 `processM.py`、`moduleN.py` / `magic_activities/*.py` 或内联扩展只要在当前文件仅调用 1 次，**必须直接按执行顺序拍平内联进 `start()` 对应步骤处**（仅同文件内重复调用 `>= 2` 次的逻辑块才允许抽局部辅助函数）。
-2. **动态入口签名、日志与既有本地工具对齐**：严格对齐 `inspect_xinge_env.py` 探测到的 `start_execute.py` 与兄弟流程入口签名（5/7/9 参数或 `collect` 等）及日志写法（`GLV_LOG.p()` 或 `zbot.log`；仅空白新目录默认用标准 5 参数 `start()`）；目标工程已有的 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等本地方法合适即直接导入调用。
+2. **动态入口签名、日志、既有工具对齐与全新空白应用兜底**：
+   - 已有工程：严格对齐 `inspect_xinge_env.py` 探测到的 `start_execute.py` 与兄弟流程入口签名（5/7/9 参数或 `collect` 等）及日志写法（`GLV_LOG.p()` 或 `zbot.log`）；目标工程已有的 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等本地方法合适即直接导入调用；
+   - **全新空白应用（`is_blank_new_app: true`，无任何既有兄弟子流程代码参考）**：**必须强制读取** `templates/flow_http_export.py.tpl`（或 UI 模板）并严格对照 `xinge-create/SKILL.md`（及 `references/xinge-conventions.md` §3.3）中的黄金代码骨架，采用标准 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):` 与地道信鸽变量名（`_zd_flow_result`、`zd_directory`、`tem_date`、`execute_tag`、`zd_file_name`、`add_col`），严禁自由发挥写成野生 Python 脚本；若目录缺少 `global_data.py` / `start_execute.py` 或未引入基础流程指令集 `a8509353705923231744`，在 Plan 确认单主动询问是否一并初始化四层应用入口骨架并提醒在信鸽 IDE 引入基础流程指令集。
 3. **语义陷阱与 SDK 防呆**：`range_iterator(start, stop, step)` 闭区间 → `range(int(start), int(stop) + 1, int(step))`；`workflow.test(op1, "in", op2)` → `op2 in op1`；`zbot.text.extract_content` 未命中返回 `''`；**浏览器原生下载方法名拼写固定为 `page.downlaod(url=..., path=..., file_name=...)`（绝非 `download`！）**；`send_by_web=True` 映射 `page.httpsend(..., func='httpthissend')`；`execute_javascript` 映射 `page.executescriptV3(...)`。
 4. **加固、幂等补列入库与脱敏单测**：剥离写死 `ts___`/`_t` 与租户 ID，100% 无损保留导出列；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open` 置于 `try...finally: page.close()`；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附 `### 测试` + `if __name__ == '__main__':` 全注释脱敏单测块 + `pass`；交付前静默运行 `validate_xinge_flow.py --mode file` 确保 `0 ERROR, 0 WARN`。
 
@@ -121,7 +123,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 - **入口对齐与顺序业务步骤**（单 `start` 从上至下直写）：
   1. <对齐目标工程 N 参数签名，复用当前登录页提取会话凭证（或复用本地既有工具模块），创建本地下载目录>
   2. <按日期/维度循环执行 deter_exe_msg 幂等校验，已执行则跳过>
-  3. <按顺序拍平发起查询/导出与下载落盘（或预留 # TODO: [强风控加签] 框架）>
+  3. <按顺序拍平发起查询/导出与下载落盘（若涉及加签且企业包无现成方法则留空标注 # TODO 交由开发者完善）>
   4. <注入 'RPA日期' 等审计列，调用 data_storage 入库并回写 save_msg>
 
 确认上述方案后，我将一次性生成单函数顺序直写代码并完成静态合规自检（不会修改 `start_execute.py`）。请回复**确认**继续。
@@ -133,7 +135,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 ### ① 落盘路径与单测提示
 - **已生成文件**：`<目标落盘完整路径>`（已对齐目标工程入口签名并通过 `validate_xinge_flow.py --mode file` 静态合规自检）
 - **单文件调试**：底部已预置 `if __name__ == '__main__':` 脱敏单测块；单测前请先在**信鸽客户端 IDE 刷新项目文件树**确认新文件已加载，取消注释填入后台调试参数即可独立运行。
-- **顺序化与自动加固摘要**：<1~2 行说明单 `start()` 顺序拍平、动态替换抓包时间戳/租户 ID、`timeout` 与 `'RPA日期'` 单引号加固；若含 `# TODO: [强风控加签]` 明确指出行号与联调入口。>
+- **顺序化与自动加固摘要**：<1~2 行说明单 `start()` 顺序拍平、动态替换抓包时间戳/租户 ID、`timeout` 与 `'RPA日期'` 单引号加固；若含待补加签 `# TODO` 明确指出行号与联调入口。>
 
 ### ② 待粘贴的 `start_execute.py` 挂载代码片段
 单测通过后去掉 `_migration_temp` / `_create_temp` 后缀，将以下对齐当前工程调用签名的片段手动粘贴至 `start_execute.py`，随后运行 `/xinge-check <信鸽应用目录>` 投产验收：
@@ -158,5 +160,5 @@ else:
 ### ③ 信鸽后台与环境核对清单
 - **账号流程开关（`config.应用流程`）**：确认已添加 `<流程中文KEY>`。
 - **入库与观远 BI 配置（`info.otherData`）**：核对 `<流程中文KEY>` 表配置与 `<流程中文KEY>_unique` 观远 24 位 `dsId`。
-- **依赖与联调核对**：<注明无额外 `pip` 依赖，或列出新增第三方包及 `# TODO: [强风控加签]` 待开发者接入签名联调项>。
+- **依赖与联调核对**：<注明无额外 `pip` 依赖，或列出新增第三方包及待开发者补充加签 `# TODO` 联调项>。
 ````

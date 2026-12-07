@@ -54,7 +54,7 @@ description: >-
 
 1. **严禁自动修改既有 `start_execute.py`**：仅在交付卡片第 ② 段提供待粘贴的挂载代码片段。
 2. **严禁触碰 `a<19位数字>` 公共指令集目录**，严禁导入嵌套路径 `a<数字>.a<数字>.*`，**严禁擅自新建 `*_utils.py`** 拆分逻辑（目标工程已存在的本地工具模块则灵活导入调用）。
-3. **单文件生成 vs 初始化应用骨架边界**：默认仅生成单个业务子流程 `.py`（未指定文件名时自动按应用既有前缀新建 `<应用前缀>_<英文语义>_create_temp.py`）；**仅当用户明确要求“初始化全新信鸽应用框架 / 创建完整工程入口骨架”时**，才在确认后额外基于 `<CORE_DIR>/templates/app_scaffold/` 生成脱敏的 `_tools.json`、`main.py`、`global_data.py`、`start_execute.py`（不覆盖既有文件）。
+3. **单文件生成 vs 全新空白应用骨架引导边界**：默认仅生成单个业务子流程 `.py`（未指定文件名时自动按应用既有前缀或目标平台简称新建 `<前缀>_<英文语义>_create_temp.py`）；当用户显式要求初始化应用框架，**或 `inspect_xinge_env.py` 探测到目标目录为全新空白应用（无既有业务子流程且缺少 `global_data.py` / `start_execute.py`）并在 Plan 确认单经用户同意一并初始化时**，才额外基于 `<CORE_DIR>/templates/app_scaffold/` 生成脱敏的 `_tools.json`、`main.py`、`global_data.py`、`start_execute.py`（绝不覆盖既有文件）。
 
 ---
 
@@ -77,9 +77,9 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 | `<CORE_DIR>/references/xinge-conventions.md` | 编码前必读：核对 v2.0 **单函数从上至下顺序积木风格**、动态入口签名对齐、既有模块复用、加签留空 `# TODO` 规范与幂等补列契约 |
 | `<CORE_DIR>/references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与常见企业 `a*` 指令集签名 |
 | `<CORE_DIR>/references/browser-capture-workflow.md` | **通过 `chrome-devtools` MCP 接管当前浏览器操作抓包时必读**（含 `chrome://inspect/#remote-debugging` 防死磕门禁、禁扒混淆 JS 红线与加签留空 `# TODO` 规范） |
-| `<CORE_DIR>/templates/flow_http_export.py.tpl` | 单函数顺序直写：Cookie/会话 + HTTP 导出/轮询或 `page.downlaod`/`page.httpsend` + 加列 + 入库标准模板 |
-| `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | 单函数顺序直写：`zbot.zweb` (`XPATH`/`ZPATH`) 纯页面交互 + 下载落盘 + 加列 + 入库标准模板 |
-| `<CORE_DIR>/templates/app_scaffold/*.tpl` | **仅在用户显式要求初始化全新信鸽应用框架时读取**（`_tools.json` / `main.py` / `global_data.py` / `start_execute.py`） |
+| `<CORE_DIR>/templates/flow_http_export.py.tpl` | **全新空白应用（无既有兄弟代码参考）时【强制必读】**：单函数顺序直写 Cookie/会话 + HTTP 导出/轮询或 `page.downlaod`/`page.httpsend` + 加列 + 入库标准模板 |
+| `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | **全新空白应用且属纯 UI 交互场景时【强制必读】**：单函数顺序直写 `zbot.zweb` (`XPATH`/`ZPATH`) 页面交互 + 下载落盘 + 加列 + 入库标准模板 |
+| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 用户显式要求初始化全新应用框架，**或空白新应用缺 `global_data.py`/`start_execute.py` 且在 Plan 确认单经用户同意初始化时读取** |
 
 ---
 
@@ -88,6 +88,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 - **Step 1 · 入参门禁与边界判定**：核对「目标信鸽定位」+「流程名称与业务需求」+「实现依据」，确认是否需初始化全新应用骨架。缺项立即输出【模板 A】追问并终止本轮。
 - **Step 2 · 只读环境探测与需求逆向**：
   1. 运行 `inspect_xinge_env.py --xinge "<目标信鸽路径>"`，动态获取既有模块前缀、`start_execute.py` 与兄弟流程的**实际入口参数签名**、**主流日志写法**（`GLV_LOG.p()` 或 `zbot.log`）、**当前工程已安装的企业 `a*` 指令包**以及**同目录已有的本地工具/加签模块**。
+     - **【全新空白应用零参考防跑偏规则】**：若探查结果显示当前目录**无任何既有业务子流程（`is_blank_new_app: true`）**，**必须强制读取** `<CORE_DIR>/templates/flow_http_export.py.tpl`（或 UI 模板）并严格复刻下方内嵌的「**信鸽标准单函数黄金代码骨架**」（严禁跳过 `.tpl` 凭通用 Python 习惯自由发挥！）；若同时缺少 `global_data.py` / `start_execute.py` 或未检测到基础流程指令集 `a8509353705923231744`，须在 Step 3 的 Plan 确认单中主动附带 1 行询问用户是否一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。
   2. 按实现依据采集技术契约：
      - **分支 A（已登录浏览器页面/菜单路径 → 唯一通过 `chrome-devtools` MCP 接管抓包）**：读取 `<CORE_DIR>/references/browser-capture-workflow.md`；**若检测到当前客户端未安装 `chrome-devtools` MCP，先询问用户是否代为自动安装配置**；若已安装则调用 `list_pages` 校验连接（**若连接失败、浏览器版本低于 Chrome 144、未在 `chrome://inspect/#remote-debugging` 勾选开启或未点击允许，立即停下提示用户开启，严禁死磕或换用其他工具**）。接管成功后在已登录页面真实操作 UI 触发查询与导出，从 Network 请求提取一手接口报文与完整导出列 JSON（**严禁扒前端混淆 JS 猜参数**；涉及加签且企业包/本地无现成方法时直接规划留空 `# TODO` 搭完整框架）。
      - **分支 B（同目录参考流程 / 用户已直接提供的接口报文）**：只读阅读参考 `.py` 或解析给定报文，对齐入口参数、会话请求、本地工具复用与入库写法，剥离写死时间戳（`ts___`）与写死租户 ID。
@@ -101,6 +102,102 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
     4. **资源保护、幂等补列入库与脱敏单测**：动态化时间戳 `int(time.time() * 1000)` 与租户标识；`requests.*` 显式携带 `timeout=30`/`120`；临时 `web.open(...)` 必须置于 `try...finally: page.close()`（主登录页 `web.get_current_page()` 勿关）；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附上 `### 测试` + `if __name__ == '__main__':` 全注释脱敏单测块 + `pass`。
 - **Step 5 · 静默单文件校验**：运行 `validate_xinge_flow.py --mode file --path "<生成的.py>"`；若有任何 `[ERROR]` 或 `[WARN]`，立即自动修正并复检直至 `0 ERROR, 0 WARN`。
 - **Step 6 · 三段式交付**：按【模板 C】输出紧凑三段式交付卡片。
+
+### 附：信鸽标准单函数黄金代码骨架（全新空白应用零参考时的强制风格锚点）
+
+当目标目录为**全新应用、没有任何既有兄弟代码可参考**时，生成的代码结构、顶层极简度、步骤注释粒度、信鸽地道变量名（`_zd_flow_result`、`zd_directory`、`tem_date`、`execute_tag`、`zd_file_name`、`add_col`）与底部单测块**必须严格对齐以下黄金骨架**（迁入已有工程时则将 `def start(...)` 参数签名与日志调用对齐该工程既有约定）：
+
+```python
+'''
+示例平台-报表模块-报表中文名
+'''
+import os
+import time
+import zbot.log
+import zbot.date
+import global_data
+from zbot.zweb import zweb
+from zbot.by import GLV_Z, GLV_LOG, DateOptType, DateOptMode
+from a8509353705923231744.param_module import paramItal
+from a8509353705923231744.tool.Tools import get_file_name
+from a8509353705923231744.create_folder import folder_create
+from a8509353705923231744.excel_module import add_excel_col
+from a8509353705923231744.data_module import data_storage
+from a8509353705923231744.message_module import deter_exe_msg, save_msg
+
+# 顶层极简：仅保留 web = zweb()，严禁抽离多余全局常量，严禁拆出单次调用的 _xxx() 私有函数
+web = zweb()
+
+
+def start(start_date, end_date, account, shop_name, flow_name):
+    _zd_flow_result = True
+
+    # 1. 获取当前已登录网页并提取会话凭证（严禁写死抓包残留的租户/店铺 ID）
+    page = web.get_current_page()
+    page.goto('https://example.com/report/list')
+    time.sleep(3)
+    ck = page.get_cookies()
+    cookie_str = ck.str
+
+    # 2. 创建本地标准归档目录并计算分天循环次数
+    zd_directory = folder_create(
+        directory=GLV_Z['_glv_directory'], date=end_date, data_platform='示例平台', data_module='报表'
+    )
+    days = zbot.date.opt_difference_date(start_date, end_date)
+
+    # 3. 按天顺序循环与幂等校验（闭区间 days + 1）
+    for lp_day in range(days + 1):
+        tem_date = zbot.date.opt_increment_datetime(
+            date_str=start_date, duration=lp_day, type=DateOptType.ADD, mode=DateOptMode.DAY
+        )
+        execute_tag = f'{account}-{shop_name}-{flow_name}-{tem_date}'
+        if deter_exe_msg(glv=GLV_Z, sign=execute_tag, uni_ident='是') == True:
+            GLV_LOG.p().info(f'{execute_tag}，已执行过，跳过')
+            continue
+
+        # 4. 生成标准文件名并按顺序请求/下载落盘
+        GLV_LOG.p().info(f'{execute_tag}，开始执行下载')
+        zd_file_name = get_file_name(
+            start_date=tem_date, end_date=tem_date, file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'
+        )
+        file_path = os.path.join(zd_directory, zd_file_name)
+        ts_ms = int(time.time() * 1000)
+        # 若涉及加签且当前工程企业 a* 包与本地目录均无现成方法，直接留空并标注 TODO，严禁自行硬解加签：
+        sign_val = ''  # TODO: 请开发者在此补充 sign 加签逻辑
+        download_url = f'https://example.com/api/export?date={tem_date}&_t={ts_ms}&sign={sign_val}'
+        # 浏览器原生直链下载拼写固定为 downlaod（亦可按接口实际使用 page.httpsend(..., header=..., filename=file_path) 或 requests 轮询）：
+        page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)
+        time.sleep(3)
+        if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+            raise ValueError(f'{execute_tag}，下载文件不存在或为空：{file_path}')
+
+        # 5. Excel 追加审计列（单日 'RPA日期' 值必须携带前导英文单引号 "'"）
+        add_col = {'RPA日期': "'" + tem_date, '店铺名': shop_name, 'RPA账号': account}
+        zd_row_count, zd_gauge_data = add_excel_col(
+            file_path=file_path, add_col=add_col, glv=GLV_Z, flow_key=flow_name
+        )
+
+        # 6. 数据入库并回写成功执行记录
+        data_storage(
+            glv=GLV_Z,
+            file_path=file_path,
+            file_ident=f'{flow_name}_unique',
+            split_table='否',
+            table_row_sum=zd_row_count,
+            table_head_data=zd_gauge_data,
+        )
+        save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)
+
+    return _zd_flow_result
+
+
+### 测试
+if __name__ == '__main__':
+    # global_data.config(['main.py'])
+    # paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+    # start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-报表中文名')
+    pass
+```
 
 ---
 
@@ -128,7 +225,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 - **入口对齐与顺序业务步骤**（单 `start` 从上至下直写）：
   1. <入口与会话：对齐目标工程 N 参数签名，复用已登录页跳转并提取会话凭证（或复用本地既有工具模块），创建标准下载目录>
   2. <循环与幂等：按日期粒度循环并调用 deter_exe_msg 幂等校验，已执行则跳过>
-  3. <请求与下载：借 page.downlaod / page.httpsend 同源直下或发起异步导出轮询落盘（若涉无现成算法的强风控签名则预留 # TODO: [强风控加签] 框架）>
+  3. <请求与下载：借 page.downlaod / page.httpsend 同源直下或发起异步导出轮询落盘（若涉及加签且企业包无现成方法则留空并标注 # TODO 交由开发者完善）>
   4. <补列与入库：注入前导单引号 'RPA日期' 等审计列，调用 data_storage 入库并回写 save_msg>
 
 （可选，仅存在无法推断的业务分歧时保留一行：**待确认项**：<一句话问题>）
@@ -142,7 +239,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 ### ① 落盘路径与单测提示
 - **已生成文件**：`<目标落盘完整路径>`（已对齐目标工程入口签名并通过 `validate_xinge_flow.py --mode file` 静态合规自检）
 - **单文件调试**：文件底部已预置 `if __name__ == '__main__':` 脱敏单测块；单测前请先在**信鸽客户端 IDE 刷新项目文件树**确认新文件已被识别（确保后续能正常同步上传云端），取消单测块注释并填入后台调试参数即可独立运行。
-- **顺序化与自动加固摘要**：<1~2 行说明关键实现细节，例如：采用单 `start()` 从上至下顺序直写风格，已动态化请求时间戳与租户参数、补齐 `timeout=30` 及 `'RPA日期'` 前导英文单引号；若含 `# TODO: [强风控加签]` 则明确指出待补签名的代码行号与请求参数位置。>
+- **顺序化与自动加固摘要**：<1~2 行说明关键实现细节，例如：采用单 `start()` 从上至下顺序直写风格，已动态化请求时间戳与租户参数、补齐 `timeout=30` 及 `'RPA日期'` 前导英文单引号；若含待补加签 `# TODO` 则明确指出待补签名的代码行号与请求参数位置。>
 
 ### ② 待粘贴的 `start_execute.py` 挂载代码片段
 单测通过后，请将文件重命名为正式模块 `<正式模块名>.py`（去掉 `_create_temp` 后缀），并将以下片段（已对齐当前工程 `start_execute.py` 实际调用签名）手动挂载至 `start_execute.py`，随后可运行 `/xinge-check <信鸽应用目录>` 一键投产验收：
@@ -171,5 +268,5 @@ else:
 - **入库与观远 BI 配置（`info.otherData`）**：
   - 数据库存储（MySQL / PostgreSQL）：核对 `otherData["<流程中文KEY>"]` 已配置 `表名称`、`字段对照表` 及 `索引字段`。
   - 观远 BI 追加存储：核对 `otherData["<流程中文KEY>_unique"]` 已配置对应的 24 位观远数据集 `dsId`（未配置会导致静默跳过入库）。
-- **依赖与联调核对**：<注明“仅使用标准库及当前工程既有 `zbot` / `a*` / 本地工具模块，无额外 `pip` 依赖”，或列出新增第三方包及 `# TODO: [强风控加签]` 待开发者接入签名算法完成最后联调的说明>。
+- **依赖与联调核对**：<注明“仅使用标准库及当前工程既有 `zbot` / `a*` / 本地工具模块，无额外 `pip` 依赖”，或列出新增第三方包及待开发者补充加签 `# TODO` 完成最后联调的说明>。
 ````

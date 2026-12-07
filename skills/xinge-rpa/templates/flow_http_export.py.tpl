@@ -96,8 +96,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
         export_payload = {
             'begin_date': tem_date,
             'end_date': tem_date,
-            # 若接口存在强风控动态签名且 a* 指令集与本地目录均无现成加签模块，保留完整框架并在此标注：
-            # TODO: [强风控加签] 请在此处接入平台签名算法生成动态签名参数后联调
+            # 若接口涉及加签且当前工程企业 a* 包与本地目录均无现成加签方法，直接将签名变量留空并标注 TODO，严禁 AI 自行硬解：
+            # 'sign': sign_val,  # TODO: 请开发者在此补充 sign 加签逻辑
         }
         create_resp = requests.post(export_url, headers=req_headers, json=export_payload, timeout=30)
         create_resp.raise_for_status()

@@ -77,7 +77,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
      - `[ERROR]` 模块顶层无未受 `if __name__ == '__main__':` 保护的业务裸调用（允许顶层 `web = zweb()`、常量/类/函数定义与安全 `import`，严防导入即触发取数运行事故）；
      - `[ERROR]` `add_col` 字典中单日 `'RPA日期'` 列值前导英文单引号检查（如 `"'" + target_date`）；
      - `[WARN]` **v2.0 顺序积木代码风格检查**：对单文件模式或新生成的 `*_temp.py`，若检测到拆分了过多仅单次调用的 `_xxx()` 私有辅助函数，提示按信鸽 v2.0 规范拍平为从上至下顺序直写的单 `start()` 函数；
-     - `[WARN]` `requests.*` 显式携带 `timeout`、临时打开的 `.open(` 网页配有 `.close(` 清理、无硬编码私钥/未注释 `BASE65:` 长串/写死 `ts___` 时间戳、具备 `if __name__ == '__main__':` 单测保护块（若含 `# TODO: [强风控加签]` 一并在报告中提醒联调状态）。
+     - `[WARN]` `requests.*` 显式携带 `timeout`、临时打开的 `.open(` 网页配有 `.close(` 清理、无硬编码私钥/未注释 `BASE65:` 长串/写死 `ts___` 时间戳、具备 `if __name__ == '__main__':` 单测保护块（若含待补加签 `# TODO` 一并在报告中提醒联调状态）。
 
 ---
 
@@ -103,7 +103,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
 - **`start_execute.py` 挂载、动态签名对齐与幂等闭环**：<通过 / 指出具体不匹配模块与行号>
 - **SDK 防呆（`page.downlaod` 拼写）与顶层导入安全**：<通过 / 指出具体异常文件与行号>
 - **补列契约、资源加固与 v2.0 顺序直写风格**：<通过 / 指出具体异常或风格警告项>
-- **未转正 `*_temp.py` 或待补 `# TODO: [强风控加签]` 提醒**：<无残留 / 列出待处理项>
+- **未转正 `*_temp.py` 或待开发者补充加签 `# TODO` 提醒**：<无残留 / 列出待处理项>
 
 #### 2. 待修复项与代码建议（若 `0 ERROR, 0 WARN` 则省略本节）
 1. **`[ERROR/WARN]` `<文件名>:<行号>`** — <问题简述>
