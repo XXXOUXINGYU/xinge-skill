@@ -1,16 +1,18 @@
 ---
 name: xinge-rpa
 description: >-
-  Migrate Yingdao (影刀 / ShadowBot / xbot / xbot_visual) RPA sub-flows to Xinge (信鸽 / zbot) Python code,
-  develop new Xinge RPA sub-flows (from cURL/HAR, UI steps, reference flows, or live Chrome DevTools capture),
-  and audit `start_execute.py` integration before release.
-  Trigger immediately when the user invokes `xinge-migration`, `xinge-create`, or `xinge-check`,
-  or asks to convert Yingdao flows to Xinge, write Xinge `zbot` / `a*` pack automation, or verify Xinge flow mounting.
+  Shared core backend (Python AST scripts, reference manuals, and desensitized templates) for Xinge (信鸽 / zbot) RPA workflows, powering `/xinge-migration`, `/xinge-create`, and `/xinge-check`.
+  Activate on general natural-language requests to convert Yingdao (影刀 / ShadowBot / xbot / xbot_visual) flows to Xinge, write Xinge `zbot` / `a*` pack automation, or audit `start_execute.py` flow mounting.
+disable-slash-command: true
+user-invocable: false
 ---
 
-# `xinge-rpa` 信鸽 RPA 迁移、开发与投产验收主控规约
+# `xinge-rpa` 信鸽 RPA 共享核心底座与自然语言主控规约
 
-本 Skill 面向信鸽（Xinge / `zbot` SDK）RPA 工程，提供从**影刀子流程无损迁移（`xinge-migration`）**、**全新业务子流程开发（`xinge-create`）**到**手动挂载后投产前全链路检查（`xinge-check`）**的标准化闭环。
+本目录（`skills/xinge-rpa/`）是信鸽（Xinge / `zbot` SDK）RPA 工具链的**后台共享核心底座**：
+1. **斜杠菜单隐藏设计**：Frontmatter 已声明 `disable-slash-command: true` 与 `user-invocable: false`，使聊天框输入 `/xinge` 时仅精准弹出同级的 **`/xinge-migration`**、**`/xinge-create`**、**`/xinge-check`** 三个独立业务斜杠命令，避免出现多余的 `/xinge-rpa` 选项。
+2. **唯一事实源托管**：本目录集中托管零依赖 AST 脚本（`scripts/`）、深度参考手册（`references/`）与脱敏代码模板（`templates/`），供同级三个斜杠命令入口通过 `../xinge-rpa` 统一调用，零冗余副本。
+3. **自然语言兜底路由**：当用户未输入斜杠命令、直接用自然语言提出影刀迁移、信鸽新建或投产检查需求时，本规约同样提供完整的三命令路由与闭环约束。
 
 ---
 
@@ -180,8 +182,8 @@ description: >-
 2. **目标信鸽位置**：目标信鸽应用目录（将自动生成 `*_migration_temp.py`），或指定的目标 `.py` 文件路径
 
 示例：
-- `xinge-migration 把 D:\Yingdao\JST_App 里的「报表-快递分析-快递运费计算」迁移到 D:\Xinge\JST_95`
-- `xinge-migration 源 D:\Yingdao\JST_App\xbot_robot\process2.py 迁移到 D:\Xinge\JST_95\r_express_freight.py`
+- `/xinge-migration 把 D:\Yingdao\JST_App 里的「报表-快递分析-快递运费计算」迁移到 D:\Xinge\JST_95`
+- `/xinge-migration 源 D:\Yingdao\JST_App\xbot_robot\process2.py 迁移到 D:\Xinge\JST_95\r_express_freight.py`
 ```
 
 **2) `xinge-create` 缺参追问：**
@@ -192,13 +194,13 @@ description: >-
 3. **实现依据**（四选一）：抓包 `cURL`/报文、网页 UI 操作步骤、同目录参考 `.py` 文件、或已登录浏览器的导出菜单路径（启用 `chrome-devtools` 自动抓包）
 
 示例：
-- `xinge-create 在 D:\Xinge\JST_95 新建「报表-资金分析-店铺账单」，参考同目录 r_sales_theme.py，使用以下抓包 cURL：...`
+- `/xinge-create 在 D:\Xinge\JST_95 新建「报表-资金分析-店铺账单」，参考同目录 r_sales_theme.py，使用以下抓包 cURL：...`
 ```
 
 **3) `xinge-check` 缺参追问：**
 ```markdown
 请提供需要执行投产前检查的目标路径（信鸽应用目录或待检 `.py` 文件路径）：
-- 示例：`xinge-check D:\Xinge\JST_95`
+- 示例：`/xinge-check D:\Xinge\JST_95`
 ```
 
 ---
@@ -231,7 +233,7 @@ description: >-
 - **自动加固摘要**：<1~2 行说明本次自动完成的优化，例如：已将抓包写死的 `ts___` 时间戳与 `owner_co_id` 替换为动态提取，补齐 HTTP `timeout=30`、临时页签 `try...finally` 关闭及 `'RPA日期'` 前导英文单引号。>
 
 ### ② 待粘贴的 `start_execute.py` 挂载代码片段
-单测通过后，请将文件重命名为正式模块 `<正式模块名>.py`（去掉 `_migration_temp` / `_create_temp` 后缀），并将以下片段手动挂载至 `start_execute.py`（挂载完成后可运行 `xinge-check <信鸽应用目录>` 一键投产验收）：
+单测通过后，请将文件重命名为正式模块 `<正式模块名>.py`（去掉 `_migration_temp` / `_create_temp` 后缀），并将以下片段手动挂载至 `start_execute.py`（挂载完成后可运行 `/xinge-check <信鸽应用目录>` 一键投产验收）：
 
 ```python
 # 1. 顶部导入新增
