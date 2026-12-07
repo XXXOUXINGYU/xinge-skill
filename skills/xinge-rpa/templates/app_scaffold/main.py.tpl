@@ -7,28 +7,16 @@ import time
 import zbot.log
 import zbot.text
 import global_data
-from global_data import GLV_Z
 import start_execute
+from zbot.zweb import zweb
+from zbot.by import GLV_Z, GLV_LOG
 from a8509353705923231744.param_module import paramItal
 from a8509353705923231744.message_module import deter_exe_msg, save_msg
 # 按目标平台从 a8509782927837839360 导入对应登录函数，例如：
 from a8509782927837839360.jst_login import jst_service_login
 
-
-def _login_platform(account, password, account_cfg):
-    '''
-    统一封装平台登录调用并归一化返回值为 (login_ok: bool, login_page)
-    兼容 a8509782927837839360 各平台登录函数的 dict、二元/三元 tuple 及 bool/None 早退形态
-    '''
-    single_login = account_cfg.get('单个店铺', '否')
-    raw_res = jst_service_login(account=account, password=password, single=single_login)
-    if isinstance(raw_res, dict):
-        ok = bool(raw_res.get('zd_login_result', raw_res.get('login_status', False)))
-        page = raw_res.get('page', raw_res.get('web_page'))
-        return ok, page
-    if isinstance(raw_res, tuple) and len(raw_res) >= 2:
-        return bool(raw_res[0]), raw_res[1]
-    return bool(raw_res), None
+# 初始化浏览器对象
+web = zweb()
 
 
 def main(args):
@@ -50,6 +38,7 @@ def main(args):
         p_account = account_item['account']
         p_password = account_item['password']
         p_shop_name = account_item['shopName']
+        p_shop_num = account_item.get('shopNum', '')
         p_data_range = account_item.get('dataRange', '全部')
         p_config = zbot.text.convert_json_object(account_item['config'])
         app_process = p_config.get('应用流程', '')
@@ -58,13 +47,22 @@ def main(args):
             zbot.log.warning(f'{p_account} 未配置应用流程，跳过')
             continue
 
-        # 账号级当天幂等检查（True 表示已执行成功）
+        # 3. 账号级当前周期幂等检查（True 表示已执行成功）
         if deter_exe_msg(glv=GLV_Z, sign=p_account) == True:
             zbot.log.info(f'{p_account} 当前周期已执行成功，跳过')
             continue
 
-        # 执行平台登录
-        zd_login_result, login_page = _login_platform(p_account, p_password, p_config)
+        # 4. 执行平台登录（兼容 a8509782927837839360 各平台登录函数的 dict、二元/三元 tuple 返回值）
+        single_login = p_config.get('单个店铺', '否')
+        raw_res = jst_service_login(account=p_account, password=p_password, single=single_login)
+        if isinstance(raw_res, dict):
+            zd_login_result = bool(raw_res.get('zd_login_result', raw_res.get('login_status', False)))
+            login_page = raw_res.get('page', raw_res.get('web_page'))
+        elif isinstance(raw_res, tuple) and len(raw_res) >= 2:
+            zd_login_result, login_page = bool(raw_res[0]), raw_res[1]
+        else:
+            zd_login_result, login_page = bool(raw_res), None
+
         if not zd_login_result:
             err_msg = f'{p_account} 登录失败，请检查账号凭证或验证状态'
             zbot.log.error(err_msg)
@@ -74,15 +72,16 @@ def main(args):
                 login_page.close()
             continue
 
+        # 5. 分发调用 start_execute 执行业务子流程（若目标平台需 shop_id / p_config 可一并透传）
         try:
-            zbot.log.info(f'{p_account} ({p_shop_name}) 开始执行子流程调度')
+            GLV_LOG.p().info(f'{p_account} ({p_shop_name}) 开始执行子流程调度')
             _result = start_execute.start(
                 account=p_account,
                 shop_name=p_shop_name,
                 data_range=p_data_range,
                 app_process=app_process
             )
-            zbot.log.info(f'{p_account} ({p_shop_name}) 子流程调度结束，结果: {_result}')
+            GLV_LOG.p().info(f'{p_account} ({p_shop_name}) 子流程调度结束，结果: {_result}')
             if _result == True:
                 save_msg(glv=GLV_Z, sign=p_account, state='成功', send='否', store='是', content='操作成功')
         finally:

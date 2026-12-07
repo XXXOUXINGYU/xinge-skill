@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""影刀 RPA 子流程定点定位与无损 AST 解包工具。
+"""影刀 RPA 子流程定点定位与无损 AST 解包工具（v2.0）。
 
 仅使用 Python 3.8+ 标准库，面向单子流程定点提取：
 1. 支持 `--file <processN.py>` 或 `--project <影刀目录> --name "<中文子流程名>"` 定点切入，绝不全盘盲扫无关流程；
-2. 深度解析 Python AST，提取出入参契约、全局变量读写、紧凑业务步骤摘要与语义陷阱提示；
-3. 自动递归追踪同应用辅助子流程（`xbot_visual.process.run(process="processM")`，带防环保护）；
-4. 定点反解 `xbot_extensions` 扩展指令中文名称、出入参与依赖；
-5. 穿透 `lambda`、字符串拼接、f-string 与前文变量定义，无损提取并多层递归解码 100KB+ `rest_request` 报文与百列 `rpt_config`，自动扫描抓包硬编码隐患，支持 `--dump-payloads` 独立落盘；
-6. 按需从同目录 `selectorsV2.xml` 提取被引用的 UI 选择器定义。
+2. 深度解析 Python AST，提取出入参契约、全局变量读写、紧凑业务步骤摘要、语义陷阱与信鸽 v2.0 迁移映射提示；
+3. 自动递归追踪同应用辅助子流程（`xbot_visual.process.run(process="processM")`，带防环保护与调用频次统计：单次调用提示按选项A直接拍平内联）；
+4. 自动追踪同应用自定义 Python 模块与魔法指令（`invoke_module(module="moduleN" | "magic_activities.xxx", function=...)`），提取目标函数签名、注释与核心源码；
+5. 定点反解 `xbot_extensions` 扩展指令（兼容缺失 `xbot_extensions/` 目录的导出工程，自动回退提取 `_block` 中文积木名并附带信鸽指令映射提示）；
+6. 穿透 `lambda`、字符串拼接、f-string 与前文变量定义，无损提取并多层递归解码 100KB+ `rest_request` 报文与百列 `rpt_config`，识别 `send_by_web`、`execute_javascript` 与强风控加签特征，支持 `--dump-payloads` 独立落盘；
+7. 按需从同目录 `selectorsV2.xml` 提取被引用的 UI 选择器定义。
 """
 
 import argparse
@@ -48,6 +49,57 @@ _RE_HARDCODED_VIEWSTATE = re.compile(
 _RE_UNQUOTED_PLACEHOLDER_IN_JSON = re.compile(
     r'(?<=[:\[,])(\s*)(\{\{[^{}"]+\}\})(?=\s*[,\]\}])'
 )
+_RE_ANTIBOT_SIGN_TOKEN = re.compile(
+    r"(?:a_bogus|a-bogus|x_bogus|x-bogus|h5st|mtopjsonp|h5apisign|__token|_lid)",
+    re.IGNORECASE,
+)
+
+# 常见影刀扩展包标识与积木关键词到信鸽 v2.0 的通用映射提示（不含任何项目敏感数据）
+_KNOWN_EXTENSION_PACKAGES: Dict[str, str] = {
+    "activity_7d3d5b02": "纵道基础流程指令集",
+    "activity_62d305bf": "纵道基础工具指令集",
+    "activity_d38b4d9c": "纵道登录扩展指令集",
+    "activity_228201ae": "纵道登录扩展指令集",
+    "activity_4d679685": "抖音平台风控与加签扩展包",
+    "activity_f026eecc": "JSON 键值提取扩展包",
+    "shadowbot_datatime": "影刀日期时间扩展包",
+}
+
+
+def _infer_xinge_extension_hint(activity_code: str, instruction_name: str, sub_target: str) -> str:
+    """根据扩展包代码与中文积木名推断信鸽侧等价指令集或标准写法提示。"""
+    label = f"{instruction_name} {sub_target}".lower()
+    if activity_code == "activity_4d679685" or any(
+        k in label for k in ("a-bogus", "a_bogus", "x-bogus", "x_bogus", "_token", "_lid", "ttwid", "加签")
+    ):
+        return (
+            "强风控/平台加签指令：1) 优先核实同域 `page.httpsend(..., func='httpthissend')` 是否可免签直发；"
+            "2) 用 `inspect_xinge_env.py` 检索目标工程顶层 `a8728973842398773248` 或本地加签模块（如 `dy_sign.py`、`douyin_utils.py`）；"
+            "3) 若目标环境无现成加签实现，保留完整接口请求顺序骨架并标注 `# TODO: [强风控加签]`，严禁擅自降级为纯 UI 点击导出"
+        )
+    if "cookie" in label:
+        return "信鸽等价映射：`ck = page.get_cookies()`（取 `ck.str` 字符串或 `ck.dic` 字典）"
+    if "创建文件夹" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process8"):
+        return "信鸽等价映射：`a8509353705923231744.create_folder.folder_create(...)`"
+    if "获取文件名称" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process9"):
+        return "信鸽等价映射：`a8509353705923231744.tool.Tools.get_file_name(...)`"
+    if "表格新增列" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process10"):
+        return "信鸽等价映射：`a8509353705923231744.excel_module.add_excel_col(...)`（注意 `'RPA日期'` 单日期值须加前导英文单引号 `\"'\"`）"
+    if "数据存储" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process14"):
+        return "信鸽等价映射：`a8509353705923231744.data_module.data_storage(...)`"
+    if "判断执行消息" in instruction_name:
+        return "信鸽等价映射：`a8509353705923231744.message_module.deter_exe_msg(...)` / `dete_exec_msg_sub(...)`"
+    if "保存执行消息" in instruction_name:
+        return "信鸽等价映射：`a8509353705923231744.message_module.save_msg(..., store='是', sign=...)`"
+    if "读取excel" in label:
+        return "信鸽等价映射：`a8499646584401379328.excel.read_excel(...)` 或 `openpyxl.load_workbook(...)`"
+    if activity_code == "activity_f026eecc" or "json" in label:
+        return "信鸽等价映射：Python 标准库 `json.loads(...)` 字典取值"
+    if activity_code in ("activity_d38b4d9c", "activity_228201ae") or "登录" in instruction_name:
+        return "信鸽等价映射：顶层 `a8509782927837839360` 登录扩展指令集（通常由 `main.py` 统一调度）"
+    if activity_code == "shadowbot_datatime":
+        return "信鸽等价映射：Python 标准库 `datetime` / `timedelta` 或 `zbot.date`"
+    return "请结合 `inspect_xinge_env.py` 输出的顶层 `a*` 指令集与本地工具模块映射等价函数"
 
 
 @dataclass
@@ -615,14 +667,20 @@ def _scan_payload_hazards(
 
 
 class ExtensionMetadataResolver:
-    """按需读取并缓存 `<project>/xbot_extensions/<activity>/package.json` 及对应指令源码头。"""
+    """按需读取并缓存 `<project>/xbot_extensions/<activity>/package.json`，缺失时自动回退至 `_block` 元信息。"""
 
     def __init__(self, project_root: Path) -> None:
         self.ext_root = project_root / "xbot_extensions"
+        self.ext_dir_exists = self.ext_root.is_dir()
         self._pkg_cache: Dict[str, Optional[Dict[str, Any]]] = {}
         self._flow_io_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
-    def resolve(self, activity_code: str, sub_target: str) -> Dict[str, Any]:
+    def resolve(
+        self,
+        activity_code: str,
+        sub_target: str,
+        block_label: Optional[str] = None,
+    ) -> Dict[str, Any]:
         pkg_dir = self.ext_root / activity_code
         if activity_code not in self._pkg_cache:
             pkg_json_path = pkg_dir / "package.json"
@@ -634,12 +692,19 @@ class ExtensionMetadataResolver:
             else:
                 self._pkg_cache[activity_code] = None
 
-        pkg_data = self._pkg_cache[activity_code] or {}
-        pkg_cn_name = str(pkg_data.get("name") or activity_code)
+        raw_pkg = self._pkg_cache[activity_code]
+        pkg_data = raw_pkg or {}
+        has_pkg_json = raw_pkg is not None
+
+        pkg_cn_name = str(
+            pkg_data.get("name")
+            or _KNOWN_EXTENSION_PACKAGES.get(activity_code)
+            or activity_code
+        )
         pkg_desc = str(pkg_data.get("description") or "")
         ext_deps = list(pkg_data.get("external_dependencies") or [])
 
-        flow_cn_name = sub_target
+        flow_cn_name = ""
         flow_kind = "Unknown"
         for fitem in pkg_data.get("flows") or []:
             if str(fitem.get("filename")) == sub_target:
@@ -648,11 +713,20 @@ class ExtensionMetadataResolver:
                 flow_kind = str(fitem.get("kind") or "Visual")
                 break
 
+        # 优雅降级：工程未附带 xbot_extensions/ 目录时，直接采用调用处 _block[2] 的中文积木标题
+        clean_blk = (block_label or "").strip()
+        if not flow_cn_name:
+            if clean_blk and not clean_blk.startswith("xbot_"):
+                flow_cn_name = clean_blk
+            else:
+                flow_cn_name = sub_target
+
         cache_key = (activity_code, sub_target)
         if cache_key not in self._flow_io_cache:
             self._flow_io_cache[cache_key] = self._inspect_ext_source(pkg_dir / f"{sub_target}.py")
 
         io_meta = self._flow_io_cache[cache_key]
+        migration_hint = _infer_xinge_extension_hint(activity_code, flow_cn_name, sub_target)
         return {
             "activity_code": activity_code,
             "package_name": pkg_cn_name,
@@ -660,10 +734,12 @@ class ExtensionMetadataResolver:
             "target": sub_target,
             "instruction_name": flow_cn_name,
             "kind": flow_kind,
+            "metadata_source": "xbot_extensions/package.json" if has_pkg_json else "_block_fallback",
             "source_file": str(pkg_dir / f"{sub_target}.py") if (pkg_dir / f"{sub_target}.py").is_file() else None,
             "declared_inputs": io_meta.get("inputs", []),
             "declared_outputs": io_meta.get("outputs", []),
             "external_dependencies": ext_deps,
+            "xinge_migration_hint": migration_hint,
         }
 
     @staticmethod
@@ -708,6 +784,185 @@ class ExtensionMetadataResolver:
                             if slc.value not in outputs:
                                 outputs.append(slc.value)
         return {"inputs": inputs, "outputs": outputs}
+
+
+def _format_py_func_signature(fn: ast.FunctionDef) -> str:
+    """将 `ast.FunctionDef` 格式化为紧凑可读的函数签名字符串。"""
+    pos_args = list(getattr(fn.args, "posonlyargs", [])) + list(fn.args.args)
+    defaults = list(fn.args.defaults)
+    num_no_default = len(pos_args) - len(defaults)
+
+    parts: List[str] = []
+    for idx, arg in enumerate(pos_args):
+        if idx >= num_no_default:
+            d_node = defaults[idx - num_no_default]
+            parts.append(f"{arg.arg}={_short_unparse(d_node, 40)}")
+        else:
+            parts.append(arg.arg)
+    if fn.args.vararg:
+        parts.append(f"*{fn.args.vararg.arg}")
+    for kw_arg, kw_def in zip(fn.args.kwonlyargs, fn.args.kw_defaults):
+        if kw_def is not None:
+            parts.append(f"{kw_arg.arg}={_short_unparse(kw_def, 40)}")
+        else:
+            parts.append(kw_arg.arg)
+    if fn.args.kwarg:
+        parts.append(f"**{fn.args.kwarg.arg}")
+    return f"def {fn.name}({', '.join(parts)})"
+
+
+class CustomModuleResolver:
+    """按需解析 `xbot_robot/` 下的自定义 Python 模块（如 `module2.py`、`tool.py`）与魔法指令（`magic_activities/*.py`）。"""
+
+    def __init__(self, robot_dir: Path) -> None:
+        self.robot_dir = robot_dir
+        self._module_cache: Dict[str, Dict[str, Any]] = {}
+
+    def _load_module_meta(self, module_spec: str) -> Dict[str, Any]:
+        norm_spec = module_spec.strip().lstrip(".")
+        if norm_spec in self._module_cache:
+            return self._module_cache[norm_spec]
+
+        rel_parts = [p for p in norm_spec.split(".") if p]
+        py_file = self.robot_dir.joinpath(*rel_parts).with_suffix(".py")
+        if not py_file.is_file():
+            init_candidate = self.robot_dir.joinpath(*rel_parts, "__init__.py")
+            if init_candidate.is_file():
+                py_file = init_candidate
+
+        if not py_file.is_file():
+            # 检查是否仅存在编译后的 __pycache__/*.pyc（部分导出魔法指令可能不含 .py 源码）
+            parent_dir = self.robot_dir.joinpath(*rel_parts[:-1]) if len(rel_parts) > 1 else self.robot_dir
+            mod_stem = rel_parts[-1] if rel_parts else norm_spec
+            pycache_dir = parent_dir / "__pycache__"
+            has_pyc = bool(pycache_dir.is_dir() and list(pycache_dir.glob(f"{mod_stem}.*.pyc")))
+            meta = {
+                "exists": False,
+                "source_status": "only_pyc_no_py" if has_pyc else "missing",
+                "file_path": None,
+                "imports": [],
+                "functions": {},
+            }
+            self._module_cache[norm_spec] = meta
+            return meta
+
+        try:
+            source = py_file.read_text(encoding="utf-8-sig")
+            src_lines = source.splitlines()
+            tree = _parse_ast_quiet(source, filename=str(py_file))
+        except Exception as exc:
+            meta = {
+                "exists": True,
+                "source_status": f"parse_error: {exc}",
+                "file_path": str(py_file),
+                "imports": [],
+                "functions": {},
+            }
+            self._module_cache[norm_spec] = meta
+            return meta
+
+        non_xbot_imports: List[str] = []
+        funcs: Dict[str, Dict[str, Any]] = {}
+        prev_top_comment: str = ""
+
+        for stmt in tree.body:
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                prev_top_comment = stmt.value.value.strip()
+                continue
+
+            if isinstance(stmt, ast.Import):
+                kept = [
+                    (f"{a.name} as {a.asname}" if a.asname else a.name)
+                    for a in stmt.names
+                    if a.name.split(".")[0] not in ("xbot", "xbot_visual", "xbot_extensions")
+                ]
+                if kept:
+                    non_xbot_imports.append(f"import {', '.join(kept)}")
+                prev_top_comment = ""
+                continue
+
+            if isinstance(stmt, ast.ImportFrom):
+                mod_name = stmt.module or ""
+                root_mod = mod_name.split(".")[0] if mod_name else ""
+                if stmt.level == 0 and root_mod not in ("xbot", "xbot_visual", "xbot_extensions"):
+                    names_str = ", ".join(
+                        (f"{a.name} as {a.asname}" if a.asname else a.name) for a in stmt.names
+                    )
+                    non_xbot_imports.append(f"from {mod_name} import {names_str}")
+                prev_top_comment = ""
+                continue
+
+            if isinstance(stmt, ast.FunctionDef):
+                doc = (ast.get_docstring(stmt) or "").strip() or prev_top_comment
+                prev_top_comment = ""
+                start_ln = stmt.lineno
+                end_ln = getattr(stmt, "end_lineno", None) or start_ln
+                total_fn_lines = max(1, end_ln - start_ln + 1)
+                raw_snippet_lines = src_lines[start_ln - 1 : min(end_ln, start_ln - 1 + 45)]
+                snippet = "\n".join(raw_snippet_lines)
+                if total_fn_lines > 45:
+                    snippet += f"\n    # ... 其余 {total_fn_lines - 45} 行已省略（详见源文件 L{start_ln}-L{end_ln}）"
+
+                called_local_names: List[str] = []
+                for sub in ast.walk(stmt):
+                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
+                        if sub.func.id != stmt.name and sub.func.id not in called_local_names:
+                            called_local_names.append(sub.func.id)
+
+                funcs[stmt.name] = {
+                    "signature": _format_py_func_signature(stmt),
+                    "docstring": doc,
+                    "lineno": start_ln,
+                    "end_lineno": end_ln,
+                    "line_count": total_fn_lines,
+                    "source_snippet": snippet,
+                    "called_names": called_local_names,
+                }
+                continue
+
+            prev_top_comment = ""
+
+        # 关联同模块内部被调辅助函数的签名
+        for fmeta in funcs.values():
+            fmeta["internal_helpers"] = [
+                funcs[cname]["signature"]
+                for cname in fmeta.pop("called_names", [])
+                if cname in funcs and cname != "main"
+            ]
+
+        meta = {
+            "exists": True,
+            "source_status": "ok",
+            "file_path": str(py_file),
+            "imports": non_xbot_imports,
+            "functions": funcs,
+        }
+        self._module_cache[norm_spec] = meta
+        return meta
+
+    def resolve(self, module_spec: str, func_name: str, block_label: Optional[str] = None) -> Dict[str, Any]:
+        meta = self._load_module_meta(module_spec)
+        kind = "magic_activity" if "magic_activities" in module_spec else "custom_python_module"
+        fn_meta = meta["functions"].get(func_name)
+        return {
+            "module": module_spec,
+            "function": func_name,
+            "kind": kind,
+            "block_label": block_label or "",
+            "source_status": meta["source_status"],
+            "source_file": meta["file_path"],
+            "module_imports": meta["imports"],
+            "signature": fn_meta["signature"] if fn_meta else f"def {func_name}(...)",
+            "docstring": fn_meta["docstring"] if fn_meta else "",
+            "func_lineno": fn_meta["lineno"] if fn_meta else None,
+            "func_line_count": fn_meta["line_count"] if fn_meta else None,
+            "source_snippet": fn_meta["source_snippet"] if fn_meta else None,
+            "internal_helpers": fn_meta["internal_helpers"] if fn_meta else [],
+        }
 
 
 def _extract_selectors_from_xml(
@@ -792,13 +1047,15 @@ def _parse_yingdao_flow(
     project_root: Path,
     pkg_flows_by_filename: Dict[str, Dict[str, Any]],
     ext_resolver: ExtensionMetadataResolver,
-    visited: Set[Path],
+    mod_resolver: CustomModuleResolver,
+    call_stack: Set[Path],
+    subflow_cache: Dict[Path, Dict[str, Any]],
     req_counter: List[int],
     dump_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """用 Python AST 深度解析单个影刀 `processN.py` 并递归追踪被调同包辅助子流程。"""
+    """用 Python AST 深度解析单个影刀 `processN.py`，递归追踪被调同包辅助子流程与自定义 Python 模块。"""
     resolved_file = file_path.resolve()
-    visited.add(resolved_file)
+    call_stack.add(resolved_file)
 
     source = resolved_file.read_text(encoding="utf-8-sig")
     line_count = source.count("\n") + 1
@@ -821,6 +1078,33 @@ def _parse_yingdao_flow(
     http_requests: List[Dict[str, Any]] = []
     extension_calls: List[Dict[str, Any]] = []
     subflow_calls: List[Dict[str, Any]] = []
+    custom_module_calls: List[Dict[str, Any]] = []
+    js_executions: List[Dict[str, Any]] = []
+
+    # 记录通过 Python import 直接引入的同目录自定义模块/魔法指令别名
+    direct_local_mod_aliases: Dict[str, str] = {}
+    direct_local_func_aliases: Dict[str, Tuple[str, str]] = {}
+    for top_node in ast.walk(tree):
+        if isinstance(top_node, ast.ImportFrom):
+            mod_raw = top_node.module or ""
+            if top_node.level > 0:
+                if mod_raw == "magic_activities":
+                    for alias in top_node.names:
+                        direct_local_mod_aliases[alias.asname or alias.name] = f"magic_activities.{alias.name}"
+                elif mod_raw.startswith("magic_activities."):
+                    for alias in top_node.names:
+                        direct_local_func_aliases[alias.asname or alias.name] = (mod_raw, alias.name)
+                elif not mod_raw:
+                    for alias in top_node.names:
+                        if alias.name != "package" and (robot_dir / f"{alias.name}.py").is_file():
+                            direct_local_mod_aliases[alias.asname or alias.name] = alias.name
+                elif mod_raw != "package" and (robot_dir / f"{mod_raw}.py").is_file():
+                    for alias in top_node.names:
+                        direct_local_func_aliases[alias.asname or alias.name] = (mod_raw, alias.name)
+        elif isinstance(top_node, ast.Import):
+            for alias in top_node.names:
+                if alias.name.startswith("magic_activities."):
+                    direct_local_mod_aliases[alias.asname or alias.name] = alias.name
 
     # 收集全树引用的 selector / glv 读写
     for node in ast.walk(tree):
@@ -919,11 +1203,66 @@ def _parse_yingdao_flow(
             send_by_web = bool(
                 isinstance(send_by_web_node, ast.Constant) and send_by_web_node.value is True
             )
+            save_to_file_node = _get_kwarg(call, "save_to_file")
+            save_to_file = bool(
+                isinstance(save_to_file_node, ast.Constant) and save_to_file_node.value is True
+            )
+            save_folder_expr = _short_unparse(_get_kwarg(call, "save_folder"), 80) if save_to_file else None
+            save_filename_expr = _short_unparse(_get_kwarg(call, "save_filename"), 80) if save_to_file else None
             timeout_str = _eval_template(_get_kwarg(call, "connect_timeout_seconds"), sym_table) or "30"
 
-            parsed_url = urllib.parse.urlsplit(url_str)
-            base_url = f"{parsed_url.scheme}://{parsed_url.netloc}{parsed_url.path}" if parsed_url.scheme else url_str
-            query_pairs = _split_top_level_form_pairs(parsed_url.query)
+            if send_by_web and save_to_file:
+                req_xinge_hint = (
+                    "浏览器上下文下载文件 (`send_by_web=True, save_to_file=True`)：优先映射为信鸽 "
+                    "`page.httpsend(..., func='httpthissend', filename=file_path)` 或同域直链 "
+                    "`page.downlaod(url=..., path=..., file_name=...)`（注意拼写为 `downlaod`）"
+                )
+            elif send_by_web:
+                req_xinge_hint = (
+                    "浏览器上下文发包 (`send_by_web=True`)：优先映射为信鸽 "
+                    "`page.httpsend(method=..., func='httpthissend', url=..., header=..., body=...)`，"
+                    "自动复用当前网页登录态与同域上下文"
+                )
+            else:
+                req_xinge_hint = (
+                    "独立 HTTP 请求：可映射为 `requests.request(..., timeout=30)` 或 `requests.Session()`（必须显式传 `timeout`）"
+                )
+
+            try:
+                parsed_url = urllib.parse.urlsplit(url_str)
+                base_url = (
+                    f"{parsed_url.scheme}://{parsed_url.netloc}{parsed_url.path}"
+                    if parsed_url.scheme
+                    else url_str
+                )
+                raw_query_str = parsed_url.query
+            except ValueError:
+                # 兼容域名段含 `{{dict['key']}}` 方括号占位符时 urlsplit 误判为非法 IPv6 的场景
+                q_pos = -1
+                ph_depth = 0
+                i_ch = 0
+                while i_ch < len(url_str):
+                    if url_str[i_ch : i_ch + 2] == "{{":
+                        ph_depth += 1
+                        i_ch += 2
+                        continue
+                    if url_str[i_ch : i_ch + 2] == "}}" and ph_depth > 0:
+                        ph_depth -= 1
+                        i_ch += 2
+                        continue
+                    if url_str[i_ch] == "?" and ph_depth == 0:
+                        q_pos = i_ch
+                        break
+                    i_ch += 1
+                if q_pos == -1:
+                    base_url, raw_query_str = url_str, ""
+                else:
+                    base_url = url_str[:q_pos]
+                    tail_q = url_str[q_pos + 1 :]
+                    frag_idx = tail_q.find("#")
+                    raw_query_str = tail_q[:frag_idx] if frag_idx != -1 else tail_q
+
+            query_pairs = _split_top_level_form_pairs(raw_query_str)
             decoded_query = {k: _deep_unpack_json(v) for k, v in query_pairs}
             headers_dict = _parse_headers_text(headers_raw)
 
@@ -960,6 +1299,10 @@ def _parse_yingdao_flow(
                     "line": lineno,
                     "method": method,
                     "send_by_web": send_by_web,
+                    "save_to_file": save_to_file,
+                    "save_folder": save_folder_expr,
+                    "save_filename": save_filename_expr,
+                    "xinge_migration_hint": req_xinge_hint,
                     "timeout_seconds": timeout_str,
                     "base_url": base_url,
                     "raw_url_template": url_str,
@@ -1013,6 +1356,10 @@ def _parse_yingdao_flow(
                     "target_vars": target_vars,
                     "method": method,
                     "send_by_web": send_by_web,
+                    "save_to_file": save_to_file,
+                    "save_folder": save_folder_expr,
+                    "save_filename": save_filename_expr,
+                    "xinge_migration_hint": req_xinge_hint,
                     "timeout_seconds": timeout_str,
                     "base_url": base_url,
                     "url_template": url_str,
@@ -1035,17 +1382,56 @@ def _parse_yingdao_flow(
             col_note = (
                 f"（含导出列配置 {slim_cols[0]['total_items']} 项）" if slim_cols else ""
             )
+            save_note = f" [直接落盘至 {save_folder_expr}/{save_filename_expr}]" if save_to_file else ""
             _record_step(
                 lineno,
                 depth,
                 "HTTP 请求",
-                f"`{method} {base_url}`{' [浏览器上下文发送]' if send_by_web else ''}{col_note}",
+                f"`{method} {base_url}`{' [浏览器上下文发送 -> page.httpsend]' if send_by_web else ''}{save_note}{col_note}",
                 target_vars,
             )
             return
 
-        # 4) 子流程或扩展指令调用 `xbot_visual.process.run` / `invoke_module`
-        if fn_name in ("xbot_visual.process.run", "xbot_visual.process.invoke_module"):
+        # 3b) 同应用自定义 Python 模块或魔法指令调用 `xbot_visual.process.invoke_module`
+        if fn_name == "xbot_visual.process.invoke_module":
+            mod_node = _get_kwarg(call, "module")
+            func_node = _get_kwarg(call, "function")
+            mod_val = str(mod_node.value) if isinstance(mod_node, ast.Constant) else _short_unparse(mod_node, 60)
+            func_val = str(func_node.value) if isinstance(func_node, ast.Constant) else _short_unparse(func_node, 60)
+
+            params_node = _get_kwarg(call, "params") or _get_kwarg(call, "inputs")
+            call_params: Dict[str, str] = {}
+            if isinstance(params_node, ast.Dict):
+                for dk, dv in zip(params_node.keys, params_node.values):
+                    k_str = str(dk.value) if isinstance(dk, ast.Constant) else _short_unparse(dk, 40)
+                    call_params[k_str] = _short_unparse(dv, 100)
+
+            mod_info = mod_resolver.resolve(mod_val, func_val, block_label=blk_title)
+            custom_record = {
+                **mod_info,
+                "line": lineno,
+                "call_params": call_params,
+                "assigned_vars": target_vars,
+            }
+            custom_module_calls.append(custom_record)
+            for tv in target_vars:
+                sym_table[tv] = VarBinding(
+                    name=tv,
+                    origin_expr=f"{mod_val}.{func_val}(...)",
+                    lineno=lineno,
+                )
+            kind_cn = "魔法指令" if mod_info["kind"] == "magic_activity" else "自定义 Python 模块"
+            _record_step(
+                lineno,
+                depth,
+                f"调用{kind_cn}",
+                f"`{mod_val}.{func_val}`，入参 `{call_params}`",
+                target_vars,
+            )
+            return
+
+        # 4) 子流程或扩展指令调用 `xbot_visual.process.run`
+        if fn_name == "xbot_visual.process.run":
             proc_node = _get_kwarg(call, "process") or _get_kwarg(call, "module")
             pkg_node = _get_kwarg(call, "package")
             proc_val = str(proc_node.value) if isinstance(proc_node, ast.Constant) else _short_unparse(proc_node)
@@ -1080,7 +1466,7 @@ def _parse_yingdao_flow(
 
             if ext_match is not None:
                 act_code, sub_target = ext_match
-                ext_info = ext_resolver.resolve(act_code, sub_target)
+                ext_info = ext_resolver.resolve(act_code, sub_target, block_label=blk_title)
                 ext_record = {
                     "line": lineno,
                     "block_label": blk_title,
@@ -1088,6 +1474,8 @@ def _parse_yingdao_flow(
                     "target": sub_target,
                     "package_name": ext_info["package_name"],
                     "instruction_name": ext_info["instruction_name"],
+                    "metadata_source": ext_info["metadata_source"],
+                    "xinge_migration_hint": ext_info["xinge_migration_hint"],
                     "call_inputs": call_inputs,
                     "call_outputs": call_outputs,
                     "assigned_vars": target_vars,
@@ -1112,13 +1500,17 @@ def _parse_yingdao_flow(
                 )
                 return
 
-            # 同应用内部子流程调用（如 process10）
+            # 同应用内部子流程调用（如 process10 / process90）
             sub_py = robot_dir / f"{proc_val}.py"
             sub_parsed: Optional[Dict[str, Any]] = None
             is_cycle = False
             if sub_py.is_file():
-                if sub_py.resolve() in visited:
+                resolved_sub = sub_py.resolve()
+                if resolved_sub in call_stack:
                     is_cycle = True
+                elif resolved_sub in subflow_cache:
+                    sub_parsed = subflow_cache[resolved_sub]
+                    selectors_used.update(sub_parsed.get("selectors_referenced", []))
                 else:
                     sub_parsed = _parse_yingdao_flow(
                         file_path=sub_py,
@@ -1126,10 +1518,13 @@ def _parse_yingdao_flow(
                         project_root=project_root,
                         pkg_flows_by_filename=pkg_flows_by_filename,
                         ext_resolver=ext_resolver,
-                        visited=visited,
+                        mod_resolver=mod_resolver,
+                        call_stack=call_stack,
+                        subflow_cache=subflow_cache,
                         req_counter=req_counter,
                         dump_dir=dump_dir,
                     )
+                    subflow_cache[resolved_sub] = sub_parsed
                     selectors_used.update(sub_parsed.get("selectors_referenced", []))
 
             sub_cn = (
@@ -1168,7 +1563,7 @@ def _parse_yingdao_flow(
             segs = fn_name.split(".")
             act_code = segs[1] if len(segs) > 1 else fn_name
             sub_target = segs[2] if len(segs) > 2 else "main"
-            ext_info = ext_resolver.resolve(act_code, sub_target)
+            ext_info = ext_resolver.resolve(act_code, sub_target, block_label=blk_title)
             call_inputs = {
                 (kw.arg or f"arg{i}"): _short_unparse(kw.value, 100)
                 for i, kw in enumerate(call.keywords)
@@ -1181,6 +1576,8 @@ def _parse_yingdao_flow(
                     "target": ".".join(segs[2:]) or sub_target,
                     "package_name": ext_info["package_name"],
                     "instruction_name": ext_info["instruction_name"],
+                    "metadata_source": ext_info["metadata_source"],
+                    "xinge_migration_hint": ext_info["xinge_migration_hint"],
                     "call_inputs": call_inputs,
                     "call_outputs": [],
                     "assigned_vars": target_vars,
@@ -1195,6 +1592,77 @@ def _parse_yingdao_flow(
                 depth,
                 "扩展函数调用",
                 f"`{fn_name}`（{ext_info['package_name']}）",
+                target_vars,
+            )
+            return
+
+        # 5b) 直接通过 Python import 调用同目录自定义模块或魔法指令函数
+        direct_mod_func: Optional[Tuple[str, str]] = None
+        if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
+            recv_id = call.func.value.id
+            if recv_id in direct_local_mod_aliases:
+                direct_mod_func = (direct_local_mod_aliases[recv_id], call.func.attr)
+        elif isinstance(call.func, ast.Name) and call.func.id in direct_local_func_aliases:
+            direct_mod_func = direct_local_func_aliases[call.func.id]
+
+        if direct_mod_func is not None:
+            d_mod, d_func = direct_mod_func
+            call_params = {f"arg{i}": _short_unparse(a, 100) for i, a in enumerate(call.args)}
+            for i, kw in enumerate(call.keywords):
+                call_params[kw.arg or f"kw{i}"] = _short_unparse(kw.value, 100)
+            mod_info = mod_resolver.resolve(d_mod, d_func, block_label=blk_title)
+            custom_module_calls.append(
+                {
+                    **mod_info,
+                    "line": lineno,
+                    "call_params": call_params,
+                    "assigned_vars": target_vars,
+                }
+            )
+            for tv in target_vars:
+                sym_table[tv] = VarBinding(name=tv, origin_expr=f"{d_mod}.{d_func}(...)", lineno=lineno)
+            _record_step(lineno, depth, "调用本地模块函数", f"`{d_mod}.{d_func}`，入参 `{call_params}`", target_vars)
+            return
+
+        # 5c) 浏览器执行 JS 脚本 `execute_javascript` -> `page.executescriptV3(...)`
+        if fn_name in (
+            "xbot_visual.web.browser.execute_javascript",
+            "xbot_visual.web.element.execute_javascript",
+        ):
+            code_node = _get_kwarg(call, "code")
+            js_code = (
+                str(code_node.value)
+                if isinstance(code_node, ast.Constant) and isinstance(code_node.value, str)
+                else (_eval_template(code_node, sym_table) or _short_unparse(code_node, 160))
+            )
+            arg_expr = _short_unparse(_get_kwarg(call, "argument"), 80)
+            needs_return = bool(target_vars) or ("return " in js_code)
+            js_hint = (
+                "需获取返回值时映射为信鸽 `page.executescriptV3(js_code)`（注意去掉影刀外层 `function (element, input) { ... }` 包装，改为直接表达式或立即执行函数 `(() => { ... })()`）；"
+                "无需返回值时可用 `page.executescript(js_code)`"
+            )
+            js_executions.append(
+                {
+                    "line": lineno,
+                    "target_vars": target_vars,
+                    "argument": arg_expr,
+                    "needs_return": needs_return,
+                    "code": js_code.strip(),
+                    "xinge_migration_hint": js_hint,
+                }
+            )
+            for tv in target_vars:
+                sym_table[tv] = VarBinding(
+                    name=tv, origin_expr="execute_javascript(...)", template_str=None, lineno=lineno
+                )
+            compact_js = " ".join(js_code.strip().split())
+            if len(compact_js) > 90:
+                compact_js = compact_js[:87] + "..."
+            _record_step(
+                lineno,
+                depth,
+                "执行 JS 脚本",
+                f"`{compact_js}` [信鸽映射: `{'page.executescriptV3' if needs_return else 'page.executescript'}`]",
                 target_vars,
             )
             return
@@ -1350,12 +1818,15 @@ def _parse_yingdao_flow(
     if main_fn is not None:
         _walk_stmts(main_fn.body, 0)
 
+    call_stack.discard(resolved_file)
+
     plan_summary = _build_plan_summary(
         flow_cn_name=flow_cn_name,
         steps=steps,
         http_requests=http_requests,
         extension_calls=extension_calls,
         subflow_calls=subflow_calls,
+        custom_module_calls=custom_module_calls,
         selectors_used=selectors_used,
     )
 
@@ -1372,12 +1843,114 @@ def _parse_yingdao_flow(
         "glv_writes": sorted(glv_writes),
         "plan_summary": plan_summary,
         "semantic_traps": semantic_traps,
+        "migration_hints": [],
         "steps": steps,
         "subflow_calls": subflow_calls,
+        "custom_module_calls": custom_module_calls,
+        "js_executions": js_executions,
         "extension_calls": extension_calls,
         "http_requests": http_requests,
         "selectors_referenced": sorted(selectors_used),
     }
+
+
+def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists: bool) -> None:
+    """统计整棵流程树中同应用子流程调用频次并汇总信鸽 v2.0 迁移架构提示。"""
+    proc_counts: Dict[str, int] = {}
+    has_send_by_web = False
+    has_save_to_file_web = False
+    has_js_exec = False
+    has_fallback_ext = False
+    antibot_signals: List[str] = []
+    custom_mod_labels: List[str] = []
+
+    def _collect(flow_obj: Dict[str, Any], active_names: Set[str]) -> None:
+        nonlocal has_send_by_web, has_save_to_file_web, has_js_exec, has_fallback_ext
+        if flow_obj.get("js_executions"):
+            has_js_exec = True
+        for req in flow_obj.get("http_requests", []):
+            if req.get("send_by_web"):
+                has_send_by_web = True
+            if req.get("send_by_web") and req.get("save_to_file"):
+                has_save_to_file_web = True
+            m = _RE_ANTIBOT_SIGN_TOKEN.search(req.get("url_template", ""))
+            if m:
+                tok = m.group(0)
+                if tok not in antibot_signals:
+                    antibot_signals.append(tok)
+        for ec in flow_obj.get("extension_calls", []):
+            if ec.get("metadata_source") == "_block_fallback":
+                has_fallback_ext = True
+            if ec.get("activity_code") == "activity_4d679685" or _RE_ANTIBOT_SIGN_TOKEN.search(
+                ec.get("instruction_name", "")
+            ):
+                sig_lbl = f"{ec['activity_code']}.{ec['target']}({ec['instruction_name']})"
+                if sig_lbl not in antibot_signals:
+                    antibot_signals.append(sig_lbl)
+        for cm in flow_obj.get("custom_module_calls", []):
+            lbl = f"{cm['module']}.{cm['function']}"
+            if lbl not in custom_mod_labels:
+                custom_mod_labels.append(lbl)
+        for sc in flow_obj.get("subflow_calls", []):
+            pname = sc["process"]
+            proc_counts[pname] = proc_counts.get(pname, 0) + 1
+            sub = sc.get("subflow_detail")
+            if sub and not sc.get("cycle_detected") and pname not in active_names:
+                _collect(sub, active_names | {pname})
+
+    _collect(root_flow, {Path(root_flow["filename"]).stem})
+
+    def _apply_counts(flow_obj: Dict[str, Any], active_names: Set[str]) -> None:
+        for sc in flow_obj.get("subflow_calls", []):
+            pname = sc["process"]
+            cnt = proc_counts.get(pname, 1)
+            sc["total_call_count"] = cnt
+            if cnt == 1:
+                sc["inline_strategy"] = (
+                    "[v2.0 选项A] 全流程仅调用 1 次：迁移时请按执行顺序将该子流程逻辑直接拍平内联至 `start()` 对应步骤，"
+                    "切勿拆分为单次调用的独立 `_私有函数`"
+                )
+            else:
+                sc["inline_strategy"] = (
+                    f"全流程共调用 {cnt} 次：多处复用的公共逻辑可提取为模块内局部辅助函数"
+                )
+            sub = sc.get("subflow_detail")
+            if sub and not sc.get("cycle_detected") and pname not in active_names:
+                _apply_counts(sub, active_names | {pname})
+
+    _apply_counts(root_flow, {Path(root_flow["filename"]).stem})
+
+    hints: List[str] = []
+    if not ext_dir_exists and has_fallback_ext:
+        hints.append(
+            "扩展包目录缺省降级：当前影刀导出目录未包含 `xbot_extensions/`，工具已自动从调用点 `_block` 提取中文积木名及完整出入参映射。"
+        )
+    if antibot_signals:
+        hints.append(
+            f"检测到强风控/加签特征（{', '.join(f'`{s}`' for s in antibot_signals[:5])}）："
+            "1) 优先尝试同域 `page.httpsend(..., func='httpthissend')` 免签直发；"
+            "2) 用 `inspect_xinge_env.py` 检索目标信鸽工程顶层 `a*` 包及本地可复用加签模块（如 `dy_sign.py`、`douyin_utils.py`、`taobao_utils`）；"
+            "3) 若均无现成实现，须构建完整单函数顺序执行骨架并标注 `# TODO: [强风控加签]` 人工接入点，严禁擅自降级为纯 UI 点击导出！"
+        )
+    if has_send_by_web:
+        dl_extra = "；其中 `save_to_file=True` 的浏览器上下文文件下载可映射为 `page.httpsend(..., filename=file_path)` 或 `page.downlaod(...)`（注意拼写为 `downlaod`）" if has_save_to_file_web else ""
+        hints.append(
+            f"浏览器上下文 HTTP 发包 (`send_by_web=True`)：请优先映射为信鸽 `page.httpsend(method=..., func='httpthissend', url=..., header=..., body=...)` 复用页面登录态{dl_extra}。"
+        )
+    if has_js_exec:
+        hints.append(
+            "网页 JS 执行 (`execute_javascript`)：需获取返回值时映射为 `page.executescriptV3(code)`（注意剥离影刀 `function(element, input){...}` 外壳），无需返回值可用 `page.executescript(code)`。"
+        )
+    single_subs = [p for p, c in proc_counts.items() if c == 1]
+    if single_subs:
+        hints.append(
+            f"单次辅助子流程拍平（{', '.join(f'`{p}`' for p in single_subs)} 均仅调用 1 次）：遵循信鸽 v2.0 单函数顺序式规范，按业务步骤直接拍平内联进 `def start(...)`，勿拆多个单次 `_xxx` 私有函数。"
+        )
+    if custom_mod_labels:
+        hints.append(
+            f"自定义模块/魔法指令（{', '.join(f'`{m}`' for m in custom_mod_labels[:6])}）：工具已提取其 Python 源码与依赖，请优先复用目标信鸽工程已有工具模块，或将纯数据处理逻辑简洁内联。"
+        )
+    root_flow["migration_hints"] = hints
 
 
 def _summarize_body_for_report(unpacked_body: Any) -> Any:
@@ -1409,6 +1982,7 @@ def _build_plan_summary(
     http_requests: List[Dict[str, Any]],
     extension_calls: List[Dict[str, Any]],
     subflow_calls: List[Dict[str, Any]],
+    custom_module_calls: List[Dict[str, Any]],
     selectors_used: Set[str],
 ) -> List[str]:
     """将底层 AST 积木轨迹归纳为 3~5 行高信噪比业务步骤概要（直接供极简 Plan 使用）。"""
@@ -1420,6 +1994,10 @@ def _build_plan_summary(
     has_cookie = any("cookie" in e["instruction_name"].lower() for e in extension_calls)
     has_idempotency = any("判断执行消息" in e["instruction_name"] for e in extension_calls)
     has_day_loop = any("闭区间次数循环" in s["detail"] and "days" in s["detail"] for s in steps)
+    has_antibot = any(
+        e.get("activity_code") == "activity_4d679685" or _RE_ANTIBOT_SIGN_TOKEN.search(e["instruction_name"])
+        for e in extension_calls
+    )
 
     prep_parts: List[str] = []
     if has_day_loop:
@@ -1432,6 +2010,8 @@ def _build_plan_summary(
         prep_parts.append("复用当前已登录浏览器页签")
     if has_cookie:
         prep_parts.append("提取登录态 Cookie")
+    if has_antibot:
+        prep_parts.append("采集动态令牌与请求签名参数")
     if prep_parts:
         bullets.append("上下文与前置准备：" + "，".join(prep_parts) + "。")
 
@@ -1447,20 +2027,37 @@ def _build_plan_summary(
             if ep not in endpoints:
                 endpoints.append(ep)
         col_desc = f"（含 {max_cols} 项列配置无损提交）" if max_cols else ""
+        web_desc = "（浏览器上下文发包映射为 `page.httpsend`）" if any(r.get("send_by_web") for r in http_requests) else ""
         bullets.append(
-            f"接口查询与触发导出：依次调用 {len(http_requests)} 次 HTTP 请求（涉及 {', '.join(endpoints[:3])}），完成页面状态令牌提取、单量查询及导出任务提交{col_desc}。"
+            f"接口查询与导出下载：依次调用 {len(http_requests)} 次 HTTP 请求（涉及 {', '.join(endpoints[:3])}）{web_desc}{col_desc}。"
         )
     elif selectors_used:
         bullets.append(
             f"页面 UI 自动化交互：基于 {len(selectors_used)} 个元素选择器完成页面筛选、查询与导出触发。"
         )
 
-    # 3. 异步任务轮询与文件下载
+    # 3. 同应用子流程与自定义 Python 模块/魔法指令逻辑融合
+    all_mod_calls = list(custom_module_calls)
+    for sc in subflow_calls:
+        sub = sc.get("subflow_detail")
+        if sub:
+            all_mod_calls.extend(sub.get("custom_module_calls", []))
+    mod_desc = ""
+    if all_mod_calls:
+        mod_names = []
+        for cm in all_mod_calls:
+            lbl = f"{cm['module']}.{cm['function']}"
+            if lbl not in mod_names:
+                mod_names.append(lbl)
+        mod_desc = f"（并移植自定义模块 {', '.join(mod_names[:3])} 数据处理逻辑）"
+
     if subflow_calls:
         sub_names = [f"{s['process']}({s['flow_name']})" for s in subflow_calls]
         bullets.append(
-            f"异步任务轮询与文件落盘：内联同应用辅助子流程 {', '.join(sub_names)} 按任务 ID 轮询导出状态获取下载链接，将报表下载至标准日期目录。"
+            f"子流程与文件后处理：按调用顺序拍平内联同应用子流程 {', '.join(sub_names)}{mod_desc}。"
         )
+    elif all_mod_calls:
+        bullets.append(f"自定义数据处理：移植同目录模块 {', '.join(f'`{m}`' for m in mod_names[:4])} 完成数据清洗转换。")
     elif any(s["action"] == "HTTP 下载" for s in steps):
         bullets.append("异步任务轮询与文件落盘：循环轮询导出任务列表匹配目标任务 ID，生成完成后下载 Excel 文件至本地标准目录。")
 
@@ -1470,7 +2067,7 @@ def _build_plan_summary(
     has_save_msg = any("保存执行消息" in e["instruction_name"] for e in extension_calls)
     post_parts: List[str] = []
     if has_add_col:
-        post_parts.append("追加 `'RPA日期'`（带前导单引号）等标准审计列")
+        post_parts.append("追加 `'RPA日期'` 等标准审计列")
     if has_storage:
         post_parts.append("调用 `data_storage` 推送入库")
     if has_save_msg:
@@ -1481,6 +2078,43 @@ def _build_plan_summary(
     if not bullets:
         bullets.append(f"执行 `{flow_cn_name}` 共 {len(steps)} 个核心步骤并回传结果。")
     return bullets[:5]
+
+
+def _render_custom_module_item(cm: Dict[str, Any], indent_prefix: str = "") -> List[str]:
+    """渲染单条自定义 Python 模块或魔法指令调用信息。"""
+    out_lines: List[str] = []
+    kind_tag = "魔法指令" if cm["kind"] == "magic_activity" else "自定义 Python 模块"
+    out_lines.append(
+        f"{indent_prefix}- **[L{cm['line']}] `{cm['module']}.{cm['function']}`**（{kind_tag}，积木名: `{cm['block_label'] or '-'}`）"
+    )
+    out_lines.append(
+        f"{indent_prefix}  - 调用入参：`{json.dumps(cm['call_params'], ensure_ascii=False)}` → 赋值给 `{cm['assigned_vars']}`"
+    )
+    if cm["source_file"]:
+        out_lines.append(f"{indent_prefix}  - 模块源码路径：`{cm['source_file']}`（签名: `{cm['signature']}`）")
+        if cm["module_imports"]:
+            out_lines.append(f"{indent_prefix}  - 模块外部依赖导入：{', '.join(f'`{imp}`' for imp in cm['module_imports'])}")
+        if cm["docstring"]:
+            doc_one_line = " / ".join(ln.strip() for ln in cm["docstring"].splitlines() if ln.strip())
+            out_lines.append(f"{indent_prefix}  - 函数说明：{doc_one_line}")
+        if cm["internal_helpers"]:
+            out_lines.append(
+                f"{indent_prefix}  - 同模块被调辅助函数：{', '.join(f'`{h}`' for h in cm['internal_helpers'])}"
+            )
+        if cm["source_snippet"]:
+            out_lines.append(f"{indent_prefix}  - 核心源码提取：")
+            out_lines.append(f"{indent_prefix}    ```python")
+            for sln in cm["source_snippet"].splitlines():
+                out_lines.append(f"{indent_prefix}    {sln}")
+            out_lines.append(f"{indent_prefix}    ```")
+    else:
+        status_note = (
+            "当前工程仅保留编译态 `__pycache__/*.pyc`（无 `.py` 源码），请根据函数名、积木标题及入参语义用纯 Python 等价重写"
+            if cm["source_status"] == "only_pyc_no_py"
+            else f"未找到对应源码文件（状态: `{cm['source_status']}`）"
+        )
+        out_lines.append(f"{indent_prefix}  - [降级提示] {status_note}")
+    return out_lines
 
 
 def _render_markdown_report(report: Dict[str, Any]) -> str:
@@ -1522,10 +2156,12 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
         lines.append(f"{idx}. {item}")
     lines.append("")
 
-    if flow["semantic_traps"]:
-        lines.append("## 4. 高危语义转换提醒")
+    if flow.get("migration_hints") or flow["semantic_traps"]:
+        lines.append("## 4. 信鸽 v2.0 迁移架构指引与高危语义提醒")
+        for mh in flow.get("migration_hints", []):
+            lines.append(f"- **[迁移指引]** {mh}")
         for trap in flow["semantic_traps"]:
-            lines.append(f"- [注意] {trap}")
+            lines.append(f"- **[语义陷阱]** {trap}")
         lines.append("")
 
     lines.append("## 5. 核心执行步骤轨迹")
@@ -1534,14 +2170,26 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
         lines.append(f"- {indent}[L{st['line']}] **{st['action']}**：{st['detail']}")
     lines.append("")
 
-    lines.append("## 6. 同应用辅助子流程追踪（内联参考）")
+    if flow.get("js_executions"):
+        lines.append("## 5b. 浏览器 JS 脚本执行清单 (`execute_javascript` → `page.executescriptV3`)")
+        for jse in flow["js_executions"]:
+            lines.append(
+                f"- **[L{jse['line']}] 返回至 `{jse['target_vars']}`**（传入参数: `{jse['argument']}`）：`{jse['code']}`"
+            )
+            lines.append(f"  - 迁移提示：{jse['xinge_migration_hint']}")
+        lines.append("")
+
+    lines.append("## 6. 同应用辅助子流程追踪（内联策略与源码拆解）")
     if not flow["subflow_calls"]:
         lines.append("- 未调用其他同应用 `processM` 辅助子流程。")
     else:
         for sc in flow["subflow_calls"]:
+            cnt = sc.get("total_call_count", 1)
             lines.append(
-                f"### 6.1 `{sc['process']}` —— {sc['flow_name']}（主流程 L{sc['line']} 调用）"
+                f"### 6.1 `{sc['process']}` —— {sc['flow_name']}（主流程 L{sc['line']} 调用 | 全流程调用频次：{cnt} 次）"
             )
+            if sc.get("inline_strategy"):
+                lines.append(f"- **内联策略建议**：{sc['inline_strategy']}")
             lines.append(f"- **源码路径**：`{sc['source_file']}`")
             lines.append(f"- **调用入参映射**：`{json.dumps(sc['call_inputs'], ensure_ascii=False)}`")
             lines.append(f"- **期望出参接收**：`{sc['call_outputs']}` → 赋值给 `{sc['assigned_vars']}`")
@@ -1560,11 +2208,15 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
                 for sst in sub["steps"]:
                     s_indent = "  " * (sst["depth"] + 1)
                     lines.append(f"{s_indent}- [L{sst['line']}] **{sst['action']}**：{sst['detail']}")
+                if sub.get("custom_module_calls"):
+                    lines.append("- **子流程调用的自定义 Python 模块 / 魔法指令**：")
+                    for scm in sub["custom_module_calls"]:
+                        lines.extend(_render_custom_module_item(scm, indent_prefix="  "))
                 if sub["extension_calls"]:
                     lines.append("- **子流程调用的扩展指令**：")
                     for ec in sub["extension_calls"]:
                         lines.append(
-                            f"  - [L{ec['line']}] `{ec['activity_code']}.{ec['target']}`（{ec['package_name']} · {ec['instruction_name']}）"
+                            f"  - [L{ec['line']}] `{ec['activity_code']}.{ec['target']}`（{ec['package_name']} · `{ec['instruction_name']}`）→ {ec.get('xinge_migration_hint', '')}"
                         )
                 if sub["http_requests"]:
                     lines.append("- **子流程内部 HTTP 请求**：")
@@ -1572,27 +2224,47 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
                         lines.append(
                             f"  - [请求 #{sreq['request_index']} / L{sreq['line']}] `{sreq['method']} {sreq['url_template']}`"
                         )
+                        if sreq.get("xinge_migration_hint"):
+                            lines.append(f"    - [信鸽映射] {sreq['xinge_migration_hint']}")
                         for hz in sreq["hazards"]:
                             lines.append(f"    - [隐患] {hz}")
                         for df in sreq["dumped_files"]:
                             lines.append(f"    - [已导出报文] `{df}`")
     lines.append("")
 
-    lines.append("## 7. `xbot_extensions` 扩展指令反解清单")
+    lines.append("## 7. 同应用自定义 Python 模块与魔法指令 (`module*.py` / `magic_activities`)")
+    if not flow.get("custom_module_calls"):
+        has_sub_cm = any(
+            bool((sc.get("subflow_detail") or {}).get("custom_module_calls"))
+            for sc in flow["subflow_calls"]
+        )
+        if has_sub_cm:
+            lines.append("- 主流程未直接调用自定义模块（被调子流程中的自定义模块源码已在上方第 6 节展开）。")
+        else:
+            lines.append("- 未调用自定义 Python 模块或 `magic_activities` 魔法指令。")
+    else:
+        for cm in flow["custom_module_calls"]:
+            lines.extend(_render_custom_module_item(cm))
+    lines.append("")
+
+    lines.append("## 8. `xbot_extensions` 扩展指令反解清单")
     if not flow["extension_calls"]:
         lines.append("- 未调用 `xbot_extensions` 扩展指令。")
     else:
         for ec in flow["extension_calls"]:
+            src_tag = " [无 xbot_extensions 目录，已从 _block 无损提取]" if ec.get("metadata_source") == "_block_fallback" else ""
             lines.append(
-                f"- **[L{ec['line']}] `{ec['activity_code']}.{ec['target']}`** → **{ec['package_name']} / `{ec['instruction_name']}`**"
+                f"- **[L{ec['line']}] `{ec['activity_code']}.{ec['target']}`** → **{ec['package_name']} / `{ec['instruction_name']}`**{src_tag}"
             )
             lines.append(f"  - 调用入参：`{json.dumps(ec['call_inputs'], ensure_ascii=False)}`")
             lines.append(f"  - 调用出参：`{ec['call_outputs']}` → `{ec['assigned_vars']}`")
+            if ec.get("xinge_migration_hint"):
+                lines.append(f"  - 信鸽映射指引：{ec['xinge_migration_hint']}")
             if ec["external_dependencies"]:
                 lines.append(f"  - 扩展包声明第三方依赖：`{', '.join(ec['external_dependencies'])}`")
     lines.append("")
 
-    lines.append("## 8. HTTP `rest_request` 无损解包与列配置摘要")
+    lines.append("## 9. HTTP `rest_request` 无损解包与列配置摘要")
     if not flow["http_requests"]:
         lines.append("- 当前主流程无直接 `rest_request` 调用。")
     else:
@@ -1601,9 +2273,16 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
                 f"### 请求 #{req['request_index']}（L{req['line']}）：`{req['method']} {req['base_url']}`"
             )
             lines.append(f"- **完整 URL 模板**：`{req['url_template']}`")
-            lines.append(
-                f"- **发送方式**：`{'浏览器上下文 (send_by_web=True)' if req['send_by_web'] else '独立 HTTP 请求'}`，超时 `{req['timeout_seconds']}s`"
+            save_desc = (
+                f"，直接落盘文件 `{req.get('save_folder')}/{req.get('save_filename')}`"
+                if req.get("save_to_file")
+                else ""
             )
+            lines.append(
+                f"- **发送方式**：`{'浏览器上下文 (send_by_web=True)' if req['send_by_web'] else '独立 HTTP 请求'}`，超时 `{req['timeout_seconds']}s`{save_desc}"
+            )
+            if req.get("xinge_migration_hint"):
+                lines.append(f"- **信鸽迁移映射**：{req['xinge_migration_hint']}")
             if req["decoded_query"]:
                 lines.append(
                     f"- **Query 参数解码**：`{json.dumps(req['decoded_query'], ensure_ascii=False)}`"
@@ -1634,7 +2313,7 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
                     lines.append(f"  - `{df}`")
     lines.append("")
 
-    lines.append("## 9. 按需提取的 `selectorsV2.xml` 选择器")
+    lines.append("## 10. 按需提取的 `selectorsV2.xml` 选择器")
     sel_map = report["selectors"]
     if not flow["selectors_referenced"] and not sel_map:
         lines.append("- 未引用任何 `package.selector(...)` 元素选择器（纯接口/扩展驱动流程）。")
@@ -1770,7 +2449,9 @@ def main() -> int:
                 return 1
 
         ext_resolver = ExtensionMetadataResolver(project_root)
-        visited: Set[Path] = set()
+        mod_resolver = CustomModuleResolver(robot_dir)
+        call_stack: Set[Path] = set()
+        subflow_cache: Dict[Path, Dict[str, Any]] = {}
         req_counter = [0]
 
         flow_report = _parse_yingdao_flow(
@@ -1779,10 +2460,13 @@ def main() -> int:
             project_root=project_root,
             pkg_flows_by_filename=pkg_flows_by_filename,
             ext_resolver=ext_resolver,
-            visited=visited,
+            mod_resolver=mod_resolver,
+            call_stack=call_stack,
+            subflow_cache=subflow_cache,
             req_counter=req_counter,
             dump_dir=dump_dir,
         )
+        _annotate_subflow_counts_and_hints(flow_report, ext_resolver.ext_dir_exists)
 
         all_selectors = set(flow_report["selectors_referenced"])
         selectors_detail = _extract_selectors_from_xml(
@@ -1793,6 +2477,7 @@ def main() -> int:
             "matched": True,
             "project_root": str(project_root),
             "robot_dir": str(robot_dir),
+            "xbot_extensions_dir_present": ext_resolver.ext_dir_exists,
             "dump_payloads_dir": str(dump_dir) if dump_dir else None,
             "target_flow": flow_report,
             "selectors": selectors_detail,

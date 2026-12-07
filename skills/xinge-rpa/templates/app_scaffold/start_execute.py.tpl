@@ -3,7 +3,7 @@
 注意：AI 生成 *_temp.py 子流程阶段严禁自动修改本文件；请开发者单测通过并去掉 _temp 后缀后手动挂载。
 '''
 import zbot.log
-from global_data import GLV_Z
+from zbot.by import GLV_Z, GLV_LOG
 from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
 # [顶部导入区] 单测通过后在此导入正式业务子流程模块，例如：
 # import r_example_report
@@ -12,6 +12,7 @@ from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
 def start(account='', shop_name='', data_range='全部', app_process=''):
     '''
     按账号配置的 app_process 依次调度各业务子流程，支持整体异常重试
+    （注：若平台业务需要 shop_id、cfg_data 等扩展参数，可在 main.py 与本函数签名中同步扩展并透传给子流程）
     @param account: 当前登录账号
     @param shop_name: 当前店铺名称
     @param data_range: 数据范围
@@ -34,18 +35,18 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
             #     glvc=GLV_Z,
             #     shop_sign=shop_unique_tag,
             #     app_process=app_process,
-            #     curr_process='示例平台-报表模块-业务数据导出'
+            #     curr_process='示例平台-报表模块-HTTP数据导出'
             # )
             # zd_opt_key = result['zd_opt_key']
             # if result['zd_opt_result'] == False:
-            #     zbot.log.info(f'{account}-开始执行-{zd_opt_key}')
+            #     GLV_LOG.p().info(f'{account}-开始执行-{zd_opt_key}')
             #     flow_ok = r_example_report.start(start_date, end_date, account, shop_name, zd_opt_key)
             #     if flow_ok == True:
             #         save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
             #     else:
             #         _zd_result = False
             # else:
-            #     zbot.log.info(f'{account}-未配置或已执行-{zd_opt_key}，当前跳过')
+            #     GLV_LOG.p().info(f'{account}-未配置或已执行-{zd_opt_key}，当前跳过')
             # ==================================================================================
 
             err_status = False
