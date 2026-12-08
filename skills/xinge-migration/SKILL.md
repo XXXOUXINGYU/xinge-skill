@@ -44,7 +44,8 @@ description: >-
 3. **目标落盘命名与单文件边界**：
    - 用户已指定具体目标 `.py` 文件路径 → 直接写入该文件；
    - 用户仅提供目标信鸽应用目录、未指定具体文件名 → 自动跟随该目录既有业务模块前缀风格（如 `p_`、`r_`、`sycm_`、`dy_`、`taobao_`、`jzt_`；无既有前缀时按语义取 `p_`/`r_`/`flow_`），新建 **`<应用前缀>_<英文语义>_migration_temp.py`**（例：`r_express_freight_migration_temp.py`）；
-   - **严禁擅自新建 `*_utils.py`** 拆分代码；对目标工程**已存在**的本地工具/加签模块则灵活导入复用。
+   - **严禁擅自新建 `*_utils.py`** 拆分业务代码，**严禁在信鸽应用目录内创建或新增 `tests/` 离线 mock 单元测试文件**（即便目录已有历史 `tests/` 也不跟风新增）；对目标工程**已存在**的本地工具/加签模块则灵活导入复用；
+   - **唯一例外（大型独立加签模块迁移）**：若源影刀工程自带**百行以上独立的平台加签/加密算法模块**（如 `xhs_sign.py`、`dy_sign.py`），在 Plan 确认单显式列明并经用户确认后，允许作为独立共享模块一并迁出至目标目录供全应用复用，不强行拍平塞进单个子流程。
 
 ---
 
@@ -92,19 +93,19 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 - **Step 3 · 极简 Plan 闸门**：确定落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>_migration_temp.py`），按【模板 B】输出极简 Plan 确认单并暂停等待用户确认。
 - **Step 4 · 单函数顺序直写代码生成**（用户确认后执行）：
   - **v2.0 核心代码风格铁律（1:1 还原影刀积木阅读直觉）**：
-    1. **顶层极简，严禁抽离多余全局常量**：文件顶部仅保留原中文流程名 docstring、必要 `import` 与 `web = zweb()`（除非确有百列级超长静态 schema），URL、请求头、参数字典、选择器字符串一律在对应业务步骤处就近定义；
-    2. **单函数从上至下顺序直写，严禁拆出单次 `_xxx()` 私有方法**：全部主干逻辑在**单个入口函数（如 `def start(...)`）内从上到下顺序编写**（单方法 100~300 行完全正常且鼓励），用 `# 1. ...`、`# 2. ...` 编号注释清晰对应影刀积木步骤，保障无跳转阅读与零逻辑 Bug；
-    3. **【选项 A】辅助子流程与自定义模块拍平内联规则**：对于同工程被调辅助子流程 `processM.py`（如 `process89` 调 `process90`）、自定义模块 `moduleN.py` / `magic_activities/*.py` 或无公共包对应的 `xbot_extensions` 逻辑，只要在当前文件内**仅调用 1 次（`call_count == 1`）**，**必须按执行顺序直接拍平内联进 `start()` 对应步骤位置**（准确还原 `finally: args["out"] = ...` 出参变量）；**仅当同一多步逻辑块在同一文件内被重复调用 `>= 2` 次**（或属递归切分生成器）时，才允许提取局部辅助函数；
-    4. **动态对齐入口签名、日志与本地既有工具复用**：入口函数名、参数列表及日志调用必须与 `inspect_xinge_env.py` 探测到的 `start_execute.py` 及兄弟流程严格一致（仅空白新目录默认用标准 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`）；若目标目录已有 `dy_sign.py`、`*_utils.py`、`jzt_http.py`、`taobao_utils/` 等本地工具或加签方法，合适即直接导入调用；
-    5. **规避影刀高危语义陷阱与 SDK 原生 API 拼写**：
+    1. **顶层极简、顺序直写、简洁直白（拒绝过度防御体操）**：顶层仅保留原中文流程名 docstring、必要 `import` 与 `web = zweb()`（除非确有百列级超长静态 schema），**零多余顶层全局常量，零单次 `_xxx()` 私有方法**；全部主干在单个入口函数内按 `# 1. ...`、`# 2. ...` 顺序直写；**克制过度防御性编程**——不堆大段 `isinstance(..., bool)` 类型校验、不手写 `zipfile` 拆包验 `.xlsx`（确认文件存在且非空即可）；
+    2. **【选项 A】辅助子流程与自定义模块拍平内联规则（含大型加签库例外）**：对于同工程被调辅助子流程 `processM.py`、小型自定义模块 `moduleN.py` / `magic_activities/*.py` 或无公共包对应的 `xbot_extensions` 逻辑，只要在当前文件内**仅调用 1 次**，**必须按执行顺序直接拍平内联进 `start()` 对应步骤位置**（准确还原 `finally: args["out"] = ...` 出参变量）；仅当同一多步逻辑块重复调用 `>= 2` 次才可抽局部辅助函数；若依赖源影刀**百行以上独立加签算法模块**（如 `xhs_sign.py`），经 Plan 确认后允许独立迁出复用；
+    3. **动态对齐入口签名、日志与忠实还原业务口径（不擅自加戏）**：入口函数名、参数列表及日志调用必须与 `inspect_xinge_env.py` 探测到的 `start_execute.py` 及兄弟流程严格一致（空白新目录默认 5 参数 `start()`）；目标目录已有的 `dy_sign.py`、`xhs_sign.py`、`*_utils.py` 等本地方法合适即直接导入调用；**严禁未经确认擅自新增源影刀流程不存在的“空表跳过不入库”等额外业务拦截**（发现原流程明显配置错漏须在 Plan 确认单单列 1 行征询用户确认）；
+    4. **规避影刀高危语义陷阱、SDK 原生拼写与运行契约**：
        - `workflow.range_iterator(start, stop, step)` 为**闭区间** → `range(int(start), int(stop) + 1, int(step))`；
        - `workflow.test(op1, "in", op2)` 为 **`op2 in op1`**；
        - `zbot.text.extract_content` 未命中返回空串 `''`（用 `if not val:` 判空）；
        - `rest_request(..., send_by_web=True)` → `page.httpsend(..., func='httpthissend')`（直落盘传 `filename=file_path`）；
        - `execute_javascript` → `page.executescriptV3(...)`；
        - **浏览器原生下载方法名固定拼写为 `page.downlaod(url=..., path=..., file_name=...)`**（注意是 **`downlaod`** 而非 `download`！）；
-    6. **涉及加签积木的清晰职责边界（无现成企业包则直接留空 `# TODO` 搭框架）**：若源流程调用了平台加签积木，先看 `inspect_xinge_env.py` 探测到的**当前目标工程已装企业 `a*` 指令集**或**同目录既有本地模块**中是否有现成匹配的加签函数，有则直接导入调用；**若当前工程的企业包与本地模块中均无现成加签方法，严禁 AI 自行尝试解决、绕过或编写加签算法（更严禁退化为点页面 UI 元素）**，直接将签名变量留空并标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，专注把整个子流程从上到下的完整顺序代码框架 100% 搭好并在交付卡片提示开发者完善；
-    7. **净化硬编码、资源保护、幂等补列入库与脱敏单测**：剥离抓包写死的 `ts___`/`_t` 时间戳（改为 `int(time.time() * 1000)`）与写死公司/店铺 ID（动态提取），100% 无损保留全部导出列集合与列顺序；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 必须置于 `try...finally: page.close()`（主登录页 `web.get_current_page()` 勿关）；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**（或遵循同目录兄弟流程区间日期约定）、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附上 `### 测试` + `if __name__ == '__main__':` 全注释脱敏单测块 + `pass`。
+       - `page.goto(...)` 后保留缓冲等待（如 `time.sleep(3)`）；**入口函数统一返回明确布尔值 `True` / `False`，严禁返回 `None`**；
+    5. **涉及加签积木的清晰职责边界（无现成企业包则直接留空 `# TODO` 搭框架）**：若源流程调用了平台加签积木，先看 `inspect_xinge_env.py` 探测到的**当前目标工程已装企业 `a*` 指令集**、**同目录既有本地模块**，或源影刀自带可独立迁出的完整加签算法模块；**若均无现成加签实现，严禁 AI 自行尝试解决、绕过或编写加签算法（更严禁退化为点页面 UI 元素）**，直接将签名变量留空并标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，专注把整个子流程从上到下的完整顺序代码框架 100% 搭好并在交付卡片提示开发者完善；
+    6. **净化硬编码、资源保护、幂等补列入库与自洽脱敏单测**：剥离抓包写死的 `ts___`/`_t` 时间戳（改为 `int(time.time() * 1000)`）与写死公司/店铺 ID（动态提取），100% 无损保留全部导出列集合与列顺序；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 必须置于 `try...finally: page.close()`（主登录页 `web.get_current_page()` 勿关）；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**（或遵循同目录兄弟流程区间日期约定）、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附上 `### 测试` + 全行注释且变量名自洽的 `if __name__ == '__main__':` 脱敏单测块 + `pass`。
 - **Step 5 · 静默单文件校验**：运行 `validate_xinge_flow.py --mode file --path "<生成的.py>"`；若有任何 `[ERROR]` 或 `[WARN]`（含 `page.download` 拼写错误或过多单次 `_xxx` 函数警告），立即自动修正并复检直至 `0 ERROR, 0 WARN`（顺手清理 `--dump-payloads` 临时目录）。
 - **Step 6 · 三段式交付**：按【模板 C】输出紧凑三段式交付卡片。
 

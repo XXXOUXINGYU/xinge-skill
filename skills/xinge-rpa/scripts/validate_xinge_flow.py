@@ -665,10 +665,11 @@ def validate_single_flow_file(
                 )
             )
 
-    # 3. 顶层结构、入口函数动态契约、私有函数过度拆分与未保护顶层调用检查
+    # 3. 顶层结构、入口函数动态契约、私有函数/顶层常量过度拆分、返回值与未保护顶层调用检查
     top_func_defs: Dict[str, ast.FunctionDef] = {}
     flow_entry_defs: Dict[str, ast.FunctionDef] = {}
     private_helper_defs: Dict[str, ast.FunctionDef] = {}
+    top_scalar_consts: Dict[str, int] = {}
     has_main_guard = False
 
     for idx, stmt in enumerate(tree.body):
@@ -696,6 +697,22 @@ def validate_single_flow_file(
             val = stmt.value
             if val is None:
                 continue
+            # 收集模块顶层短标量全大写常量（豁免超长 schema 字典/百列配置）
+            assign_targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if len(assign_targets) == 1 and isinstance(assign_targets[0], ast.Name):
+                cname = assign_targets[0].id
+                if cname.isupper() and len(cname) >= 3 and not cname.startswith("__"):
+                    is_short_scalar = (
+                        isinstance(val, ast.Constant)
+                        and isinstance(val.value, (str, int, float, bool))
+                        and (not isinstance(val.value, str) or len(val.value) <= 300)
+                    ) or (
+                        isinstance(val, ast.UnaryOp)
+                        and isinstance(val.operand, ast.Constant)
+                        and isinstance(val.operand.value, (int, float))
+                    )
+                    if is_short_scalar:
+                        top_scalar_consts[cname] = stmt.lineno
             unsafe_calls = _find_unsafe_calls_in_expr(val)
             for uc in unsafe_calls:
                 diags.append(
@@ -824,14 +841,14 @@ def validate_single_flow_file(
                 )
             )
 
-        # v2.0 反过度工程化检查：检测模块内是否存在 >=3 个仅单次调用（或未调用）的顶层 `_xxx` 私有辅助函数
-        if check_helper_bloat and len(private_helper_defs) >= 3:
+        # v2.0 反过度工程化检查 1：检测模块内是否存在 >=2 个仅单次调用（或未调用）的顶层 `_xxx` 私有辅助函数
+        if check_helper_bloat and len(private_helper_defs) >= 2:
             helper_call_counts: Dict[str, int] = {hname: 0 for hname in private_helper_defs}
             for n in ast.walk(tree):
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in helper_call_counts:
                     helper_call_counts[n.func.id] += 1
             single_use_helpers = [h for h, cnt in helper_call_counts.items() if cnt <= 1]
-            if len(single_use_helpers) >= 3:
+            if len(single_use_helpers) >= 2:
                 first_h_line = private_helper_defs[single_use_helpers[0]].lineno
                 diags.append(
                     Diagnostic(
@@ -843,6 +860,65 @@ def validate_single_flow_file(
                         "信鸽子流程推荐在单个 `def start(...)` 内自顶向下按步骤顺序编写，建议将单次步骤直接拍平内联，避免过度拆分",
                     )
                 )
+
+        # v2.0 反过度工程化检查 2：检测模块顶层是否抽离了 >=3 个仅单次使用的短标量全局常量
+        if check_helper_bloat and len(top_scalar_consts) >= 3:
+            const_load_counts: Dict[str, int] = {c: 0 for c in top_scalar_consts}
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in const_load_counts:
+                    const_load_counts[n.id] += 1
+            single_use_consts = [c for c, cnt in const_load_counts.items() if cnt <= 1]
+            if len(single_use_consts) >= 3:
+                first_c_line = top_scalar_consts[single_use_consts[0]]
+                diags.append(
+                    Diagnostic(
+                        "WARN",
+                        "EXCESSIVE_TOPLEVEL_CONSTANTS",
+                        f_label,
+                        first_c_line,
+                        f"检测到 {len(single_use_consts)} 个仅单次使用（或未使用）的顶层全局常量（{', '.join(f'`{c}`' for c in single_use_consts[:6])}）："
+                        "信鸽子流程推荐模块顶层保持极简（仅保留 `web = zweb()`），URL/请求头/常量请就近定义在 `start()` 对应步骤内",
+                    )
+                )
+
+        # v2.0 运行契约防呆：检查业务主入口是否显式返回 None（含 `return None` 或三元 `else None`）
+        if check_helper_bloat and flow_entry_defs:
+            def _iter_direct_returns(fn_node: ast.FunctionDef):
+                stack = list(fn_node.body)
+                while stack:
+                    cur = stack.pop()
+                    if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
+                    if isinstance(cur, ast.Return):
+                        yield cur
+                        continue
+                    stack.extend(ast.iter_child_nodes(cur))
+
+            for ef_name, ef_node in flow_entry_defs.items():
+                for ret_node in _iter_direct_returns(ef_node):
+                    rv = ret_node.value
+                    returns_none = (
+                        (isinstance(rv, ast.Constant) and rv.value is None)
+                        or (
+                            isinstance(rv, ast.IfExp)
+                            and (
+                                (isinstance(rv.body, ast.Constant) and rv.body.value is None)
+                                or (isinstance(rv.orelse, ast.Constant) and rv.orelse.value is None)
+                            )
+                        )
+                    )
+                    if returns_none:
+                        diags.append(
+                            Diagnostic(
+                                "WARN",
+                                "FLOW_RETURNS_NONE",
+                                f_label,
+                                ret_node.lineno,
+                                f"业务入口 `def {ef_name}(...)` 存在返回 `None` 的分支（`{_short_expr(ret_node, 60)}`）："
+                                "请统一返回明确布尔值 `True` 或 `False`，避免与 `start_execute.py` 的 `result == True` 判定语义混淆",
+                            )
+                        )
+                        break
 
     # 4. 收集带前导单引号的字符串变量名，辅助 `'RPA日期'` 检查
     quoted_vars: Set[str] = set()

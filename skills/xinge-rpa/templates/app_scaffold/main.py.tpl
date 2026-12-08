@@ -12,8 +12,8 @@ from zbot.zweb import zweb
 from zbot.by import GLV_Z, GLV_LOG
 from a8509353705923231744.param_module import paramItal
 from a8509353705923231744.message_module import deter_exe_msg, save_msg
-# 按目标平台从 a8509782927837839360 导入对应登录函数，例如：
-from a8509782927837839360.jst_login import jst_service_login
+# 按目标平台从当前工程已安装的登录指令集（如 a8509782927837839360）导入对应登录函数，例如：
+# from a8509782927837839360.<platform_login_module> import <platform_login_func>
 
 # 初始化浏览器对象
 web = zweb()
@@ -52,9 +52,11 @@ def main(args):
             zbot.log.info(f'{p_account} 当前周期已执行成功，跳过')
             continue
 
-        # 4. 执行平台登录（兼容 a8509782927837839360 各平台登录函数的 dict、二元/三元 tuple 返回值）
+        # 4. 执行平台登录（兼容各登录指令集函数的 dict、二元/三元 tuple 返回值）
         single_login = p_config.get('单个店铺', '否')
-        raw_res = jst_service_login(account=p_account, password=p_password, single=single_login)
+        # TODO: 请将下方占位替换为当前工程已安装的平台登录函数调用，例如：
+        # raw_res = <platform_login_func>(account=p_account, password=p_password, single=single_login)
+        raw_res = {'zd_login_result': False, 'page': None}
         if isinstance(raw_res, dict):
             zd_login_result = bool(raw_res.get('zd_login_result', raw_res.get('login_status', False)))
             login_page = raw_res.get('page', raw_res.get('web_page'))

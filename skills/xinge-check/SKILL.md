@@ -76,7 +76,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
      - `[ERROR]` **`page.downlaod(` 原生 SDK 拼写防呆**：拦截误写为 `page.download(` 的致命错误（信鸽 `zbot.zweb` 原生下载方法拼写固定为 `page.downlaod(`）；
      - `[ERROR]` 模块顶层无未受 `if __name__ == '__main__':` 保护的业务裸调用（允许顶层 `web = zweb()`、常量/类/函数定义与安全 `import`，严防导入即触发取数运行事故）；
      - `[ERROR]` `add_col` 字典中单日 `'RPA日期'` 列值前导英文单引号检查（如 `"'" + target_date`）；
-     - `[WARN]` **v2.0 顺序积木代码风格检查**：对单文件模式或新生成的 `*_temp.py`，若检测到拆分了过多仅单次调用的 `_xxx()` 私有辅助函数，提示按信鸽 v2.0 规范拍平为从上至下顺序直写的单 `start()` 函数；
+     - `[WARN]` **v2.0 顺序积木代码风格与返回契约检查**：对单文件模式或新生成的 `*_temp.py`，检查是否存在 `>= 2` 个仅单次调用的 `_xxx()` 私有辅助函数、`>= 3` 个仅单次使用的顶层短标量全局常量，以及业务入口是否存在显式返回 `None` 的分支（应统一返回布尔值 `True`/`False`）；
      - `[WARN]` `requests.*` 显式携带 `timeout`、临时打开的 `.open(` 网页配有 `.close(` 清理、无硬编码私钥/未注释 `BASE65:` 长串/写死 `ts___` 时间戳、具备 `if __name__ == '__main__':` 单测保护块（若含待补加签 `# TODO` 一并在报告中提醒联调状态）。
 
 ---

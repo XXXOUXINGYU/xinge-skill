@@ -53,7 +53,7 @@ description: >-
 ### 红线 4：禁改 `start_execute.py`、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
 
 1. **严禁自动修改既有 `start_execute.py`**：仅在交付卡片第 ② 段提供待粘贴的挂载代码片段。
-2. **严禁触碰 `a<19位数字>` 公共指令集目录**，严禁导入嵌套路径 `a<数字>.a<数字>.*`，**严禁擅自新建 `*_utils.py`** 拆分逻辑（目标工程已存在的本地工具模块则灵活导入调用）。
+2. **严禁触碰 `a<19位数字>` 公共指令集目录**，严禁导入嵌套路径 `a<数字>.a<数字>.*`，**严禁擅自新建 `*_utils.py` 拆分逻辑**（目标工程已存在的本地工具模块则灵活导入调用），**严禁在信鸽应用目录内创建或新增 `tests/` 离线 mock 单元测试文件**（即便目录已有历史 `tests/` 也不跟风新增）。
 3. **单文件生成 vs 全新空白应用骨架引导边界**：默认仅生成单个业务子流程 `.py`（未指定文件名时自动按应用既有前缀或目标平台简称新建 `<前缀>_<英文语义>_create_temp.py`）；当用户显式要求初始化应用框架，**或 `inspect_xinge_env.py` 探测到目标目录为全新空白应用（无既有业务子流程且缺少 `global_data.py` / `start_execute.py`）并在 Plan 确认单经用户同意一并初始化时**，才额外基于 `<CORE_DIR>/templates/app_scaffold/` 生成脱敏的 `_tools.json`、`main.py`、`global_data.py`、`start_execute.py`（绝不覆盖既有文件）。
 
 ---
@@ -96,10 +96,10 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 - **Step 3 · 极简 Plan 闸门**：确定落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>_create_temp.py`），按【模板 B】输出极简 Plan 确认单并暂停等待用户确认。
 - **Step 4 · 单函数顺序直写代码生成**（用户确认后执行）：
   - 读取 `<CORE_DIR>/references/xinge-conventions.md`、`<CORE_DIR>/references/zbot-and-packs-api.md` 及对应模板，严守 v2.0 编码准则：
-    1. **顶层极简，零多余全局常量，零单次 `_xxx()` 私有函数**：顶层仅保留中文流程名 docstring、必要 `import` 与 `web = zweb()`；URL、请求头、参数字典直接在步骤内就近定义，全部逻辑在**单个入口函数（如 `def start(...)`）内从上到下顺序一气呵成**（100~300 行完全正常），配 `# 1. ...`、`# 2. ...` 步骤注释（仅当同一逻辑块在文件内重复调用 `>= 2` 次才可抽局部辅助函数）；
-    2. **动态对齐入口签名、日志与既有工具复用**：严格对齐同目录 `start_execute.py` 与兄弟流程的入口参数签名（5/7/9 参数等）及日志写法（空白新目录默认用标准 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`）；目标目录已有的 `dy_sign.py`、`*_utils.py` 等本地方法合适即灵活导入复用，严禁自行新建 `*_utils.py`；
-    3. **正确使用信鸽 `zweb` 原生 API**：浏览器原生直下方法名固定拼写为 **`page.downlaod(url=..., path=..., file_name=...)`**（**绝非 `download`！**）；同源页面会话发包/流式落盘使用 `page.httpsend(..., func='httpthissend')`；带返回值 JS 执行使用 `page.executescriptV3(...)`；`zbot.text.extract_content` 未命中返回 `''`（用 `if not val:` 判空）；
-    4. **资源保护、幂等补列入库与脱敏单测**：动态化时间戳 `int(time.time() * 1000)` 与租户标识；`requests.*` 显式携带 `timeout=30`/`120`；临时 `web.open(...)` 必须置于 `try...finally: page.close()`（主登录页 `web.get_current_page()` 勿关）；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附上 `### 测试` + `if __name__ == '__main__':` 全注释脱敏单测块 + `pass`。
+    1. **顶层极简、顺序直写、简洁直白（拒绝过度工程化与防御体操）**：顶层仅保留中文流程名 docstring、必要 `import` 与 `web = zweb()`，**零多余顶层全局常量，零单次 `_xxx()` 私有函数**；全部逻辑在单个入口函数内按 `# 1. ...`、`# 2. ...` 从上至下顺序直写（仅同文件内重复调用 `>= 2` 次的复杂块才可抽局部辅助函数）；**克制过度防御性编程**——不堆大段 `isinstance(..., bool)` 类型校验、不手写 `zipfile` 拆包验 `.xlsx`（确认文件存在且非空即可）；
+    2. **动态对齐入口签名、日志与既有工具复用**：严格对齐同目录 `start_execute.py` 与兄弟流程的入口参数签名（5/6/7/9 参数等）及日志写法（空白新目录默认用标准 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`）；目标目录已有的 `dy_sign.py`、`xhs_sign.py`、`*_utils.py` 等本地方法合适即灵活导入复用，严禁自行新建 `*_utils.py` 或 `tests/test_*.py`；
+    3. **正确使用信鸽 `zweb` 原生 API 与运行契约**：浏览器原生直下方法名固定拼写为 **`page.downlaod(url=..., path=..., file_name=...)`**（**绝非 `download`！**）；同源页面会话发包/流式落盘使用 `page.httpsend(..., func='httpthissend')`；带返回值 JS 执行使用 `page.executescriptV3(...)`；`zbot.text.extract_content` 未命中返回 `''`；`page.goto(...)` 后保留缓冲等待（如 `time.sleep(3)`）；**入口函数统一返回明确布尔值 `True` / `False`，严禁返回 `None`**；
+    4. **资源保护、幂等补列入库与自洽脱敏单测**：动态化时间戳 `int(time.time() * 1000)` 与租户标识；`requests.*` 显式携带 `timeout=30`/`120`；临时 `web.open(...)` 必须置于 `try...finally: page.close()`（主登录页 `web.get_current_page()` 勿关）；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附上 `### 测试` + 全行注释且变量名自洽的 `if __name__ == '__main__':` 脱敏单测块 + `pass`。
 - **Step 5 · 静默单文件校验**：运行 `validate_xinge_flow.py --mode file --path "<生成的.py>"`；若有任何 `[ERROR]` 或 `[WARN]`，立即自动修正并复检直至 `0 ERROR, 0 WARN`。
 - **Step 6 · 三段式交付**：按【模板 C】输出紧凑三段式交付卡片。
 
