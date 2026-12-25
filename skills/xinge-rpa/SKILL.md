@@ -52,10 +52,15 @@ user-invocable: false
    - **需新增额外独立文件**：全新空白目录需额外初始化四层应用骨架，或影刀迁移需独立迁出百行以上共享加签算法模块；
    - **无法自动决断的歧义或显式先看方案**：中文流程名模糊命中多候选、发现原流程明显口径错漏、或用户主动要求先出方案 / 宿主开启原生 `/plan` 模式。
 
-### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP（未开调试绝不死磕）& 无现成加签留空 `# TODO`
+### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP（未开调试绝不死磕）& 四级去 `# TODO` 加签破局阶梯
 
 1. **抓取接口唯一使用 `chrome-devtools` MCP 接管当前浏览器（未装主动问代装，未开调试绝不死磕）**：严禁使用其他浏览器工具/爬虫脚本，严禁执行命令行另起空白浏览器，**严禁检索或反编译前端打包混淆 JS 源码（Webpack/Vite bundle）猜测接口参数**！若检测到当前客户端未安装 `chrome-devtools` MCP，主动询问用户是否代为安装配置 `--autoConnect` 模式（详见 `references/browser-capture-workflow.md`）；若已安装但连接失败、浏览器版本低于 **Chrome 144**、未在 **`chrome://inspect/#remote-debugging`** 勾选开启或未点击「**允许（Allow）**」，**立即停止重试并清晰提示用户完成操作**，绝不死磕。
-2. **同目录已有加签入口优先果断复用；无现成实现才留空 `# TODO`**：先查 `inspect_xinge_env.py` 标出的同目录 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`，须定点只读几十行定义直接 `import` 对接）与企业 `a*` 包；**仅当均无现成实现时才顺序留空 `# TODO: 请开发者在此补充加签逻辑`**（严禁 AI 自行硬解、退化为 UI 点击、套娃写嵌套 `def` 或抛 `NotImplementedError`），专注把完整单函数顺序框架搭好交付。
+2. **四级去 `# TODO` 加签破局阶梯（必达 `S3` 判据，≤ 4 次探测硬熔断）**：遇疑似加签参数时按从轻到重四级推进（响应必须验证达 **`S3`**：有效业务 JSON 非空壳或 `PK\x03\x04` 合法表格流，警惕 `HTTP 200 + 0字节空 body` 静默风控，详见 `references/browser-capture-workflow.md` §3）：
+   - **第 0 级（既有复用）**：优先定点只读 `inspect_xinge_env.py` 标出的同目录 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_*`）或已装企业 `a*` 包并直接 `import`；
+   - **第 1 级（`R0` 消融 & 凭证溯源）**：在已登录页剥离签名/传空串并核查 Cookie/`localStorage` 可透传字段，实测达 `S3` 即省略签名产出 0 `# TODO` 成品；
+   - **第 2 级（`R6` 页面主世界 XHR 原厂自动挂签）**：`R0` 被拒时，用无签名 `clean_url` 走页面主世界 XHR 验证原厂 SDK（如 `bdms`/`webmssdk`）是否自动补签并达 `S3`，命中则直接用 `page.httpsend(..., func='httpthissend', url=clean_url, filename=file_path)`（`finally` 清理 `web_data`）实现零逆向 0 `# TODO`；
+   - **第 3 级（`R5` 原厂 SDK 显式借签）**：需 `page.downlaod` 或本地 `requests` 时，只读枚举页面全局签名函数（如 `window.byted_acrawler`/`window._webmsxyw`），用 3~5 行 `page.executescriptV3(...)` 实时取签（禁污染原生原型）；
+   - **第 4 级（`R1` 标准摘要 vs 硬熔断留 `# TODO`）**：仅普通 MD5/SHA256/HMAC 用 `hashlib`/`hmac` 直写还原；单次任务在线探测 **≤ 4 次**（遇 429/验证码即停），**严禁拉取/反混淆大体积 JSVMP bundle 或写 `jsdom` 补环境**；前 4 级均未达 `S3` 时立即顺序留空 `# TODO`（禁嵌套 `def`、禁抛 `NotImplementedError`、禁降级 UI 点击）并在交付卡片注明已排除层级（`R0/R6/R5`），提示开发者补齐或单独用 `hello-js-reverse-skill` 构建独立 `<前缀>_sign.py`。
 
 ### 红线 4：`start_execute.py` 只增不改安全接通、禁碰 `a<19位数字>` 企业包、禁擅建 `*_utils.py`
 

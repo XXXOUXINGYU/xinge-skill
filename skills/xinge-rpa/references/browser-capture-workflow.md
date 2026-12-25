@@ -67,7 +67,7 @@
 | **2. 会话凭证与页面隐藏令牌** | 严禁把抓包中的真实 `Cookie` 字符串或真实客户店铺名硬编码进 `.py` 文件（含底部 `### 测试` 桩，必须用 `'示例旗舰店'` 等脱敏占位词）！运行期统一用 `page.downlaod`、`page.httpsend(..., func='httpthissend')` 或 `ck = page.get_cookies()`（`ck.str` / `ck.dic`）动态携带；若请求携带 `__VIEWSTATE`、CSRF Token 或 `localStorage` 令牌，在 `start()` 内按前置步骤实时动态提取。 |
 | **3. 瞬态时间戳与写死租户 ID 清洗** | • 13 位毫秒时间戳（`ts___` / `_t`）→ `int(time.time() * 1000)`；<br/>• 10 位秒级业务起止时间戳 → 起始用 `00:00:00`，**整段导出 `end_date` 带时分秒时统一用 `23:59:59`（勿照抄抓包偶发的 `00:00:00`）**：`int(datetime.strptime(f"{end_date} 23:59:59", "%Y-%m-%d %H:%M:%S").timestamp())`；<br/>• URL/Body 中写死的租户/公司/店铺 ID → 改为从 `ck.dic` 或前置用户信息接口动态获取；<br/>• 写死的查询日期 → 绑定 `start(...)` 入参或分天循环变量 `tem_date`。 |
 | **4. 完整导出列配置与精确 `task_id`** | 导出请求若携带列配置 JSON（如百列 `rpt_config` / `fields`），**必须 100% 原样完整保留，严禁删减或重排**；异步导出轮询必须按本次提交返回的精确 `task_id` 匹配，**严禁无条件取列表首项 `list[0]`**；`add_col` 严格对齐同工程兄弟流程既有审计列（如 `RPA日期`、`店铺名`、`RPA账号`/`RPA店铺ID`），**严禁擅自把筛选条件（如 `'发布时间筛选'`）加进 Excel 污染下游入库表结构**。 |
-| **5. 接口加签参数判定与免签消融验证** | 检查 Query / Header / Body 是否存在疑似加密加签参数（如 `sign`、`a_bogus`、`msToken`、`X-Bogus`、`h5st`、`X-s`、`anti_content` 等），严格按第 3 节规则（先查本地复用 → 否则 1 次同源 `fetch` 消融测试 → 确需签名才留空 `# TODO`）处理。 |
+| **5. 接口加签参数判定与四级破局** | 检查 Query / Header / Body 是否存在疑似加密加签参数（如 `sign`、`a_bogus`、`msToken`、`X-Bogus`、`h5st`、`X-s`、`anti_content` 等），严格按第 3 节「四级破局阶梯（既有复用 → `R0` 消融 → `R6` 页面 XHR 原厂自动挂签 → `R5` 原厂 SDK 借签 → `R1` 标准摘要 / 硬熔断留 `# TODO`）」验证并须直达 `S3` 判据。 |
 
 ### Step 5：从抓包到业务编排的 3 条原生减法铁律 & 粒度判据
 将抓包报文翻译成信鸽代码前，先做“原生减法”与粒度定型，避免写出一身学院派模型口音：
@@ -82,15 +82,18 @@
 
 ---
 
-## 3. 接口请求选型与加签参数处理边界（核心铁律）
+## 3. 接口请求选型与加签参数四级破局阶梯（核心铁律）
 
-> **加签处理总原则**：**同目录既有 `[推荐加签入口]` 优先果断对接复用；无现成加签模块时，先做 1 次同源 `fetch` 免签消融验证（实测免签可直下即产出 0 `# TODO` 成品）；仅实测确需签名且本地无现成实现时，才直接留空标注 `# TODO` 交回开发者完善，严禁 AI 自行逆向前端 JS、套娃写嵌套 `def`、抛 `NotImplementedError` 或退化为脆弱 UI 点击流。**
+> **加签处理总原则 & `S3` 成功判据**：针对信鸽已登录真实 Chrome 场景，按 **第 0 级 → `R0` → `R6` → `R5` → `R1` / 硬熔断** 从轻到重依次验证，**严禁仅凭 `HTTP 200` 就误判成功**——必须校验响应直达 **`S3` 成功判据**（有效目标业务 JSON 非空壳/无业务错误码，或二进制文件流魔数为 `PK\x03\x04` / 非 `b'{'`/`b'<'` 开头；**高度警惕 JSVMP 风控常见的 `HTTP 200 + 0字节空 body` 静默拒绝！**）。
 
-| 接口类型 | 标准信鸽实现方式（全部在单个 `def start(...)` 内从上至下顺序直写） |
+| 通道 / 破局层级 | 适用判定与标准信鸽实现方式（全部在单个 `def start(...)` 内从上至下顺序直写） |
 | :--- | :--- |
-| **1. 常规无加签接口**<br/>（普通 Cookie / 同源会话鉴权） | • **同源 GET 直链文件下载**：先 `page.goto(report_url)`，再调 **`page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)`**（**注意 SDK 原生方法名拼写就是 `downlaod`，严禁写成 `download`！**）；<br/>• **同源 API 请求或带自定义头流式落盘**：调 **`page.httpsend(method='GET'\|'POST', func='httpthissend', url=api_url, header=headers, body=payload, filename=..., timeout=30)`**（`finally` 配对 `page.web_data.pop('data', None)`；或显式带 `timeout=30` 的 `requests.*`）。 |
-| **2. 带加签接口 —— 当前工程已有现成方法**<br/>（`inspect_xinge_env.py` 查到已装 `a*` 企业包或同目录带 `[推荐加签入口]` 的本地加签模块） | **必须定点只读该 `[推荐加签入口]` 函数定义区段（几十行）并直接 `import` 对接复用**（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`，**严禁盲目躺平留 `# TODO`，严禁擅自新建 `*_utils.py`**），与同工程兄弟流程保持一致。 |
-| **3. 疑似带加签参数 —— 企业包与同目录均无现成方法**<br/>（URL/Header 含 `a_bogus` / `msToken` / `sign` 等） | 1. **先做 1 次同源 `fetch` 免签消融验证**：在已接管的同源登录页用 1 次 `evaluate_script` 发起剥离疑似签名参数后的同源 `fetch`（仅核验 HTTP 状态码与 `content-type` / 文件头，**严禁扒前端 `.js` 源码**）。若实测同源会话免签即可直返 HTTP 200 有效文件流（如电商罗盘 `video_list_download`），直接用 `page.httpsend(..., func='httpthissend', filename=file_path)`（`finally` 配对 `page.web_data.pop('data', None)`）或 `page.downlaod` 产出 **0 `# TODO` 可直接运行的成品**；<br/>2. **仅实测确需签名（返回 403/风控错误）时留空 `# TODO`**：严禁逆向前端混淆 JS、编造假加密函数或退化为 UI 点击流；100% 搭好完整子流程顺序框架，签名变量顺序留空并标明 `# TODO`（禁嵌套 `def`、禁抛 `NotImplementedError`）：<br/>`# TODO: 请开发者在此补充 <签名字段名> 加签逻辑`<br/>`sign_val = ''`<br/>3. 在**三段式交付卡片**中明确指出 `# TODO` 所在行号与字段名，交由开发者补充加签后直接联调。 |
+| **常规无加签接口**<br/>（普通 Cookie / 同源会话鉴权） | • **同源 GET 直链文件下载**：先 `page.goto(report_url)`，再调 **`page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)`**（**注意 SDK 原生拼写固定为 `downlaod`，严禁写成 `download`！**）；<br/>• **同源 API 或流式落盘**：调 **`page.httpsend(method='GET'\|'POST', func='httpthissend', url=api_url, header=headers, body=payload, filename=..., timeout=30)`**（`finally` 配对 `page.web_data.pop('data', None)`；或显式带 `timeout=30` 的 `requests.*`）。 |
+| **第 0 级：既有资产复用**<br/>（同目录 `[推荐加签入口]` 或已装企业 `a*` 包） | 先查 `inspect_xinge_env.py` 标出的同目录 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post`/`get`）或已装企业 `a*` 指令集；**检出匹配入口必须定点只读定义区段并直接 `import` 对接复用**，严禁盲目躺平留 `# TODO` 或擅建 `*_utils.py`。 |
+| **第 1 级：`R0` 对照消融 & 会话凭证溯源**<br/>（判据必达 `S3`） | 无现成模块时，在已接管登录页用 `evaluate_script` 做有界对照消融：剥离疑似签名键 / 传空串，并核查疑似字段是否直接存于 Cookie / `localStorage` 可原样透传（如 `msToken`、`s_v_web_id`）。校验响应直达 **`S3`**（非空业务 JSON 或合法 `PK\x03\x04` 文件流，排除 `HTTP 200 + 0字节空 body`）即可直接省略签名，产出 **0 `# TODO` 成品**。 |
+| **第 2 级：`R6` 页面主世界 XHR/`fetch` 原厂拦截器自动挂签**<br/>（专克 `a_bogus`/`x-s` 等 JSVMP 拦截器） | 若 `R0` 剥离签名被拒（403、风控错误码或 0 字节空 body），**切勿立刻躺平留 `# TODO`，也严禁拉几百 KB 混淆 JSVMP 源码硬啃！**抖店/电商罗盘（`bdms`/`webmssdk`）、小红书等平台的原厂安全 SDK 已 Hook 页面主世界 `XMLHttpRequest.prototype.open/send` 或 `window.fetch`：在当前页面主世界用**不含手算签名的 `clean_url`** 发起 1 次页面内 `XMLHttpRequest`，并用 `list_network_requests` / `get_network_request` 回读实际出网 URL/Headers；若原厂拦截器**自动补齐全新合法签名（如自动追加 `&a_bogus=...`）且响应直达 `S3`**，信鸽代码中直接采用 **`page.httpsend(method=..., func='httpthissend', url=clean_url, ..., filename=file_path)`**（底层即页面主世界 XHR，`finally` 配对 `page.web_data.pop('data', None)`）或 `page.executescriptV3` 页面内请求——**零逆向、零 Node/`jsdom` 依赖、平台改版自动跟随、0 `# TODO`**！ |
+| **第 3 级：`R5` 页面原厂 SDK 显式借签**<br/>（需大文件直下或本地发包时） | 若必须走 `page.downlaod(url=...)` 浏览器原生流下载大文件或本地 `requests` 发送且服务端强验签名，只读枚举页面主世界是否暴露现成全局签名函数（如 `window.byted_acrawler` / `window._webmsxyw`），在信鸽 `start()` 中用 **3~5 行 `page.executescriptV3(...)`** 实时调用原厂 SDK 取签名值再拼入请求（**严禁篡改 `window.Error` / `Object.prototype` / 二次覆盖 `Function.prototype.toString` 污染运行环境**）。 |
+| **第 4 级：`R1` 标准摘要还原 vs 硬熔断留 `# TODO`** | 仅当签名为普通 MD5/SHA256/HMAC 明文拼接时，用 Python 标准库 `hashlib`/`hmac` 几行直写还原并验证达 `S3`。<br/>**硬熔断红线**：① 单次任务在线消融探测严格控制在 **≤ 4 次请求**（遇 429/验证码立即停止保护账号）；② **严禁在 `/xinge-create` 中读取/反混淆大体积 JSVMP bundle 或编写 `jsdom` 补环境代码**，严禁退化为 UI 点击流、套娃写嵌套 `def` 或抛 `NotImplementedError`；③ 前 4 级均未达 `S3` 时立即干净留空：`# TODO: 请开发者在此补充 <签名字段名> 加签逻辑` + `sign_val = ''`，并在交付卡片写明已验证排除的层级（`R0/R6/R5` 实测结论），提示开发者补齐或单独使用 `hello-js-reverse-skill` 专项构建独立 `<前缀>_sign.py`。 |
 
 ---
 

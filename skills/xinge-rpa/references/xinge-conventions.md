@@ -283,17 +283,18 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 ## 5. 接口加签职责边界与代码质量加固清单
 
-### 5.1 接口加签职责边界（既有入口果断复用，无现成实现才留空 `# TODO`）
-当目标接口涉及签名/加密参数时，AI 严格遵守以下职责边界：
-1. **同目录 `[推荐加签入口]` 与企业 `a*` 包优先果断复用**：`inspect_xinge_env.py` 会将同目录本地加签模块的顶层公开函数置顶并标出 **`[推荐加签入口]`**（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`）；**凡检出匹配入口，必须定点只读该入口函数定义（几十行）并直接 `import` 对接复用，绝不盲目躺平留 `# TODO`**。
-2. **仅当企业包与本地模块均无现成实现时 —— 顺序留空 `# TODO` 交回开发者**：
-   - **严禁 AI 自行尝试解决、逆向或编造加签算法，严禁退化为脆弱 UI 点击流，更严禁为了留 `# TODO` 套娃写嵌套 `def` 闭包或抛 `NotImplementedError`**！
-   - 必须按单函数顺序积木风 100% 搭好完整框架，在签名变量处直接顺序留空并显式标记：
-     ```python
-     # TODO: 请开发者在此补充加签逻辑
-     sign_val = ''
-     ```
-   - 并在交付卡片第 ①、③ 段明确提示开发者在该 `# TODO` 处补充加签后即可直接单测联调。
+### 5.1 接口加签职责边界（四级去 `# TODO` 破局阶梯与硬熔断）
+当目标接口涉及签名/加密参数时，AI 在信鸽已登录真实 Chrome 场景下按从轻到重四级推进，**所有实测必须验证响应直达 `S3` 判据**（有效业务 JSON 非空壳或二进制魔数 `PK\x03\x04` / 非 `b'{'`/`b'<'` 开头；**严禁把 JSVMP 常见的 `HTTP 200 + 0字节空 body` 误判为免签成功**）：
+1. **第 0 级（既有资产复用）**：`inspect_xinge_env.py` 标出的同目录 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post`/`get`）与已装企业 `a*` 包优先果断复用，定点只读入口定义（几十行）直接 `import` 对接，绝不盲目留 `# TODO`。
+2. **第 1 级（`R0` 对照消融 & 会话凭证溯源）**：无现成模块时，在已接管登录页用 `evaluate_script` 剥离疑似签名键/传空串，并核查是否存于 Cookie/`localStorage` 可原样透传（如 `msToken`/`s_v_web_id`）；实测直达 `S3` 即直接省略签名，产出 **0 `# TODO` 成品**。
+3. **第 2 级（`R6` 页面主世界 XHR 原厂拦截器自动挂签）**：`R0` 被拒（403/风控码/0 字节空 body）时，用**不含签名的 `clean_url`** 在页面主世界发起 1 次 `XMLHttpRequest` 并回读实际出网请求；若原厂安全 SDK（如抖店/电商罗盘 `bdms`/`webmssdk`）自动补齐合法签名且直达 `S3`，信鸽代码直接用 **`page.httpsend(method=..., func='httpthissend', url=clean_url, ..., filename=file_path)`**（`finally` 配对 `page.web_data.pop('data', None)`）或 `page.executescriptV3`，零逆向、零 Node/`jsdom` 依赖、0 `# TODO`。
+4. **第 3 级（`R5` 页面原厂 SDK 显式借签）**：若必须走 `page.downlaod` 浏览器原生流下载或本地 `requests` 发送且强验签名，只读枚举页面主世界全局签名函数（如 `window.byted_acrawler`/`window._webmsxyw`），用 3~5 行 `page.executescriptV3(...)` 实时取签拼装（严禁篡改 `window.Error`/`Object.prototype`/`Function.prototype.toString` 污染环境）。
+5. **第 4 级（`R1` 标准摘要还原 vs 硬熔断留 `# TODO`）**：仅普通 MD5/SHA256/HMAC 明文拼接用 Python `hashlib`/`hmac` 直写还原并验证达 `S3`。**硬熔断红线**：单次任务在线消融探测 **≤ 4 次请求**（遇 429/验证码立即停），**严禁拉取/反混淆大体积 JSVMP bundle 或写 `jsdom` 补环境代码**，严禁退化为 UI 点击流、套娃写嵌套 `def` 闭包或抛 `NotImplementedError`；前 4 级均未达 `S3` 时立即按单函数顺序风干净留空并显式标记：
+   ```python
+   # TODO: 请开发者在此补充加签逻辑
+   sign_val = ''
+   ```
+   并在交付卡片第 ①、③ 段写明已验证排除的层级（`R0/R6/R5` 实测结论）与 `# TODO` 行号，提示开发者补齐或单独使用 `hello-js-reverse-skill` 专项构建独立 `<前缀>_sign.py`。
 
 ### 5.2 五项基础质量加固红线
 1. **下载前极简清旧、`page.downlaod` 拼写防呆、去硬编码 `sec-ch-ua*` 与 `httpsend` 清理配对**：下载落盘前先用 `if os.path.exists(file_path): os.remove(file_path)` 极简清理同名旧文件（防 `page.downlaod` 异步轮询误判旧文件，严禁为此引入 `uuid4` 临时文件替换体操）；若导出接口异常时可能以 HTTP 200 返回 JSON/HTML 错误包，落盘后可用 2 行原生字节头读取（`open(file_path, 'rb').read(64)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError`）防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操；信鸽 `zweb` 页面下载方法原生拼写即为 **`page.downlaod`**（非 `download`）；移除抓包残留的硬编码 `sec-ch-ua*` 请求头（仅留动态 `page.get_user_agent()`）；每次 `page.httpsend`（含 `filename=` 下载）均在 `finally` 中配对 `page.web_data.pop('data', None)` 防字典残留污染。

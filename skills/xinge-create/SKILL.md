@@ -43,7 +43,7 @@ description: >-
    - **需新增额外独立文件**：目标目录为空白新应用（缺少 `global_data.py`/`start_execute.py`）且用户未事先说明是否一并初始化四层应用骨架；
    - **无法自动决断的歧义或显式先看方案**：页面存在多套互斥导出入口/口径分歧需拍板，或用户主动要求先出方案 / 宿主开启原生 `/plan` 模式。
 
-### 红线 3：接口抓取唯一锁定 `chrome-devtools` MCP（严禁走偏降级）& 免签消融优先于 `# TODO`
+### 红线 3：接口抓取唯一锁定 `chrome-devtools` MCP（严禁走偏降级）& 四级去 `# TODO` 加签破局阶梯
 
 1. **抓取接口唯一锁定 `chrome-devtools` MCP，点名封杀一切替代工具与擅自降级**：
    - **除非用户在对话中明确要求改用其他工具**，否则严禁调用任何非 `chrome-devtools` 的浏览器或桌面感知工具——**显式点名禁止**：宿主内置 `browser`、`computer-use` / `cua` / `js`（含 `cua.getState`）、`agent-browser`、`playwright` / `playwright-cli`、`camoufox`、Selenium、Puppeteer、Python 爬虫脚本、另起 `chrome.exe --remote-debugging-port=...` 空白浏览器，以及检索/反编译前端打包混淆 `.js` 源码（Webpack/Vite bundle）盲猜参数！
@@ -56,10 +56,12 @@ description: >-
      - **已安装但连不上 Chrome 或被宿主权限/审批拦截时**：立即停在只读阶段（**0 代码写入、0 替代工具探查、0 退化 UI 点击流**），**只用 1~2 句简洁大白话直指唯一卡点**：
        - 连不上 Chrome：`未连上当前 Chrome：请确认 Chrome ≥ 144，在 chrome://inspect/#remote-debugging 勾选允许远程调试并点击浏览器「允许」弹窗后告诉我继续。`
        - 被宿主工具审批拦截（如 `MCP tool call requires approval`）：`当前会话权限拦截了 chrome-devtools 工具调用，请放行该 MCP 工具权限后再继续（Codex 可在 ~/.codex/config.toml 的 [mcp_servers.chrome-devtools] 下添加 default_tools_approval_mode = "approve"）。`
-2. **既有加签入口优先复用 → 无现成实现先做 1 次同源 `fetch` 免签消融验证 → 确需签名才留空 `# TODO`**：
-   - 先查看 `inspect_xinge_env.py` 第 3 节列出的**同目录既有本地加签模块及 `[推荐加签入口]`**（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`）以及已装企业 `a*` 指令集：**只要检出匹配的 `[推荐加签入口]`，必须定点只读该入口函数定义区段（几十行）并直接 `import` 对接复用**；
-   - **当抓到的导出接口 URL 带有 `a_bogus` / `msToken` / `sign` 等疑似风控参数且当前工程企业 `a*` 包与同目录均无现成加签模块时**：先不要盲目躺平留 `# TODO`，在已接管的同源登录页用 1 次 `evaluate_script` 执行剥离疑似签名参数后的同源 `fetch` 消融测试（仅核验 HTTP 状态码与 `content-type` / 文件头，**严禁扒前端 `.js` 源码**）。若实测同源会话免签即可直返 HTTP 200 有效文件流（如电商罗盘 `video_list_download`），直接用 `page.httpsend(..., func='httpthissend', filename=file_path)`（`finally` 配对 `page.web_data.pop('data', None)`）或 `page.downlaod` 产出 **0 `# TODO` 可直接运行的成品**；
-   - **仅实测确需签名（返回 403/风控错误）且本地无现成实现时**：严禁逆向编造算法或退化为 UI 点击流，直接用顺序两行留空变量标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`（禁函数内嵌套 `def` 闭包、禁抛 `NotImplementedError`），在交付卡片标出行号即可。
+2. **四级去 `# TODO` 加签破局阶梯（必达 `S3` 判据，≤ 4 次探测硬熔断）**：遇到 `a_bogus` / `msToken` / `sign` / `X-s` 等疑似加签参数时，严禁直接躺平留 `# TODO` 或扒混淆 JS，严格按从轻到重四级验证（**必须验证响应直达 `S3`：有效业务 JSON 非空壳或 `PK\x03\x04` 合法表格流，警惕 JSVMP 常见的 `HTTP 200 + 0字节空 body` 静默拒绝**，详见 `<CORE_DIR>/references/browser-capture-workflow.md` §3）：
+   - **第 0 级（既有资产复用）**：先查 `inspect_xinge_env.py` 标出的同目录 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_*`）或已装企业 `a*` 包，有则定点只读入口签名直接 `import` 对接；
+   - **第 1 级（`R0` 消融 & 凭证溯源）**：无现成模块时，在已接管登录页用 `evaluate_script` 剥离疑似签名键/传空串，并核查是否存于 Cookie/`localStorage` 可原样透传（如 `msToken`/`s_v_web_id`）；实测达 `S3` 即直接省略签名，产出 **0 `# TODO` 成品**；
+   - **第 2 级（`R6` 页面主世界 XHR 原厂拦截器自动挂签）**：若 `R0` 被拒（403/风控码/0 字节空 body），在页面主世界用**不含签名的 `clean_url`** 发起 1 次 `XMLHttpRequest` 并经 `get_network_request` 核查实际出网 URL：若原厂 SDK（如抖店/罗盘 `bdms`/`webmssdk`）自动补齐合法签名且达 `S3`，信鸽代码直接用 **`page.httpsend(..., func='httpthissend', url=clean_url, filename=file_path)`**（`finally` 配对 `page.web_data.pop('data', None)`）或 `page.executescriptV3`，零逆向、0 `# TODO`；
+   - **第 3 级（`R5` 原厂 SDK 显式借签）**：若需 `page.downlaod` 原生直下或本地 `requests` 发送且强验签名，只读枚举页面全局签名函数（如 `window.byted_acrawler`/`window._webmsxyw`），用 3~5 行 `page.executescriptV3(...)` 实时取签拼装（严禁篡改 `window.Error`/`Object.prototype`/`Function.prototype.toString`）；
+   - **第 4 级（`R1` 标准摘要还原 vs 硬熔断留 `# TODO`）**：仅普通 MD5/SHA256/HMAC 明文拼接用 `hashlib`/`hmac` 直写还原达 `S3`。**硬熔断**：单次任务在线探测 **≤ 4 次请求**（遇 429/验证码立即停），**严禁读/反混淆大体积 JSVMP bundle 或写 `jsdom` 补环境**；前 4 级均未达 `S3` 时立即顺序两行留空 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`（禁嵌套 `def`、禁抛 `NotImplementedError`），并在交付卡片写明已排除层级（`R0/R6/R5` 实测结论）及建议用 `hello-js-reverse-skill` 专项构建独立 `<前缀>_sign.py`。
 
 ### 红线 4：`start_execute.py` 只增不改安全接通、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
 
@@ -105,7 +107,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
   1. 运行 `inspect_xinge_env.py --xinge "<目标信鸽路径>"`，动态获取既有模块前缀、`start_execute.py` 与兄弟流程的**实际入口参数签名**、**主流日志写法**（`GLV_LOG.p()` 或 `zbot.log`）、**当前工程已安装的企业 `a*` 指令包**以及**同目录已有的本地工具/加签模块**。
      - **【全新空白应用零参考防跑偏规则】**：若探查结果显示当前目录**无任何既有业务子流程（`is_blank_new_app: true`）**，**必须强制读取** `<CORE_DIR>/templates/flow_http_export.py.tpl`（或 UI 模板）并严格复刻下方内嵌的「**信鸽标准单函数黄金代码骨架**」（严禁跳过 `.tpl` 凭通用 Python 习惯自由发挥！）；若同时缺少 `global_data.py` / `start_execute.py` 或未检测到基础流程指令集 `a8509353705923231744`，触发 Step 3 条件确认单主动询问是否一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。
   2. 按实现依据采集技术契约：
-     - **分支 A（已登录浏览器页面/菜单路径 → 唯一通过 `chrome-devtools` MCP 接管抓包）**：读取 `<CORE_DIR>/references/browser-capture-workflow.md`；核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检` 与当前会话可用工具表：**未安装时**立即停在只读阶段（0 写入、0 替代工具）仅用 1 句话询问 `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`；**已安装但连接失败或被审批拦截时**同样立即停在只读阶段用 1~2 句话直指唯一卡点，**严禁偷用 `browser`/`cua`/`js`/`agent-browser`/`playwright` 等替代工具或擅自降级为 UI 点击流**。接管成功后在已登录页面真实操作 UI 触发查询与导出，从 Network 提取一手报文（若 URL 含 `a_bogus`/`msToken`/`sign` 且本地无加签模块，先做 1 次同源 `fetch` 免签消融验证，仅实测确需签名才留空 `# TODO`）。
+     - **分支 A（已登录浏览器页面/菜单路径 → 唯一通过 `chrome-devtools` MCP 接管抓包）**：读取 `<CORE_DIR>/references/browser-capture-workflow.md`；核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检` 与当前会话可用工具表：**未安装时**立即停在只读阶段（0 写入、0 替代工具）仅用 1 句话询问 `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`；**已安装但连接失败或被审批拦截时**同样立即停在只读阶段用 1~2 句话直指唯一卡点，**严禁偷用 `browser`/`cua`/`js`/`agent-browser`/`playwright` 等替代工具或擅自降级为 UI 点击流**。接管成功后在已登录页面真实操作 UI 触发查询与导出，从 Network 提取一手报文；若遇疑似加签参数，严格按红线 3 第 2 点四级破局阶梯（既有复用 → `R0` 消融 → `R6` 页面主世界 XHR 原厂自动挂签 → `R5` 原厂 SDK 借签 → `R1` / ≤ 4 次探测硬熔断留 `# TODO`）验证至 `S3`。
      - **分支 B（同目录参考流程 / 用户已直接提供的接口报文）**：只读阅读参考 `.py` 或解析给定报文，对齐入口参数、会话请求、本地工具复用与入库写法，剥离写死时间戳（`ts___`）与写死租户 ID。
      - **分支 C（纯网页 UI 点击 + `handle_download_box` 另存为流 — 严格受限）**：**仅在「用户明确要求用纯网页 UI 点击方式实现」或页面客观上根本不存在后台导出接口且经用户确认时才允许使用！**当 `chrome-devtools` 未安装、连接失败、被审批拦截或尚未抓到导出请求时，**必须原地停下简短汇报卡点，绝对禁止为了“强行交卷”擅自降级进入分支 C 编写 `XPath + handle_download_box` UI 点击流**。
 - **Step 3 · 条件确认闸门（无歧义直接跳过进入 Step 4）**：确定正式落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>.py`；仅显式声明暂不挂载时加 `_create_temp.py`）。**若无红线 2 所列高风险/歧义情况，直接跳过本步进入 Step 4 落盘生成**；仅当目标指向已有正式 `.py` 文件、空白目录需询问是否初始化骨架、存在互斥口径分歧或用户显式要求先看方案时，按【模板 B】输出 1 次条件确认单并等待回复。
