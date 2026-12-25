@@ -65,45 +65,52 @@ python main.py "<param_json>" "<executeId>"
 
 ---
 
-## 3. v2.0 核心代码风格：单函数 `def start(...)` 从上至下顺序可读积木风
+## 3. v3.0 纵道原生代码风格 & 跨模型去口音硬锁
 
-> **核心设计哲学**：RPA 业务子流程面对的是一线 RPA 工程师对照业务步骤与影刀可视化积木的联调与排障。**严禁套用后端微服务“拆十几个碎片私有函数 + 顶部堆满全局常量”的过度工程化模板！**保障逻辑零跳转、一眼从头读到尾、无 Bug 是第一优先级。
+> **核心设计哲学**：RPA 业务子流程面对的是一线 RPA 工程师对照业务步骤与影刀可视化积木的联调与排障，同时必须消除 GPT/Codex、DeepSeek、Claude、Gemini 等不同模型各自的风格漂移，确保**任意模型产出的代码都具备同一种地道贵司原生手笔，并 100% 过信鸽客户端官方审查门禁**。
 
-### 3.1 四条强制代码组织准则
-1. **顶层极简准则**：
-   - 文件顶部除首行中文流程名 docstring 与必要的 `import` 外，通常**仅保留一行 `web = zweb()`**。
-   - **禁止在模块顶层抽离一堆单次使用的全局常量**（如 `FLOW_NAME`、`REFERER`、`EXPORT_URL`、`DATA_MODULE`、`MAX_DAYS`、`USER_AGENT` 等）——URL、请求头 `headers`、查询字典直接在使用它们的业务步骤处就近定义，上下文一目了然！
-   - 唯一例外：多分支 URL 映射字典（如 4 类构成报表 URL 字典）或 30~130+ 列的超长静态 `RPT_CONFIG` 列定义 schema，可置于顶层或循环外以免撑乱主循环缩进。
-   - **顶层安全铁律**：除 `web = zweb()` 外，**严禁在模块顶层编写任何未受 `if __name__ == '__main__':` 保护的业务执行调用**（如顶层裸调 `start(...)` 或 `login(...)`），防止 `start_execute.py` 在 `import` 时直接触发运行事故。
-2. **单函数 `def start(...)` 从上至下顺序直写**：
-   - **废除拆分为 `_fetch_tokens()`、`_query_count()`、`_submit_export()`、`_poll_task()`、`_download()`、`_ensure_excel()` 等单次 `_xxx()` 下划线私有函数的做法！**
-   - 所有步骤统一在**单个主入口函数 `def start(...)` 内从上到下按时间顺序直写**。单函数 **100~300 行完全正常且积极鼓励**。
-   - 使用 `# 1. 获取已登录页面并跳转`、`# 2. 创建下载目录与计算日期差`、`# 3. 按日循环与幂等判断`、`# 4. 触发导出并轮询下载`、`# 5. 表格新增列`、`# 6. 数据存储与保存执行消息` 等顺序编号中文注释，与影刀积木步骤 1:1 对应。
-3. **同包辅助子流程拍平内联规则（选项 A 已锁定）**：
-   - 当影刀源流程调用了同应用内的辅助子流程（如抖店 `process89` 调用一次 `process90` 补充评价图片，或聚水潭流程调用一次 `process10` 轮询导出列表）且该子流程在当前文件中**仅被调用 1 次**时，**必须按实际执行顺序将其逻辑直接拍平内联进 `start()` 对应的步骤位置**！
-   - **仅当同一多步复杂逻辑块在同一个文件内的不同分支被重复调用 `>= 2` 次时**，才允许在同文件内提取一个局部辅助函数（静态校验器 `validate_xinge_flow.py` 对新生成文件中定义过多单次调用 `_xxx` 私有函数会发出风格 `[WARN]`）。
-4. **简洁直白原则与反面教材警示（严禁效仿）**：
-   - 严禁写出“主函数 `start()` 只有 10 行，底下拖着 7~8 个仅调用 1 次的 `_split_date_ranges`、`_build_export_url`、`_export_segment` 碎片函数”的过度拆分代码；
-   - **克制过度防御性编程（拒绝学院派类型体操）**：聚焦业务主线，保持与目标工程既有兄弟流程一致的清爽直白风格；**严禁堆砌大段 `isinstance(..., bool)` 入口/字段类型校验**，**严禁下载 `.xlsx` 后手写 `zipfile` 拆包校验内部 XML**（下载完成后检查文件存在且大小 `> 0` 即可）；
-   - **严禁擅自加戏与返回 `None`**：业务入口 `def start(...)` 必须统一返回明确布尔值 `True` / `False`（**严禁返回 `None`**，避免与 `start_execute.py` 的 `result == True` 契约冲突）；影刀迁移时严禁未经确认擅自添加原流程没有的“空表跳过不入库”等额外业务拦截；`page.goto(...)` 切换业务页面后保留必要缓冲等待（如 `time.sleep(3)`）再读 Cookie 或发请求。
+### 3.1 五条强制代码组织与去模型口音准则
+1. **顶层极简准则（防 `MT002` 与顶层常量堆砌）**：
+   - 文件顶部除首行中文流程名 docstring 与**正文实际用到的 `import`** 外，仅保留一行 `web = zweb()` 与可选的 1 个 `FLOW_NAME = '...'` 常量（方便 `start_execute.py` 引用防 KEY 拼写漂移）。
+   - **严禁在文件顶部为底部被注释的测试块多写冗余 `import`**（如未在正文用到的 `import global_data`、`from ... import paramItal`，会触发客户端 `MT002` 扣分；应放在底部注释块内部）。
+   - **禁止在模块顶层抽离一堆单次使用的短标量全局常量**（如 `REFERER`、`EXPORT_URL`、`MAX_DAYS`、`USER_AGENT` 等）——就近定义在业务步骤内即可。
+   - **顶层安全铁律**：除 `web = zweb()` 外，**严禁在模块顶层编写任何未注释的业务执行调用**（如顶层裸调 `start(...)` 或 `login(...)`）。
+2. **去模型口音物理硬禁区（AST `MODEL_ACCENT_*` 强拦截，违者必须返工）**：
+   - **零类型注解 & 零 `class` 包装**（专治 GPT/Codex 学院派口音）：严禁 `from __future__ import annotations`、`from typing import ...`、任何函数参数/返回值/变量类型注解（`: str` / `-> bool`）以及业务子流程内定义多余 `class` / `@dataclass`。
+   - **零过度防御性体操**：严禁密集 `isinstance(..., bool)` 类型链，严禁下载 `.xlsx` 后手写 `zipfile.ZipFile` 拆包校验内部 XML，严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）。
+   - **子流程主干裸奔抛错，外层 `start_execute.py` 统一重试**：不要给普通业务步骤层层套 `try...except`（仅 `zbot.excel` / 临时页签用 `try...finally` 释放资源，或可选 `*_stat_record` 统计降级 warning）；业务失败直接 `raise ValueError(f'...')` 交给外层重试，严禁裸 `except: pass` 静默吞错（客户端 `PY002` critical 门禁）。
+3. **常规流单函数顺序直写 & 超复杂流边界**：
+   - 常规业务子流程（有效代码 `< 250` 行）必须在**单个主入口函数内从上至下按 `# 1.`~`# 6.` 顺序直写**，禁止拆出单次调用的 `_xxx()` 私有函数；
+   - 仅当超复杂异步分段/分页流程有效代码 `>= 250` 行（或同一多步逻辑重复调用 `>= 2` 次）时，允许抽取少量职责清晰的阶段函数，避免揉成一团面条。
+4. **同包辅助子流程拍平内联规则（选项 A 已锁定）**：
+   - 影刀被单次调用的同包辅助子流程 `processM.py`、小型 `moduleN.py` / `magic_activities/*.py` 必须按实际执行顺序拍平内联进 `start()` 对应步骤位置；百行以上独立加签算法模块（如 `xhs_sign.py`）经 Plan 确认可独立迁出供全应用复用。
+5. **返回值二态/三态契约、空表语义与底部全注释调试块（不写 `if __name__ == '__main__':`）**：
+   - **返回值契约（防漏 `return` 踩 `PY003`）**：
+     - 严禁入口函数漏写 `return` 导致隐式 fall-off 返回 `None`；
+     - 默认采用二态布尔返回 **`True` / `False`**；
+     - 仅当目标工程 `start_execute.py` 明确存在 `elif result is None:` / `elif result is not None:` 三态分支时，方可在“非执行日（如非每月 1 号）/ 空数据暂缓”路径显式 `return None`（并加注释说明）。
+   - **空表 / 0 数据 3 类标准语义**：① 正常空数据 → 跳过上传、回写 `save_msg` 并 `return True`；② 当日未产出/待重跑 → 跳过上传、不写 `save_msg` 并 `return False`；③ 非执行日暂缓 → 仅三态工程显式 `return None`（注：影刀迁移严禁擅自添加源流程没有的空表拦截）。
+   - **底部调试块遵循贵司原生习惯**：**不写 `if __name__ == '__main__':`**，底部统一用全 `#` 注释的 `### 测试` 调试块（所有测试用 `import` 一并注释在块内）。
 
 ### 3.2 动态入口签名与日志风格对齐
 
-不同平台的信鸽工程在 `start_execute.py` 中向子流程传递的上下文参数不同。**严禁盲目写死固定 5 参数**，必须根据 `inspect_xinge_env.py` 探测到的 `start_execute.py` 调度代码与同目录兄弟流程动态对齐：
+不同平台的信鸽工程在 `start_execute.py` 中向子流程传递的上下文参数与入口函数名各不相同（如 5/6/7/9/11 参数，`start`/`collect` 或自定义业务函数名）。**严禁盲目写死固定 5 参数**，必须根据 `inspect_xinge_env.py` 探测到的 `start_execute.py` 调度代码与同目录兄弟流程动态对齐：
 
 | 工程类型 / 代表项目 | 主控实际调用的主入口签名（实证） | 说明 |
 | :--- | :--- | :--- |
-| **标准 5 参数**（聚水潭 `95` / 生意参谋 `35` / **空白新项目默认**） | `def start(start_date, end_date, account, shop_name, flow_name):` | 无 `start_execute.py` 的全新空白目录默认采用此标准 5 参数签名 |
-| **抖店 7 参数**（抖音抖店 `99`） | `def start(start_date, end_date, account, shop_name, shop_id, flow_name, cfg_data=None):` | 增加抖店 `shop_id` 与当前账号配置字典 `cfg_data` |
-| **淘宝商家 7 参数**（淘宝商家后台 `124`） | `def start(start_date='', end_date='', account='', shop_name='', flow_name='', p_config=None, shop_num=''):` | `start_execute.py` 采用关键字传参，含 `p_config` 与商家编码 `shop_num` |
-| **电商罗盘 9 参数**（抖音电商罗盘 `42`） | `def start(start_date, end_date, account, shop_name, shop_id, flow_name, sell_type, content_type, cfg_data):` | 外层按售卖类型（全部/自营/合作）× 载体（全部/直播/短视频/商品卡/图文）分发 |
-| **京准通会话复用入口**（京东京准通 `11`） | `def collect(session, domain, is_main, pin, flow_key, report, start_date, end_date, shop_name, shop_num, config):` | 主控统一初始化 `requests.Session` 与子账号 `pin` 后调用 `collect(...)` |
+| **标准 5 参数**（聚水潭 / 生意参谋 / **空白新项目默认**） | `def start(start_date, end_date, account, shop_name, flow_name):` | 无 `start_execute.py` 的全新空白目录默认采用此标准 5 参数签名 |
+| **小红书千帆 6 参数** | `def start(date_start, date_end, shop_name, account, shop_id, cfg_data):` | 含 `shop_id` 与账号配置 `cfg_data` |
+| **抖店 7 参数**（抖音抖店） | `def start(start_date, end_date, account, shop_name, shop_id, flow_name, cfg_data=None):` | 增加抖店 `shop_id` 与当前账号配置字典 `cfg_data` |
+| **淘宝商家 7 参数**（淘宝商家后台） | `def start(start_date='', end_date='', account='', shop_name='', flow_name='', p_config=None, shop_num=''):` | `start_execute.py` 采用关键字传参，含 `p_config` 与商家编码 `shop_num` |
+| **电商罗盘 9 参数**（抖音电商罗盘） | `def start(start_date, end_date, account, shop_name, shop_id, flow_name, sell_type, content_type, cfg_data):` | 外层按售卖类型 × 载体分发 |
+| **京准通会话复用入口**（京东京准通） | `def collect(session, domain, is_main, pin, flow_key, report, start_date, end_date, shop_name, shop_num, config):` | 主控统一初始化 `requests.Session` 与子账号 `pin` 后调用 `collect(...)` |
+| **自定义业务入口名**（快手 / 京麦 / 得物） | 如 `order_detail_daily(...)` / `dw_bill_export(...)` / 模块同名函数 | 迁入此类工程时跟随既有入口命名；`inspect_xinge_env.py` 与 `validate_xinge_flow.py` 已全面支持自动识别 |
 
-#### 日志 API 对齐原则
-信鸽生产代码并存两种原生日志接口，单文件内保持统一即可：
-1. **跟随既有工程**：若同目录兄弟流程使用 `from zbot.by import GLV_LOG` → `GLV_LOG.p().info(...)` / `GLV_LOG.p().warn(...)` / `GLV_LOG.p().error(...)`，或使用 `import zbot.log` → `zbot.log.info(...)` / `zbot.log.warning(...)` / `zbot.log.error(...)`，直接跟随既有风格。
-2. **空白新项目默认**：统一使用 `import zbot.log`（`zbot.log.info/warning/error`）。
-3. **日志瘦身**：严禁打印数十 KB 的百列 `rpt_config` 或完整业务明细报文，仅打印执行标识、单量、`task_id`、轮询进度与状态摘要。
+#### 日志 API 对齐原则（全量 40 套应用实证统一口径）
+1. **底层互通机制**：`global_data.py` 中的 `zbot.log.init_log(pm)` 底层即调用 `GLV_LOG.init(zbot.logging.init_logging(_id))`，初始化后 **`GLV_LOG.p()` 与 `zbot.log.*` 100% 底层互通**；且官方客户端审查 `RP002-A` 明确要求 `global_data.py` 调用 `zbot.log.init_log(pm)`。
+2. **已有工程**：严格跟随 `inspect_xinge_env.py` 探测到的主流日志写法（`GLV_LOG.p()` 或 `zbot.log`）。
+3. **全新空白工程默认**：`global_data.py` 固定用 `zbot.log.init_log(pm)`，业务子流程统一默认使用 **`from zbot.by import GLV_LOG` → `GLV_LOG.p().info(...)` / `.warning(...)` / `.error(...)`**（匹配近期 86% 新建生产应用）。
+4. **日志瘦身（防 `MT003`）**：严禁在循环内打印完整 cURL、数十 KB 百列 `rpt_config` 或全量响应报文，仅打印执行标识、单量、`task_id`、轮询进度与状态摘要。
 
 ### 3.3 标杆单函数顺序直写范式（脱敏实证版）
 
@@ -114,9 +121,8 @@ python main.py "<param_json>" "<executeId>"
 import os
 import time
 import zbot.date
-import zbot.log
 from zbot.zweb import zweb
-from zbot.by import GLV_Z, DateOptType, DateOptMode
+from zbot.by import GLV_Z, GLV_LOG, DateOptType, DateOptMode
 from a8509353705923231744.tool.Tools import get_file_name
 from a8509353705923231744.data_module import data_storage
 from a8509353705923231744.excel_module import add_excel_col
@@ -151,27 +157,30 @@ def start(start_date, end_date, account, shop_name, flow_name):
         # 3.1 幂等判断（True 表示已执行过，直接跳过）
         execute_tag = f'{account}-{shop_name}-{flow_name}-{tem_date}'
         if deter_exe_msg(glv=GLV_Z, sign=execute_tag, uni_ident='是') == True:
-            zbot.log.info(f'{execute_tag}，已执行过，跳过')
+            GLV_LOG.p().info(f'{execute_tag}，已执行过，跳过')
             continue
 
-        # 3.2 生成标准文件名并借用浏览器同源会话下载（注意原生方法名拼写为 downlaod）
-        zbot.log.info(f'{execute_tag}，开始执行下载')
+        # 3.2 生成标准文件名（flow_name 在前、shop_name 在后）并借用浏览器同源下载
+        GLV_LOG.p().info(f'{execute_tag}，开始执行下载')
         zd_file_name = get_file_name(
             start_date=tem_date,
             end_date=tem_date,
             file_name=f'生意参谋-{flow_name}-{shop_name}.xlsx',
         )
+        file_path = os.path.join(zd_directory, zd_file_name)
         download_url = (
             f'https://sycm.taobao.com/cc/item/view/excel/top.json'
             f'?dateRange={tem_date}%7C{tem_date}&dateType=day&pageSize=100&page=1'
         )
         page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)
-        time.sleep(3)
-        file_path = os.path.join(zd_directory, zd_file_name)
+        for _ in range(30):
+            if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
+                break
+            time.sleep(1)
         if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
             raise ValueError(f'{execute_tag}，下载文件不存在或为空：{file_path}')
 
-        # 3.3 Excel 追加标准溯源列（RPA日期必须带前导英文单引号 "'"）
+        # 3.3 Excel 追加标准溯源列（单日 RPA日期 必须带前导 "'"；严禁无守卫传 flow_key=flow_name）
         add_col = {'RPA日期': "'" + tem_date, '店铺名': shop_name, 'RPA账号': account}
         zd_row_count, zd_gauge_data = add_excel_col(
             file_path=file_path, add_col=add_col, glv=GLV_Z, del_excel_before=4
@@ -179,11 +188,11 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
         # 3.4 校验昨日数据是否已更新
         if judg_yesterday_data_update(file_path=file_path, col_name='统计日期', judg_date=tem_date, end_date=end_date) == False:
-            zbot.log.warning(f'{flow_name}，{tem_date} 平台数据尚未更新，跳过入库')
+            GLV_LOG.p().warning(f'{flow_name}，{tem_date} 平台数据尚未更新，跳过入库')
             _zd_flow_result = False
             continue
 
-        # 3.5 数据入库并回写成功执行记录
+        # 3.5 数据入库并回写成功执行记录（严格透传 table_row_sum / table_head_data）
         data_storage(
             glv=GLV_Z,
             file_path=file_path,
@@ -196,16 +205,22 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试
-if __name__ == '__main__':
-    # import global_data
-    # from a8509353705923231744.param_module import paramItal
-    # global_data.config()
-    # data = "BASE65:<替换为信鸽后台调试参数>"
-    # paramItal(glv=GLV_Z, param=data)
-    # start('2026-01-01', '2026-01-01', 'demo_account', '示例旗舰店', '新版_商品排行_日')
-    pass
+### 测试（本地调试时取消注释，提交前保持全注释，不写 if __name__ == '__main__'）
+# import global_data
+# from a8509353705923231744.param_module import paramItal
+# global_data.config(['main.py'])
+# paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+# _ok = start('2026-01-01', '2026-01-01', 'demo_account', '示例旗舰店', '新版_商品排行_日')
+# GLV_LOG.p().info(f'单文件调试结果: {_ok}')
 ```
+
+### 3.4 信鸽客户端官方审查（`v1.0.30`）零踩雷速查清单
+信鸽客户端「审查 -> 审查代码」门禁为 **`score >= 60 且 critical == 0`**（任一 `critical` 一票否决），`validate_xinge_flow.py` 已将下列确定性硬红线前置拦截：
+- **`RP002-A/B`（`main.py` + `global_data.py`）**：`main.py` 首步调 `global_data.config(pm)` + `main(args)` 调 `paramItal(glv=GLV_Z, ...)`；`global_data.py` 调 `zbot.log.init_log(pm)`。
+- **`RP003-A~D`（`start_execute.py`）**：`start` 含 `account, shop_name, data_range, app_process`；必须定义变量名 **`shop_unique_tag = f'{account}-{shop_name}'`**（不可改名成 `shop_tag`）；成对使用 `dete_exec_msg_sub` 与 `save_msg(..., store='是', sign=f'{shop_unique_tag}-{zd_opt_key}')`。
+- **`RP004-C~K`（业务子流程）**：分日循环必用 `opt_difference_date` + `opt_increment_datetime` + `deter_exe_msg` + `save_msg`，`execute_tag` 严格按 **`account-shop_name-flow_name-...`** 顺序；`get_file_name` 含 **`{flow_name}` 在前 `{shop_name}` 在后**；`add_excel_col` 写 `'RPA日期'` 与店铺列并解包 `zd_row_count, zd_gauge_data`，`data_storage` 透传 `table_row_sum` 与 `table_head_data`。
+- **`PY001/002/003/006/008` / `SC001/002` / `MT001/002`**：禁异常类名拼错、禁裸 `except: pass` 静默吞错、禁隐式漏 `return`、禁独立 `==` 比较语句与重复 `def`、禁明文凭据与硬编码 `Chrome/1xx` UA（用 `page.get_user_agent()`）、路径拼装用 `os.path.join`、禁顶层冗余导入。
+- **一线环境实战提示**：`openpyxl` 读取导出 `.xlsx` 如遇异常行数先调 `sheet.reset_dimensions()`；Windows GBK 下调用 `PyExecJS` 出现编码报错可设 `runtime._tempfile = True`；`Decimal` 进 `data_storage` / JSON 前先转 `str`。
 
 ---
 

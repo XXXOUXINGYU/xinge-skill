@@ -93,17 +93,16 @@
 | :--- | :--- |
 | **1. 常规无加签接口**<br/>（普通 Cookie / 同源会话鉴权） | • **同源 GET 直链文件下载**：先 `page.goto(report_url)`，再调 **`page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)`**（**注意 SDK 原生方法名拼写就是 `downlaod`，严禁写成 `download`！**）；<br/>• **同源 API 请求或带自定义头流式落盘**：调 **`page.httpsend(method='GET'\|'POST', func='httpthissend', url=api_url, header=headers, body=payload, filename=..., timeout=30)`**（或显式带 `timeout=30` 的 `requests.*`）。 |
 | **2. 带加签接口 —— 当前工程已有现成方法**<br/>（`inspect_xinge_env.py` 查到已装 `a*` 企业包或同目录本地模块已提供对应加签函数） | 直接 `import` 现成的企业 `a*` 指令包函数或同目录既有加签模块方法（**严禁擅自新建 `*_utils.py`**），与同工程兄弟流程保持一致。 |
-| **3. 带加签接口 —— 企业包与当前工程无现成方法**<br/>（需平台专属签名，但本地无现成封装） | 1. **严禁 AI 自行解决加签问题**：不尝试不带签名的试错绕过、不逆向前端混淆 JS、不编造假加密函数、**绝不擅自退化为脆弱的页面 UI 元素点击流**；<br/>2. **100% 搭好完整子流程顺序代码框架**：将对齐目标工程的 `def start(...)` 入口签名、网页接管、目录与文件名创建、按日/按段循环、`deter_exe_msg` 幂等判断、真实抓包清洗后的 URL / Headers / Payload 拼装、响应解析与异步任务轮询、下载落盘、`add_excel_col`（`'RPA日期': "'" + ...`）、`data_storage`、`save_msg` 以及底部全注释脱敏 `__main__` 单测块全部写完整；<br/>3. **签名变量直接留空并标明 `# TODO`**：<br/>`# TODO: 请开发者在此补充 <签名字段名> 加签逻辑`<br/>`sign_val = ''`<br/>4. 在**三段式交付卡片**中明确指出 `# TODO` 所在行号与字段名，交由开发者补充加签后直接联调。 |
+| **3. 带加签接口 —— 企业包与当前工程无现成方法**<br/>（需平台专属签名，但本地无现成封装） | 1. **严禁 AI 自行解决加签问题**：不尝试不带签名的试错绕过、不逆向前端混淆 JS、不编造假加密函数、**绝不擅自退化为脆弱的页面 UI 元素点击流**；<br/>2. **100% 搭好完整子流程顺序代码框架**：将对齐目标工程的入口签名、网页接管、`page.get_user_agent()`、目录与文件名创建、按日/按段循环、`deter_exe_msg` 幂等判断、真实抓包清洗后的 URL / Headers / Payload 拼装、响应解析与异步任务轮询、下载落盘、`add_excel_col`（不传 `flow_key`，解包 `zd_row_count, zd_gauge_data`）、`data_storage`、`save_msg` 以及底部全注释调试块全部写完整；<br/>3. **签名变量直接留空并标明 `# TODO`**：<br/>`# TODO: 请开发者在此补充 <签名字段名> 加签逻辑`<br/>`sign_val = ''`<br/>（注：若抓包中观察到页面挂载了现成全局签名函数或动态鉴权头，可在交付卡片建议开发者后续用 `page.executescriptV3` / `page.start_listen_request` 复用，但 AI 绝不擅自逆向混淆 JS）<br/>4. 在**三段式交付卡片**中明确指出 `# TODO` 所在行号与字段名，交由开发者补充加签后直接联调。 |
 
 ---
 
-## 4. 新建子流程代码交付自检核对单
+## 4. 新建子流程代码交付自检核对单（v3.0 跨模型硬锁）
 
-落盘 `*_create_temp.py` 后，必须静默运行 `validate_xinge_flow.py --mode file` 达成 `0 ERROR, 0 WARN`，并确保满足以下 7 点：
-1. **顶层极简**：除 docstring 与必要 `import` 外，顶层仅保留 `web = zweb()`，**0 多余顶层全局常量，0 单次调用的 `_xxx()` 私有函数**；
-2. **动态对齐入口签名与日志**：入口参数列表及日志写法（`GLV_LOG.p()` 或 `zbot.log`）与目标工程 `start_execute.py` 及兄弟流程严格一致；
-3. **幂等与归档标准**：前置 `deter_exe_msg` 幂等跳过 + `folder_create` 创建目录 + `get_file_name` 生成标准文件名；
-4. **SDK 原生拼写无误**：浏览器直下严格写作 `page.downlaod(...)`，页面会话请求请求头形参严格写作单数 `header=...`；
-5. **审计列前导单引号**：`add_excel_col` 中单日 `'RPA日期': "'" + target_date` 携带前导英文单引号 `"'"`；
-6. **入库与记录回写闭环**：`data_storage(..., file_ident=f'{flow_name}_unique')` + `save_msg(..., store='是', sign=execute_tag)`；
-7. **脱敏单测尾块**：底部仅保留 `### 测试` + 全注释脱敏 `if __name__ == '__main__':` 调试块 + `pass`（零真实 Cookie、零真实店铺名或敏感凭证残留）。
+落盘 `*_create_temp.py` 后，必须运行 `validate_xinge_flow.py --mode file --json`，只要命中任一 `ERROR`、`MODEL_ACCENT_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` 必须当场重写清零：
+1. **零模型口音**：严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、`zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)` 与过度 `try...except`；顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`），常规流（`<250` 行）单函数顺写；
+2. **动态对齐入口签名与日志**：入口与日志严格跟随既有工程；空白新工程默认 5 参数 `start` + `GLV_LOG.p().info/warning/error`；
+3. **幂等、文件名与归档标准（`RP004`）**：前置 `deter_exe_msg`（分日 `execute_tag` 顺序 `account-shop_name-flow_name`）+ `folder_create` + `get_file_name`（`{flow_name}` 在前 `{shop_name}` 在后）；
+4. **SDK 原生拼写与避坑**：浏览器直下严格 `page.downlaod(...)`（轮询文件大小 `> 0`），`page.httpsend` 用单数 `header=` 并在 `finally` 清理 `page.web_data.pop('data', None)`，动态 UA 用 `page.get_user_agent()`（禁硬编码 `Chrome/xxx`）；
+5. **补列入库排雷**：`add_excel_col` 严禁无守卫传 `flow_key=flow_name` 与 `end_excel=True`，单日 `'RPA日期'` 加前导 `"'"`，解包 `zd_row_count, zd_gauge_data` 透传 `data_storage(table_row_sum=..., table_head_data=...)`；
+6. **返回契约与无 `if __name__ == '__main__':`**：严禁漏写 `return` 隐式返回 `None`；底部统一写全 `#` 注释的 `### 测试` 调试块（测试 `import` 放注释块内防 `MT002`）。

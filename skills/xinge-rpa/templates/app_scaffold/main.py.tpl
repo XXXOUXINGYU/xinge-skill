@@ -4,7 +4,6 @@
 '''
 import sys
 import time
-import zbot.log
 import zbot.text
 import global_data
 import start_execute
@@ -27,7 +26,7 @@ def main(args):
     login_account_status = False
 
     # 1. 解析信鸽后台入参并初始化 GLV_Z 全局字典
-    zbot.log.info('接收到信鸽调度入参，开始初始化全局配置')
+    GLV_LOG.p().info('接收到信鸽调度入参，开始初始化全局配置')
     param = zbot.text.convert_json_object(args)
     data = param['params'][0]['value']
     paramItal(glv=GLV_Z, param=data)
@@ -44,12 +43,12 @@ def main(args):
         app_process = p_config.get('应用流程', '')
 
         if not app_process:
-            zbot.log.warning(f'{p_account} 未配置应用流程，跳过')
+            GLV_LOG.p().warning(f'{p_account} 未配置应用流程，跳过')
             continue
 
         # 3. 账号级当前周期幂等检查（True 表示已执行成功）
         if deter_exe_msg(glv=GLV_Z, sign=p_account) == True:
-            zbot.log.info(f'{p_account} 当前周期已执行成功，跳过')
+            GLV_LOG.p().info(f'{p_account} 当前周期已执行成功，跳过')
             continue
 
         # 4. 执行平台登录（兼容各登录指令集函数的 dict、二元/三元 tuple 返回值）
@@ -67,7 +66,7 @@ def main(args):
 
         if not zd_login_result:
             err_msg = f'{p_account} 登录失败，请检查账号凭证或验证状态'
-            zbot.log.error(err_msg)
+            GLV_LOG.p().error(err_msg)
             save_msg(glv=GLV_Z, sign=p_account, state='失败', send='是', store='是', content=err_msg)
             login_account_status = True
             if login_page is not None:
@@ -102,4 +101,4 @@ if __name__ == '__main__':
         main(pm[1])
     else:
         # 本地联调时可临时构造 '{"params":[{"value":"BASE65:<替换为信鸽后台调试参数>"}]}' 传入 main()
-        zbot.log.error(f'缺少启动入参: {pm}')
+        GLV_LOG.p().error(f'缺少启动入参: {pm}')

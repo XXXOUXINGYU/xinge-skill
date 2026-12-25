@@ -31,7 +31,27 @@ _FRAMEWORK_PY_FILES = {"main.py", "global_data.py", "start_execute.py", "__init_
 _RE_PACK_DIR = re.compile(r"^a\d+$")
 _RE_PREFIX = re.compile(r"^([a-zA-Z][a-zA-Z0-9]*_)")
 _SKIP_PACK_MODULE_STEMS = {"test", "xxx1"}
-_SKIP_LOCAL_SUBDIRS = {"__pycache__", "logs", "log", "resources", "resource", ".git", ".idea", ".vscode", "data", "output", "tmp", "temp"}
+_SKIP_LOCAL_SUBDIRS = {
+    "__pycache__",
+    "logs",
+    "log",
+    "resources",
+    "resource",
+    ".git",
+    ".idea",
+    ".vscode",
+    ".workbuddy",
+    ".claude",
+    ".codex",
+    "tests",
+    "test",
+    "venv",
+    "env",
+    "data",
+    "output",
+    "tmp",
+    "temp",
+}
 _FLOW_ENTRY_FUNC_NAMES = {"start", "collect"}
 
 _KNOWN_PUBLIC_PACK_NAMES: Dict[str, str] = {
@@ -41,6 +61,7 @@ _KNOWN_PUBLIC_PACK_NAMES: Dict[str, str] = {
     "a8728973842398773248": "抖音流程指令集",
     "a8536964372896784384": "纵道淘宝流程指令集",
     "a8744590730164502528": "拼多多流程指令集",
+    "a8787762173989027840": "纵道京东流程指令集",
 }
 
 
@@ -56,7 +77,13 @@ def _first_doc_line(doc: Optional[str], max_len: int = 80) -> str:
 
 
 def _count_logging_calls(tree: ast.AST, counter: collections.Counter) -> None:
-    """统计 AST 中的主流日志调用风格（`GLV_LOG.p().info` vs `zbot.log.info` vs `logger`）。"""
+    """统计 AST 中的主流日志调用风格（`GLV_LOG.p()` vs `zbot.log` vs 老架构 `zbot.logging`）。"""
+    uses_init_logging = False
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "init_logging":
+            uses_init_logging = True
+            break
+
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
@@ -75,8 +102,10 @@ def _count_logging_calls(tree: ast.AST, counter: collections.Counter) -> None:
             counter["GLV_LOG.p()"] += 1
         else:
             recv_str = _short_expr(recv)
-            if recv_str in ("zbot.log", "log"):
+            if recv_str == "zbot.log":
                 counter["zbot.log"] += 1
+            elif recv_str == "log":
+                counter["zbot.logging" if uses_init_logging else "zbot.log"] += 1
             elif recv_str in ("logger", "logging") or recv_str.endswith("_logger"):
                 counter["logging"] += 1
 
@@ -331,14 +360,31 @@ def _inspect_start_execute(
                 for alias in node.names:
                     func_alias_to_pair[alias.asname or alias.name] = (root_mod, alias.name)
 
-    # 记录简单的静态列表变量与静态元组表（兼容 f-string 展开及 `reports = [('账户报表-实时', ...)]` 表格驱动调度）
-    static_lists: Dict[str, List[str]] = {}
+    # 记录静态列表变量与静态元组表（按行号记录历史赋值，修复同名循环列表变量覆盖 Bug）
+    static_list_history: Dict[str, List[Tuple[int, List[str]]]] = {}
     tuple_table_first_keys: Dict[str, List[Tuple[int, str]]] = {}
+    tuple_table_func_refs: Dict[str, List[Tuple[str, str]]] = {}
     static_str_vars: Dict[str, str] = {}
+    has_shop_unique_tag = False
+    has_tristate_none_check = False
+
+    def _extract_local_ref(expr: ast.AST) -> Optional[Tuple[str, str]]:
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+            if expr.value.id in mod_alias_to_root:
+                return (mod_alias_to_root[expr.value.id], expr.attr)
+        elif isinstance(expr, ast.Name) and expr.id in func_alias_to_pair:
+            return func_alias_to_pair[expr.id]
+        return None
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            for op, cmp_val in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(cmp_val, ast.Constant) and cmp_val.value is None:
+                    has_tristate_none_check = True
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             vname = node.targets[0].id
+            if vname == "shop_unique_tag":
+                has_shop_unique_tag = True
             rhs = node.value
             if isinstance(rhs, ast.Constant) and isinstance(rhs.value, str):
                 static_str_vars[vname] = rhs.value
@@ -349,28 +395,45 @@ def _inspect_start_execute(
                     if isinstance(e, ast.Constant) and isinstance(e.value, (str, int))
                 ]
                 if vals and len(vals) == len(rhs.elts):
-                    static_lists[vname] = vals
+                    static_list_history.setdefault(vname, []).append((node.lineno, vals))
                 else:
                     t_keys: List[Tuple[int, str]] = []
+                    t_funcs: List[Tuple[str, str]] = []
                     for elt in rhs.elts:
-                        if (
-                            isinstance(elt, (ast.Tuple, ast.List))
-                            and elt.elts
-                            and isinstance(elt.elts[0], ast.Constant)
-                            and isinstance(elt.elts[0].value, str)
-                        ):
-                            t_keys.append((getattr(elt, "lineno", node.lineno), elt.elts[0].value))
+                        if isinstance(elt, (ast.Tuple, ast.List)) and elt.elts:
+                            if isinstance(elt.elts[0], ast.Constant) and isinstance(elt.elts[0].value, str):
+                                t_keys.append((getattr(elt, "lineno", node.lineno), elt.elts[0].value))
+                            for sub_e in elt.elts:
+                                ref = _extract_local_ref(sub_e)
+                                if ref:
+                                    t_funcs.append(ref)
                     if t_keys:
                         tuple_table_first_keys[vname] = t_keys
+                    if t_funcs:
+                        tuple_table_func_refs[vname] = t_funcs
 
-    # 识别 for 循环变量与静态列表的对应关系
-    loop_var_values: Dict[str, List[str]] = {}
+    def _resolve_static_list_at(var_name: str, at_line: int) -> Optional[List[str]]:
+        hist = static_list_history.get(var_name)
+        if not hist:
+            return None
+        chosen: Optional[List[str]] = None
+        for ln, vals in sorted(hist, key=lambda x: x[0]):
+            if ln <= at_line:
+                chosen = vals
+        return chosen if chosen is not None else hist[0][1]
+
+    # 识别 for 循环变量与静态列表（按循环所在行号区间存储，避免同名循环变量串联）
+    loop_var_scopes: List[Tuple[int, int, str, List[str]]] = []
     iterated_tuple_tables: Set[str] = set()
+    tuple_loop_func_vars: Dict[str, List[Tuple[str, str]]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.For):
+            end_ln = getattr(node, "end_lineno", node.lineno + 200) or (node.lineno + 200)
             if isinstance(node.target, ast.Name):
-                if isinstance(node.iter, ast.Name) and node.iter.id in static_lists:
-                    loop_var_values[node.target.id] = static_lists[node.iter.id]
+                if isinstance(node.iter, ast.Name):
+                    resolved_vals = _resolve_static_list_at(node.iter.id, node.lineno)
+                    if resolved_vals:
+                        loop_var_scopes.append((node.lineno, end_ln, node.target.id, resolved_vals))
                 elif isinstance(node.iter, (ast.List, ast.Tuple)):
                     vals = [
                         str(e.value)
@@ -378,15 +441,82 @@ def _inspect_start_execute(
                         if isinstance(e, ast.Constant) and isinstance(e.value, (str, int))
                     ]
                     if vals:
-                        loop_var_values[node.target.id] = vals
+                        loop_var_scopes.append((node.lineno, end_ln, node.target.id, vals))
             elif isinstance(node.target, ast.Tuple) and isinstance(node.iter, ast.Name):
                 if node.iter.id in tuple_table_first_keys:
                     iterated_tuple_tables.add(node.iter.id)
+                if node.iter.id in tuple_table_func_refs:
+                    for t_elt in node.target.elts:
+                        if isinstance(t_elt, ast.Name):
+                            tuple_loop_func_vars[t_elt.id] = tuple_table_func_refs[node.iter.id]
+
+    def _loop_vars_at(line_no: int) -> Dict[str, List[str]]:
+        active: Dict[str, List[str]] = {}
+        # 内层覆盖外层（按起止区间跨度降序，使更窄内层循环优先）
+        for s_ln, e_ln, vname, vals in sorted(loop_var_scopes, key=lambda x: -(x[1] - x[0])):
+            if s_ln <= line_no <= e_ln:
+                active[vname] = vals
+        return active
+
+    # 动态收集在幂等块（dete_exec_msg_sub / deter_exe_msg）之后被调的本地业务模块函数（突破 start/collect 硬编码）
+    _HELPER_MOD_SUFFIXES = ("_utils", "_util", "_stat_record", "_http", "_sign", "_helper", "_helpers")
+    idempotent_dispatched_pairs: Set[Tuple[str, str]] = set()
+
+    def _is_idem_check_call(c: ast.Call) -> bool:
+        s = _short_expr(c.func)
+        return s.endswith("dete_exec_msg_sub") or s.endswith("deter_exe_msg")
+
+    def _stmt_starts_idem(st: ast.stmt) -> bool:
+        if isinstance(st, (ast.Assign, ast.Expr)) and isinstance(st.value, ast.Call):
+            return _is_idem_check_call(st.value)
+        if isinstance(st, ast.If):
+            return any(isinstance(sub, ast.Call) and _is_idem_check_call(sub) for sub in ast.walk(st.test))
+        return False
+
+    def _scan_idem_stmts(stmts: List[ast.stmt]) -> None:
+        in_idem = False
+        for st in stmts:
+            if _stmt_starts_idem(st):
+                in_idem = True
+                if isinstance(st, ast.If):
+                    for sub in ast.walk(st):
+                        if isinstance(sub, ast.Call):
+                            pair = _extract_local_ref(sub.func)
+                            if pair and not pair[0].endswith(_HELPER_MOD_SUFFIXES):
+                                idempotent_dispatched_pairs.add(pair)
+                continue
+            if in_idem:
+                if isinstance(st, (ast.For, ast.While, ast.FunctionDef)):
+                    in_idem = False
+                else:
+                    for sub in ast.walk(st):
+                        if isinstance(sub, ast.Call):
+                            pair = _extract_local_ref(sub.func)
+                            if pair and not pair[0].endswith(_HELPER_MOD_SUFFIXES):
+                                idempotent_dispatched_pairs.add(pair)
+                            elif isinstance(sub.func, ast.Name) and sub.func.id in tuple_loop_func_vars:
+                                for tf in tuple_loop_func_vars[sub.func.id]:
+                                    if not tf[0].endswith(_HELPER_MOD_SUFFIXES):
+                                        idempotent_dispatched_pairs.add(tf)
+                    continue
+            if isinstance(st, (ast.FunctionDef, ast.For, ast.While)):
+                _scan_idem_stmts(st.body)
+            elif isinstance(st, ast.If):
+                _scan_idem_stmts(st.body)
+                if st.orelse:
+                    _scan_idem_stmts(st.orelse)
+            elif isinstance(st, ast.Try):
+                _scan_idem_stmts(st.body)
+                for h in st.handlers:
+                    _scan_idem_stmts(h.body)
+
+    _scan_idem_stmts(tree.body)
 
     mounted_keys: List[Dict[str, Any]] = []
     flow_calls: List[Dict[str, Any]] = []
     helper_calls: List[Dict[str, Any]] = []
     dispatched_set: Set[str] = set()
+    dispatched_entry_funcs_by_mod: Dict[str, Set[str]] = {}
     has_deter_exe_msg = False
 
     for node in ast.walk(tree):
@@ -412,7 +542,7 @@ def _inspect_start_execute(
                     )
                 elif isinstance(curr_node, ast.JoinedStr):
                     tpl_txt = _short_expr(curr_node)
-                    expanded = _expand_fstring_keys(curr_node, loop_var_values)
+                    expanded = _expand_fstring_keys(curr_node, _loop_vars_at(node.lineno))
                     mounted_keys.append(
                         {"line": node.lineno, "key": tpl_txt, "expanded_keys": expanded}
                     )
@@ -438,17 +568,15 @@ def _inspect_start_execute(
                     raw_k = _short_expr(curr_node)
                     mounted_keys.append({"line": node.lineno, "key": raw_k, "expanded_keys": [raw_k]})
 
-        # 提取本地模块调用，区分业务流程入口（start / start_* / collect）与辅助工具调用
-        call_pair: Optional[Tuple[str, str]] = None
-        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-            recv = node.func.value.id
-            if recv in mod_alias_to_root:
-                call_pair = (mod_alias_to_root[recv], node.func.attr)
-        elif isinstance(node.func, ast.Name) and node.func.id in func_alias_to_pair:
-            call_pair = func_alias_to_pair[node.func.id]
+        # 提取本地模块调用，结合动态幂等块分析区分业务流程入口与辅助工具调用
+        call_pairs: List[Tuple[str, str]] = []
+        direct_pair = _extract_local_ref(node.func)
+        if direct_pair is not None:
+            call_pairs.append(direct_pair)
+        elif isinstance(node.func, ast.Name) and node.func.id in tuple_loop_func_vars:
+            call_pairs.extend(tuple_loop_func_vars[node.func.id])
 
-        if call_pair is not None:
-            mod_name, fn_attr = call_pair
+        for mod_name, fn_attr in call_pairs:
             pos_strs = [_short_expr(a) for a in node.args]
             kw_names = [kw.arg for kw in node.keywords if kw.arg]
             kw_strs = [f"{kw.arg}={_short_expr(kw.value)}" for kw in node.keywords if kw.arg]
@@ -461,8 +589,9 @@ def _inspect_start_execute(
                 "arg_count": len(node.args) + len(node.keywords),
                 "call_signature": f"{mod_name}.{fn_attr}({', '.join(pos_strs + kw_strs)})",
             }
-            if _is_flow_entry_name(fn_attr):
+            if _is_flow_entry_name(fn_attr) or (mod_name, fn_attr) in idempotent_dispatched_pairs:
                 dispatched_set.add(mod_name)
+                dispatched_entry_funcs_by_mod.setdefault(mod_name, set()).add(fn_attr)
                 flow_calls.append(call_item)
             else:
                 helper_calls.append(call_item)
@@ -498,11 +627,14 @@ def _inspect_start_execute(
             "arg_count_distribution": dict(arg_counts),
             "call_style": "keyword" if uses_kwargs else "positional",
             "sample_dispatch_call": sample_call,
+            "return_protocol": "tristate_none" if has_tristate_none_check else "boolean",
+            "has_shop_unique_tag": has_shop_unique_tag,
         }
 
     result["imported_modules"] = imported_all
     result["local_flow_modules"] = dispatched_list
     result["dispatched_flow_modules"] = dispatched_list
+    result["dispatched_entry_funcs_by_mod"] = {k: sorted(v) for k, v in dispatched_entry_funcs_by_mod.items()}
     result["helper_imported_modules"] = helper_mod_list
     result["mounted_processes"] = mounted_keys
     result["flow_calls"] = flow_calls
@@ -688,6 +820,7 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
         log_counter=log_counter,
     )
     dispatched_mod_set = set(start_exec_info.get("dispatched_flow_modules", []))
+    dispatched_entry_map = start_exec_info.get("dispatched_entry_funcs_by_mod", {})
 
     business_flows: List[Dict[str, Any]] = []
     reusable_tool_modules: List[Dict[str, Any]] = []
@@ -699,6 +832,13 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
         stem = m_info["stem"]
         is_mounted = stem in dispatched_mod_set
         m_info["is_mounted"] = is_mounted
+        if is_mounted and stem in dispatched_entry_map:
+            pub_sig_map = {f["name"]: f["signature"] for f in m_info.get("public_functions", [])}
+            for dfn in dispatched_entry_map[stem]:
+                dsig = pub_sig_map.get(dfn, f"{dfn}(...)")
+                if dsig not in m_info["entry_functions"]:
+                    m_info["entry_functions"].append(dsig)
+                m_info["has_flow_entry"] = True
         if m_info["is_temp"]:
             temp_files.append(m_info["filename"])
 
@@ -809,18 +949,20 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
                 }
             )
 
-    # 归纳工程主流日志调用规范
+    # 归纳工程主流日志调用规范（全新空白工程默认推荐 GLV_LOG.p()，与 global_data.py 的 zbot.log.init_log(pm) 底层 100% 互通）
     if log_counter:
         dom_log = log_counter.most_common(1)[0][0]
         if dom_log == "GLV_LOG.p()":
-            rec_logger = "GLV_LOG.p().info(...) / .warn(...) / .error(...)（`from zbot.by import GLV_LOG` 或 `from global_data import GLV_LOG`）"
+            rec_logger = "GLV_LOG.p().info(...) / .warning(...) / .error(...)（`from zbot.by import GLV_LOG`）"
         elif dom_log == "zbot.log":
             rec_logger = "zbot.log.info(...) / .warning(...) / .error(...)（`import zbot.log`）"
+        elif dom_log == "zbot.logging":
+            rec_logger = "log = zbot.logging.init_logging(); log.info(...)（老架构日志，建议新建流程优先用 `GLV_LOG.p()`）"
         else:
             rec_logger = "logging.getLogger(__name__).info(...)"
     else:
         dom_log = "GLV_LOG.p()"
-        rec_logger = "GLV_LOG.p().info(...) 或 zbot.log.info(...)"
+        rec_logger = "GLV_LOG.p().info(...) / .warning(...) / .error(...)（`from zbot.by import GLV_LOG`）"
 
     logging_convention = {
         "counts": dict(log_counter),

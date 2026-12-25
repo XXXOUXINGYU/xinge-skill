@@ -5,7 +5,7 @@ description: >-
   Trigger immediately when the user invokes `/xinge-check` or `xinge-check`, or asks to inspect or validate Xinge flow integration before release.
 ---
 
-# `/xinge-check` — 信鸽 RPA 投产前全链路挂载与静态合规审计规约（v2.0）
+# `/xinge-check` — 信鸽 RPA 投产前全链路合规 & 客户端官方审查门禁前置验收规约（v3.0）
 
 当开发者完成子流程单文件实测、去掉 `_migration_temp` / `_create_temp` 后缀并将调度片段粘贴进 `start_execute.py` 后，本命令用于一键执行投产前全链路静态合规与防呆检查。
 
@@ -57,7 +57,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
 
 ---
 
-## 四、精确分步执行 SOP 与 v2.0 审计覆盖矩阵
+## 四、精确分步执行 SOP 与 v3.0 审计覆盖矩阵（“新严老宽”双档分级）
 
 - **Step 1 · 入参门禁**：核对「目标信鸽路径」。缺项立即输出【模板 A】追问并终止本轮。
 - **Step 2 · 运行 AST 静态审计**：
@@ -65,19 +65,18 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
   - 若用户输入的是**单个 `.py` 文件路径**：先运行 `--mode file --path "<待检.py>"`；若该文件所在父目录同时存在 `start_execute.py` 且文件非 `*_temp.py`，同步运行一次 `--mode project --xinge "<父目录>"` 检查其挂载签名与幂等闭环。
 - **Step 3 · 复核关键问题并输出结构化报告**：
   对照校验脚本输出，按【模板 B】向用户汇报以下核心审计维度的核验结论，并对每条 `[ERROR]` / `[WARN]` 给出精确修复建议：
-  1. **`start_execute.py` 调度挂载与动态入口签名一致性（项目级）**：
-     - `[ERROR]` 顶部 `import` 的本地业务模块 `.py` 是否真实存在；
-     - `[ERROR]` 是否误将仍带 `_migration_temp` / `_create_temp` 后缀的临时模块挂载进了 `start_execute.py`；
-     - `[ERROR]` **动态调用签名对齐**：`start_execute.py` 实际调用的 `<module>.<entry_fn>(...)`（如 5 参数/7 参数/9 参数 `start(...)` 或 `collect(...)`）位置与关键字实参是否与目标模块定义严格兼容（自动识别并豁免 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py` 等非挂载本地工具模块，绝不误报工具模块缺 `start()`；仅在无 `start_execute.py` 的空白目录校验 `def start(...)` 至少包含 5 个核心参数）；
-     - `[ERROR]` 每个调度分支的幂等检查（`dete_exec_msg_sub` / `deter_exe_msg`）与执行成功后的 `save_msg(..., sign=...)` 是否成对闭环；
-     - `[WARN]` 目录内是否残留未转正/未清理的 `*_migration_temp.py` / `*_create_temp.py` 文件，或存在疑似业务子流程尚未挂载。
-  2. **业务子流程单文件合规、防呆与 v2.0 顺序风格（单文件 & 项目级）**：
-     - `[ERROR]` Python AST 语法正确性、无残留 `xbot` / `xbot_visual` / `xbot_extensions` 导入、无嵌套 `a<数字>.a<数字>` 导入；
-     - `[ERROR]` **`page.downlaod(` 原生 SDK 拼写防呆**：拦截误写为 `page.download(` 的致命错误（信鸽 `zbot.zweb` 原生下载方法拼写固定为 `page.downlaod(`）；
-     - `[ERROR]` 模块顶层无未受 `if __name__ == '__main__':` 保护的业务裸调用（允许顶层 `web = zweb()`、常量/类/函数定义与安全 `import`，严防导入即触发取数运行事故）；
-     - `[ERROR]` `add_col` 字典中单日 `'RPA日期'` 列值前导英文单引号检查（如 `"'" + target_date`）；
-     - `[WARN]` **v2.0 顺序积木代码风格与返回契约检查**：对单文件模式或新生成的 `*_temp.py`，检查是否存在 `>= 2` 个仅单次调用的 `_xxx()` 私有辅助函数、`>= 3` 个仅单次使用的顶层短标量全局常量，以及业务入口是否存在显式返回 `None` 的分支（应统一返回布尔值 `True`/`False`）；
-     - `[WARN]` `requests.*` 显式携带 `timeout`、临时打开的 `.open(` 网页配有 `.close(` 清理、无硬编码私钥/未注释 `BASE65:` 长串/写死 `ts___` 时间戳、具备 `if __name__ == '__main__':` 单测保护块（若含待补加签 `# TODO` 一并在报告中提醒联调状态）。
+  1. **`start_execute.py` 调度挂载、动态入口反推与幂等闭环（项目级）**：
+     - `[ERROR]` 顶部 `import` 的本地业务模块 `.py` 是否真实存在、是否误挂载 `_migration_temp` / `_create_temp` 临时模块；
+     - `[ERROR]` **动态调用签名对齐**：从幂等块自动反推任意合法入口名（兼容自定义函数名、元组解包与 5/6/7/9/11 多参，自动豁免 `dy_sign.py`、`*_utils.py` 等工具模块），核查实参与形参精确绑定；
+     - `[ERROR]` 每个调度分支的幂等检查（`dete_exec_msg_sub` / `deter_exe_msg`）与执行成功后的 `save_msg(..., sign=...)`（含局部封装函数如 `save_completed_flow`）是否成对闭环；
+     - `[WARN]` 存量项目自动豁免 `if __name__ == '__main__':`、多函数历史习惯与纯 DB 运维脚本，只提示未清理的 `*_temp.py` / 未挂载业务流。
+  2. **信鸽客户端官方审查（`v1.0.30`）门禁前置与 SDK 必崩雷拦截**：
+     - **`RP002` / `RP003`（项目级门禁预判）**：`main.py` 调 `global_data.config(pm)` + `paramItal(glv=GLV_Z)`、`global_data.py` 调 `zbot.log.init_log(pm)`、`start_execute.py` 定义必填参数与 **`shop_unique_tag`**（防止命名成 `shop_tag` 触发客户端一票否决）；
+     - **`RP004` / `PY001~008` / `SC002` / `MT001`**：分日 `execute_tag` 顺序（`account-shop_name-flow_name`）、`get_file_name` 顺序（`{flow_name}` 在前 `{shop_name}` 在后）、`add_excel_col` 双返解包 + `data_storage(table_row_sum, table_head_data)` 透传、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`PY001` 异常名拼错、`PY002` 静默吞错、`PY006` 裸比较语句、`PY008` 同名函数重定义、`SC002` 硬编码 Chrome UA、`MT001` 反斜杠路径拼接；
+     - **SDK / 公共包必崩雷**：`page.download` 拼写错误（原生 **`page.downlaod`**）、`add_excel_col(..., flow_key=非空无守卫)`、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、模块顶层未注释的执行调用。
+  3. **跨模型去口音风格审计（仅 `--mode file` 及未转正 `*_temp.py` 强检，不误伤存量工程）**：
+     - `[ERROR]` `MODEL_ACCENT_TYPE_ANNOTATIONS`（拦截 `typing` / `from __future__ import annotations` / 参数与返回值类型注解）与 `MODEL_ACCENT_DEFENSIVE_BLOAT`（拦截 `zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、业务子流程建 `class`）；
+     - `[WARN]` `MODEL_ACCENT_OVER_TRY_EXCEPT`（过度 `try...except`）、`<250` 行流拆出 `>=2` 个单次 `_xxx()` 函数、`>=3` 个单次顶层常量（已豁免 `FLOW_NAME`）、二态工程显式 `return None`（已放行三态 `is None` 工程）。
 
 ---
 
@@ -87,7 +86,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
 
 ```markdown
 请提供需要执行投产前合规检查的目标路径（信鸽应用目录或待检 `.py` 文件路径）：
-- 检查整个信鸽应用（含 `start_execute.py` 动态签名与挂载审计）：`/xinge-check D:\Xinge\JST_95`
+- 检查整个信鸽应用（含 `start_execute.py` 动态签名、挂载审计与客户端官方门禁预判）：`/xinge-check D:\Xinge\JST_95`
 - 仅检查单个业务子流程文件：`/xinge-check D:\Xinge\JST_95\r_express_freight.py`
 ```
 
@@ -98,11 +97,12 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
 
 - **审计目标**：`<目标目录或文件完整路径>`
 - **总体结论**：`<PASS（可安全投产） / FAIL（存在 N 项阻断错误 [ERROR] 需修复后投产）>`（统计：`<X> ERROR, <Y> WARN`）
+- **信鸽客户端官方审查（`v1.0.30`）门禁预判**：`<预计 PASS / 预计 FAIL（列出命中的客户端 critical 门禁项）>`
 
 #### 1. 核心维度核验摘要
 - **`start_execute.py` 挂载、动态签名对齐与幂等闭环**：<通过 / 指出具体不匹配模块与行号>
-- **SDK 防呆（`page.downlaod` 拼写）与顶层导入安全**：<通过 / 指出具体异常文件与行号>
-- **补列契约、资源加固与 v2.0 顺序直写风格**：<通过 / 指出具体异常或风格警告项>
+- **客户端官方门禁（`RP002`~`RP004`/`PY002`/`SC002`）与 SDK 必崩排雷**：<通过 / 指出具体异常文件与行号>
+- **跨模型风格一致性（去模型口音）与顶层导入安全**：<通过 / 指出具体异常或风格警告项>
 - **未转正 `*_temp.py` 或待开发者补充加签 `# TODO` 提醒**：<无残留 / 列出待处理项>
 
 #### 2. 待修复项与代码建议（若 `0 ERROR, 0 WARN` 则省略本节）

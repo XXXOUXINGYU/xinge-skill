@@ -69,6 +69,10 @@ _KNOWN_EXTENSION_PACKAGES: Dict[str, str] = {
 def _infer_xinge_extension_hint(activity_code: str, instruction_name: str, sub_target: str) -> str:
     """根据扩展包代码与中文积木名推断信鸽侧等价指令集或标准写法提示。"""
     label = f"{instruction_name} {sub_target}".lower()
+    if activity_code == "activity_1fb702bb" or "h5st" in label:
+        return "信鸽等价映射：`a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)`（纵道京东流程指令集，依赖浏览器态 `window.PSign.sign`）"
+    if "anti_content" in label or "anti_info" in label:
+        return "信鸽等价映射：`a8744590730164502528.get_anti_info.{anti_info, anti_info_v3, anti_info_yx_v3}`（拼多多流程指令集）"
     if activity_code == "activity_4d679685" or any(
         k in label for k in ("a-bogus", "a_bogus", "x-bogus", "x_bogus", "_token", "_lid", "ttwid", "加签")
     ):
@@ -83,7 +87,7 @@ def _infer_xinge_extension_hint(activity_code: str, instruction_name: str, sub_t
     if "获取文件名称" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process9"):
         return "信鸽等价映射：`a8509353705923231744.tool.Tools.get_file_name(...)`"
     if "表格新增列" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process10"):
-        return "信鸽等价映射：`a8509353705923231744.excel_module.add_excel_col(...)`（注意 `'RPA日期'` 单日期值须加前导英文单引号 `\"'\"`）"
+        return "信鸽等价映射：`zd_row_count, zd_gauge_data = a8509353705923231744.excel_module.add_excel_col(...)`（严禁无守卫传 `flow_key=flow_name` 或 `end_excel=True`，`'RPA日期'` 单日值加前导 `\"'\"`）"
     if "数据存储" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process14"):
         return "信鸽等价映射：`a8509353705923231744.data_module.data_storage(...)`"
     if "判断执行消息" in instruction_name:
@@ -1213,14 +1217,14 @@ def _parse_yingdao_flow(
             if send_by_web and save_to_file:
                 req_xinge_hint = (
                     "浏览器上下文下载文件 (`send_by_web=True, save_to_file=True`)：优先映射为信鸽 "
-                    "`page.httpsend(..., func='httpthissend', filename=file_path)` 或同域直链 "
-                    "`page.downlaod(url=..., path=..., file_name=...)`（注意拼写为 `downlaod`）"
+                    "`page.httpsend(..., func='httpthissend', filename=file_path)`（调用后 `page.web_data.pop('data', None)` 防字典污染）"
+                    "或同域直链 `page.downlaod(url=..., path=..., file_name=...)`（拼写为 `downlaod` 且异步写盘需轮询文件存在且大小 > 0）"
                 )
             elif send_by_web:
                 req_xinge_hint = (
                     "浏览器上下文发包 (`send_by_web=True`)：优先映射为信鸽 "
                     "`page.httpsend(method=..., func='httpthissend', url=..., header=..., body=...)`，"
-                    "自动复用当前网页登录态与同域上下文"
+                    "自动复用当前网页登录态与同域上下文（如后续需 `executescriptV3` 请在 `finally` 中 `page.web_data.pop('data', None)`）"
                 )
             else:
                 req_xinge_hint = (
@@ -1931,9 +1935,9 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
             "2) 若无现成加签方法，严禁 AI 自行解决或试错绕过加签（更严禁退化为 UI 点击导出），直接留空签名参数标注 `# TODO` 交给开发者完善，专注搭好完整单函数顺序子流程框架！"
         )
     if has_send_by_web:
-        dl_extra = "；其中 `save_to_file=True` 的浏览器上下文文件下载可映射为 `page.httpsend(..., filename=file_path)` 或 `page.downlaod(...)`（注意拼写为 `downlaod`）" if has_save_to_file_web else ""
+        dl_extra = "；其中 `save_to_file=True` 的浏览器上下文文件下载可映射为 `page.httpsend(..., filename=file_path)` 或 `page.downlaod(...)`（拼写为 `downlaod`，异步写盘需轮询文件大小 > 0）" if has_save_to_file_web else ""
         hints.append(
-            f"浏览器上下文 HTTP 发包 (`send_by_web=True`)：请优先映射为信鸽 `page.httpsend(method=..., func='httpthissend', url=..., header=..., body=...)` 复用页面登录态{dl_extra}。"
+            f"浏览器上下文 HTTP 发包 (`send_by_web=True`)：请优先映射为信鸽 `page.httpsend(method=..., func='httpthissend', url=..., header=..., body=...)` 复用页面登录态（调后注意 `page.web_data.pop('data', None)` 防字典污染）{dl_extra}。"
         )
     if has_js_exec:
         hints.append(

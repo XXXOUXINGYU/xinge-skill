@@ -98,8 +98,8 @@ web = zweb()
 | `page.reload(timeout=20)` | `None` | 刷新当前页面 |
 | `page.close(wait=1)` | `None` | 关闭当前标签页 |
 | `page.active()` | `None` | 激活当前标签页至前台 |
-| **`page.downlaod(url=..., path=..., file_name=...)`** | `Any` | **【注意拼写 `downlaod`】** 借用浏览器当前会话直接将 GET 下载链接落盘至 `path` 目录下的 `file_name`（生意参谋、电商罗盘、抖店账单等导出直链首选） |
-| **`page.httpsend(method='GET', func='httpthissend', url='', header={}, body='', filename='', timeout=30)`** | `str` \| `dict` | **借用浏览器当前会话发送同源 HTTP 请求**（天然携带浏览器登录态 Cookie 与 TLS 指纹）：<br/>• 常规 API 查询/提交：传 `func='httpthissend'`（推荐标准值；部分旧流程也传 `'httpsend'`），`body` 可传 JSON 字符串或表单字符串；注意不同版本返回值可能是 JSON 字符串 `str` 或已解析的 `dict`，解析时写 `data = json.loads(raw) if isinstance(raw, str) else raw`。<br/>• 文件流直落盘：传入完整文件路径 `filename=file_path` 时直接将响应流写入磁盘，无需处理桌面「另存为」弹窗。 |
+| **`page.downlaod(url=..., path=..., file_name=...)`** | `str` | **【拼写 `downlaod` & 异步落盘】** 借用浏览器当前会话将 GET 下载链接落盘至 `path` 下的 `file_name`；注意返回值是状态文案而非路径且忽略 `wait`，落盘后必须自拼 `file_path` 轮询 `os.path.exists(file_path) and os.path.getsize(file_path) > 0` |
+| **`page.httpsend(method='GET', func='httpthissend', url='', header={}, body='', filename='', timeout=30)`** | `str` \| `dict` | **借用浏览器当前会话发送同源 HTTP 请求**（天然携带登录态 Cookie 与 TLS 指纹）：<br/>• 常规 API：传 `func='httpthissend'`，返回值可能是 `str` 或 `dict`；<br/>• **⚠️ `page.web_data` 字典污染避坑**：`httpsend` 会写入 `page.web_data['data']` 且不清理，若后续还要调 `executescript`/`executescriptV3` 务必在 `finally` 中执行 `page.web_data.pop('data', None)`；<br/>• 超 1MB 响应受底层 `socketsend` 1MB 缓冲上限截断，大文件请传 `filename=file_path` 或改 `page.downlaod` / `requests`。 |
 | **`page.executescript(js)`** | `Any` | 在页面上下文执行常规 JS 语句（如 `'localStorage.clear();'`）或顶层 `return ...;` 表达式（如 `'return localStorage.getItem("msToken");'`、`'return navigator.userAgent;'`）。**兼容提示**：部分 `zbot` 版本对 `return` 语句返回单元素 `list`（如 `['...']`），取值时建议兼容 `val = res[0] if isinstance(res, list) and res else res`。 |
 | **`page.executescriptV3(js)`** | `Any` | 在页面上下文求值自执行闭包 `(() => { ... })()` 或异步 Promise 闭包 `(async function() { const r = await fetch(url, {credentials: 'include'}); return await r.text(); })()` 并直接返回解包后的结果值（`http_module.py` 底层即基于此实现）。 |
 | `page.get_cookies()` | `cookie` | 返回 `cookie` 数据对象：<br/>• `ck.str`：可直接填入 HTTP 请求头 `"cookie"` 的完整键值对字符串<br/>• `ck.dic`：`dict` 形式（如 `ck.dic.get('_m_h5_tk')`）<br/>• `ck.list`：原始 Cookie 列表 |
@@ -109,8 +109,8 @@ web = zweb()
 | `page.get_user_agent()` | `str` | 获取当前浏览器 `User-Agent` |
 | `page.get_element(path, type=PathType.XPATH)` | `element` | 定位单个页面元素（支持 `XPATH` / `CPATH` / `ZPATH`） |
 | `page.exist_element(path, type=PathType.XPATH)` | `bool` | 判断元素是否存在（常用于登录态判定、弹窗探测） |
-| `page.wait_element(path, type=PathType.XPATH, wait=1, waitType=..., duration=10)` | `bool` | 轮询等待元素出现或消失 |
-| `page.start_listen_request(...)` / `page.stop_listen_request(...)` | `Any` | 启动 / 停止页面 XHR 网络请求监听（详见 §2.4 `opt_douyin_details.listen_request`） |
+| `page.wait_element(path, type=PathType.XPATH, wait=0, waitType=0, duration=10)` | `bool` | **⚠️ 源码陷阱**：`zweb.py` 首行硬写了 `wait = waitType`！等元素消失**必须显式传 `waitType=1`**（单传 `wait=1` 永远无效） |
+| `page.start_listen_request(url='', type='Fetch')` / `page.stop_listen_request()` | `Any` | 启动 / 停止页面网络监听（可搭配 `reload()` 截获前端真实动态请求头/鉴权参数） |
 
 #### `element` 元素对象方法
 | 方法签名 | 返回值 | 说明 |
@@ -188,9 +188,22 @@ import zbot.text
   - `zbot.verification.get_captcha_code(username, password, typeid, image_path, imageback_path)`：双图缺口识别（如 `typeid=18`）。
   - `zbot.verification.getImageCode(username, password, image, typeid)`：单图识别（如 `typeid=33` 阴影滑块、`typeid=19/21` 点选，返回字典中 `res["data"]` 为识别结果）。
 - **其他辅助模块**：
-  - `zbot.email.send_email(host, From, To, Cc, subject, attachment)`
-  - `zbot.groupmessage.qiwe(url, cont)` / `dingtalk(url, key, cont)` / `feishu(url, key, cont)`
-  - `zbot.floder.mkdir(path)`（注：模块名源码拼写即为 `floder`）
+  - `zbot.email.send_email(From, To, Cc, subject, content, host, username, password, use_ssl=False, port=25, attachment=None)`（以及 `get_email(..., floder='Inbox')`、`rst_file_name`、`get_email_body`）
+  - `zbot.groupmessage`：`qiwe` / `qiwe_md` / `qiwe_mdv2`、`dingtalk` / `dingtalk_md`、`feishu` / `feishu_md` / `feishu_card`
+  - `zbot.mysqldb.mysqldb(host, port, user, password, database)`（`query` / `execute` / `close`）
+  - `zbot.floder`（源码拼写即为 `floder`）：`get_floder_list` / `opendir` / `mkdir` / `clear` / `rename` / `copy` / `move` / `get_system_dir`
+
+### 1.6 `zbot 1.0.94` SDK 高危缺陷与原生特殊拼写避坑速查（源码一手核实）
+
+| 缺陷 / 特殊拼写 | 源码位置 | 踩坑后果与规避方案 |
+| :--- | :--- | :--- |
+| **`page.downlaod(...)`** / **`zbot.floder`** / **`ZPATH["selectd"]`** | `zweb.py:L344` / `floder.py` | 框架原生拼写，严禁改成 `download` / `folder` / `selected` |
+| **`page.web_data` 跨方法字典污染** | `zweb.py:L325,L138,L153` | `httpsend` 写入 `web_data['data']` 后不清理会污染后续 `executescriptV3`；用 `finally: page.web_data.pop('data', None)` |
+| **`page.wait_element` 参数覆写** | `zweb.py:L268-269` | 首行 `wait = waitType`，等元素消失**必传 `waitType=1`** |
+| **`socketsend` 1MB 响应截断** | `zweb.py:L602` | 单次 `recv(1024 * 1024)`，超 1MB 数据改用 `downlaod` / `httpsend(..., filename=...)` / `requests` |
+| **`VerificationType` 枚举值反转** | `by.py:L75-76` | `vt19 = 29`、`vt29 = 19` 写反，建议直接传整数 `typeid` |
+| **3 个必崩/失效方法禁区** | `file.py:L49` / `floder.py:L49` / `win.py:L270` | 禁用 `zbot.file.get_file_list(..., subfolder=True)`（必抛 `AttributeError`）、`zbot.floder.remove(dir)`（改用 `shutil.rmtree`）、`zwin.hotkey(*args)`（漏解包失效） |
+| **`curr_date.curr_timestamp` 位数波动** | `date.py:L96` | 小数不足 3 位时短于 13 位，强要求 13 位时间戳一律用 `int(time.time() * 1000)` |
 
 ---
 
@@ -242,9 +255,9 @@ import zbot.text
 #### B. Excel 处理、数据入库（观远 BI / 云雀 ERP / DB）、页面上下文 HTTP 与滑块处理
 | 精确导入语句 | 函数签名 | 返回值与关键参数说明 |
 | :--- | :--- | :--- |
-| `from a8509353705923231744.excel_module import add_excel_col` | `add_excel_col(file_path, add_col, glv, flow_key='', str_col=[], sheet_name='', excel_head_row=1, del_excel_before=0, del_excel_after=0, is_timestamp='否', time_year_no=4, open_pwd='', end_excel=False)` | `tuple[int, list]` \| `None`：返回 `(zd_row_count, zd_gauge_data)`；`add_col` 中 `'RPA日期'` **必加前导英文单引号 `"'"`**；`str_col` 可指定防长数字失真的文本列名列表 |
+| `from a8509353705923231744.excel_module import add_excel_col` | `add_excel_col(file_path, add_col, glv, flow_key='', str_col=[], sheet_name='', excel_head_row=1, del_excel_before=0, del_excel_after=0, is_timestamp='否', time_year_no=4, open_pwd='', end_excel=False)` | `tuple[int, list]` \| `None`：返回 `(zd_row_count, zd_gauge_data)`（必须双解包）；<br/>⚠️ **三大生产必崩/跳过地雷**：① **严禁无守卫传非空 `flow_key=flow_name`**（后台未配 `mteReplace` 时 `L224` 裸 `return None` 致 `L315` 直接炸 `AttributeError`！须省略或传 `flow_key=''`）；② **严禁传 `end_excel=True`**（形参遮蔽全局函数名，必炸 `TypeError`）；③ 原表已有 `'时间戳'` 列直接跳过补列；v230 对“有表头无数据行”提前返回 `(1, zd_gauge_data)`。 |
 | `from a8509353705923231744.excel_module import excel_save, excel_repeat_col, cut_excel, end_excel` | `excel_save(s_file_path, suffix='xlsx', text=[])`<br/>`excel_repeat_col(file_path, re_col_name='', def_str='', fir_solve='否', excel_head_row=1, sheet_name='')`<br/>`cut_excel(table_path, sheet_list)`<br/>`end_excel()` | `excel_save` 将 CSV/XLS 另存为 `.xlsx` 并返回 `(folder, filename)`；`excel_repeat_col` 处理重名表头；`cut_excel` 按页签拆分；`end_excel` 清理残留 Excel/WPS 进程 |
-| `from a8509353705923231744.data_module import data_storage` | `data_storage(glv=None, ep_token='', file_path='', file_ident='', field_ver='跳过', split_table='否', replace_char=['*', "'", '$', '\\'], table_row_sum=0, table_head_data=[], plat_name='', shop_name='', mustKey='RPA日期')` | `dict` \| `None`：统一入库分发器（自动按 `GLV_Z['_glv_数据存储']` 路由至观远 BI / 云雀 ERP / 数据库），成功返回 `{'authToken': ..., 'data_tms': ..., 'data_cnt': ...}`；**务必保持 `field_ver='跳过'`**，`file_ident` 固定传 `f'{flow_name}_unique'` |
+| `from a8509353705923231744.data_module import data_storage` | `data_storage(glv=None, ep_token='', file_path='', file_ident='', field_ver='跳过', split_table='否', replace_char=['*', "'", '$', '\\'], table_row_sum=0, table_head_data=[], plat_name='', shop_name='', mustKey='RPA日期')` | `dict` \| `None`：统一入库分发器，成功返回 `{'authToken': ..., 'data_tms': ..., 'data_cnt': ...}`；当 `table_row_sum < 2` 时直接返回 **`None`**（不入库，取返回值前务必 `isinstance(res, dict)` 判空）；**务必保持 `field_ver='跳过'`**，`file_ident` 固定传 `f'{flow_name}_unique'`，且严格透传 `table_row_sum=zd_row_count, table_head_data=zd_gauge_data`（`RP004-K`） |
 | `from a8509353705923231744.guanyuanBI_module import guanyuanBI_login, guanyuanBI_excel_add` | `guanyuanBI_login(sys_url, act, pwd, organ) -> str`<br/>`guanyuanBI_excel_add(sys_url, act, pwd, organ, ep_token, add_file, bi_ident) -> None` | 观远 BI 底层登录（返回 `GY_Token`）与数据集追加上传（通常由 `data_storage` 内部自动调度，无需业务子流程直接调用） |
 | `from a8509353705923231744.larkerp_module import larker_data_storage, read_login_cookie, get_plat_shop_code, erp_upload` | `larker_data_storage(account, password, add_file, plat_name='', shop_name='') -> None`<br/>`read_login_cookie(account, password) -> str`<br/>`get_plat_shop_code(cookie, plat_name, shop_name) -> dict`<br/>`erp_upload(plat_code, shop_code, file_path, cookie, file_name) -> str` | 云雀 ERP 数据文件直传模块（`get_plat_shop_code` 返回 `{'data_plat_code': ..., 'data_shop_code': ...}`；通常同样由 `data_storage` 自动调用） |
 | `from a8509353705923231744.http_module import opt_send_get, opt_send_post` | `opt_send_get(url, header={}) -> str`<br/>`opt_send_post(url='url1', body={}, header={'Content-Type': 'application/json'}) -> str` | 通过 `web.get_current_page().executescriptV3` 在当前浏览器活动页内执行异步 `fetch(..., {credentials: 'include'})` 并返回响应文本 `str`（对应影刀 `activity_212eef6d.process5` 等页面内请求指令） |
@@ -340,6 +353,17 @@ else:
 
 | 精确导入语句 | 函数签名 | 返回值与关键说明 |
 | :--- | :--- | :--- |
-| `from a8744590730164502528.get_anti_info import anti_info` | `anti_info()` | `str`：获取拼多多接口请求所需的动态风控参数 `anti_content` 字符串 |
+| `from a8744590730164502528.get_anti_info import anti_info, anti_info_v3, anti_info_yx_v3` | `anti_info()` / `anti_info_v3()` / `anti_info_yx_v3()` | `str`：获取拼多多接口请求所需的动态风控参数 `anti_content`（v8 新增 `anti_info_v3` 与营销版 `anti_info_yx_v3`） |
 | `from a8744590730164502528.get_font_info import obtain_font_object, restore_font_data` | `obtain_font_object(path='')` -> `dict`<br/>`restore_font_data(obj={...}, ciphertext='')` -> `str` | 拼多多字体反爬解密组合：<br/>1. 先用 `page.downlaod(...)` 将页面动态字体文件下载到本地 `font_path`；<br/>2. 调 `font_map = obtain_font_object(path=font_path)` 解析 `TTFont` 字形映射表（`{'uniXXXX': digit}`）；<br/>3. 调 `plain_val = restore_font_data(obj=font_map, ciphertext=raw_str)` 还原真实数值字符串 |
-| `from a8744590730164502528.get_shop_info import shop_info` | `shop_info()` | `tuple[Any, str]`：请求 `https://mms.pinduoduo.com/earth/api/mallInfo/commonMallInfo` 提取 `(mall_id, mall_name)`。<br/>⚠️ **源码缺陷提示**：v1 版 `get_shop_info.py` 内部存在 `ins_data` 未赋值给 `d` 的局部变量名瑕疵，若实测抛 `NameError`，可直接在业务流程中用 `page.httpsend(method='POST', func='httpthissend', url='https://mms.pinduoduo.com/earth/api/mallInfo/commonMallInfo', header={'accept': 'application/json'})` 读取 `result.mall_id` 与 `result.mall_name` 替代 |
+| `from a8744590730164502528.get_shop_info import shop_info` | `shop_info()` | `tuple[Any, str]`：请求 `https://mms.pinduoduo.com/earth/api/mallInfo/commonMallInfo` 提取 `(mall_id, mall_name)`（v8 已修复旧版 `NameError` 缺陷；老版本仍可用 `page.httpsend` 替代） |
+
+---
+
+### 2.7 `a8787762173989027840` —— 纵道京东流程指令集（v9+）
+
+- **定位**：京东京麦 / 商智 / 开放后台的 `h5st` 页面态加签与 `uuid` / `user_mnp` / `x_req` 请求加签。
+
+| 精确导入语句 | 函数签名 | 返回值与关键说明 |
+| :--- | :--- | :--- |
+| `from a8787762173989027840.opt_h5st_sign import get_h5st_sign` | `get_h5st_sign(appid='...', code='...', body='{"request":{}}')` | `str`：通过当前页 `page.executescriptV3` 调用页面内 `window.PSign.sign(...)` 生成京东 `h5st` 签名（需确保当前页处于已加载 `PSign` 的京东业务页） |
+| `from a8787762173989027840.opt_mnp_sign import get_uuid_sign, get_user_mnp_sign, get_x_req_sign` | `get_uuid_sign(...)` / `get_user_mnp_sign(...)` / `get_x_req_sign(...)` | `str`：基于 `PyExecJS` 调用内置 JS 生成京东 MNP 签名（Windows 下注意 Node 编码环境） |

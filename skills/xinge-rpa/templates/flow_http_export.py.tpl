@@ -5,20 +5,17 @@ import os
 import time
 import random
 import requests
-import zbot.log
 import zbot.date
 import zbot.text
-import global_data
 from zbot.zweb import zweb
 from zbot.by import GLV_Z, GLV_LOG, DateOptType, DateOptMode
-from a8509353705923231744.param_module import paramItal
 from a8509353705923231744.tool.Tools import get_file_name
 from a8509353705923231744.create_folder import folder_create
 from a8509353705923231744.excel_module import add_excel_col
 from a8509353705923231744.data_module import data_storage
 from a8509353705923231744.message_module import deter_exe_msg, save_msg
 
-# 初始化浏览器对象（顶层保持极简，不抽离多余全局常量与单次 _xxx 私有函数）
+# 初始化浏览器对象（顶层保持极简，不写类型注解、不多余抽常量、不拆单次 _xxx 私有函数）
 web = zweb()
 
 
@@ -35,17 +32,14 @@ web = zweb()
 def start(start_date, end_date, account, shop_name, flow_name):
     _zd_flow_result = True
 
-    # 1. 获取当前已登录网页并提取会话凭证（严禁写死抓包残留的客户公司/店铺 ID）
+    # 1. 获取当前已登录网页并提取会话凭证（动态读取 UA 防 SC002，严禁写死租户/店铺 ID）
     page = web.get_current_page()
     page.goto('https://example.com/merchant/report/list')
-    time.sleep(3)
+    time.sleep(5)
     ck = page.get_cookies()
     cookie_str = ck.str
     tenant_id = ck.dic.get('u_co_id', '')
-    user_agent = (
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-        'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36'
-    )
+    user_agent = page.get_user_agent()
 
     # 2. 创建本地标准下载目录并按日期循环
     zd_directory = folder_create(
@@ -78,10 +72,13 @@ def start(start_date, end_date, account, shop_name, flow_name):
         file_path = os.path.join(zd_directory, zd_file_name)
 
         # 4. 发起导出任务并轮询下载（或使用 page.downlaod / page.httpsend 借浏览器同源会话直下）
-        # [方式 A 示例] 同源 GET 下载接口可直接用浏览器原生下载（注意 SDK 原生方法名拼写为 downlaod）：
+        # [方式 A 示例] 同源 GET 直链下载（SDK 原生拼写固定为 downlaod；异步写盘需轮询 file_path 存在且大小 > 0）：
         # page.downlaod(url=direct_download_url, path=zd_directory, file_name=zd_file_name)
-        # [方式 B 示例] 需携带自定义请求头借当前页面同源会话发包或直落盘：
-        # page.httpsend(method='GET', func='httpthissend', url=direct_download_url, header=req_headers, filename=file_path, timeout=60)
+        # [方式 B 示例] 需携带自定义请求头借当前页面同源会话发包或直落盘（调后清理 page.web_data.pop('data', None) 防污染 executescriptV3）：
+        # try:
+        #     page.httpsend(method='GET', func='httpthissend', url=direct_download_url, header=req_headers, filename=file_path, timeout=60)
+        # finally:
+        #     page.web_data.pop('data', None)
         # [方式 C 示例] 标准异步创建导出任务 -> 按精确 task_id 轮询 -> 流式下载落盘：
         ts_ms = int(time.time() * 1000)
         export_url = f'https://example.com/api/report/create_export?owner_co_id={tenant_id}&ts___={ts_ms}'
@@ -133,7 +130,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
         with open(file_path, 'wb') as f_out:
             f_out.write(file_resp.content)
 
-        # 5. Excel 追加审计列（注意：'RPA日期' 值必须携带前导英文单引号 "'"）
+        # 5. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
         add_col = {
             'RPA日期': "'" + tem_date,
             '店铺名': shop_name,
@@ -142,11 +139,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
         zd_row_count, zd_gauge_data = add_excel_col(
             file_path=file_path,
             add_col=add_col,
-            glv=GLV_Z,
-            flow_key=flow_name
+            glv=GLV_Z
         )
 
-        # 6. 数据入库与成功执行记录回写
+        # 6. 数据入库与成功执行记录回写（严格透传 table_row_sum / table_head_data 满足官方 RP004-K）
         data_storage(
             glv=GLV_Z,
             file_path=file_path,
@@ -166,18 +162,17 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试
-if __name__ == '__main__':
-    # 本地单文件独立调试示例（请先确保浏览器已处于登录态，并在信鸽客户端 IDE 刷新文件树）
-    # global_data.config(['main.py'])
-    # _debug_param = 'BASE65:<替换为信鸽后台调试参数>'
-    # paramItal(glv=GLV_Z, param=_debug_param)
-    # _ok = start(
-    #     start_date='2026-03-01',
-    #     end_date='2026-03-01',
-    #     account='demo_account',
-    #     shop_name='示例旗舰店',
-    #     flow_name='示例平台-报表模块-HTTP数据导出'
-    # )
-    # zbot.log.info(f'单文件调试执行结果: {_ok}')
-    pass
+### 测试（本地独立调试时取消下方注释并填入信鸽后台调试参数，提交前保持全注释）
+# import global_data
+# from a8509353705923231744.param_module import paramItal
+# global_data.config(['main.py'])
+# _debug_param = 'BASE65:<替换为信鸽后台调试参数>'
+# paramItal(glv=GLV_Z, param=_debug_param)
+# _ok = start(
+#     start_date='2026-03-01',
+#     end_date='2026-03-01',
+#     account='demo_account',
+#     shop_name='示例旗舰店',
+#     flow_name='示例平台-报表模块-HTTP数据导出'
+# )
+# GLV_LOG.p().info(f'单文件调试执行结果: {_ok}')

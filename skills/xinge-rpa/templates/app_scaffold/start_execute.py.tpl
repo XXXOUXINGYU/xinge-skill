@@ -2,7 +2,6 @@
 信鸽 RPA 子流程统一调度与异常重试入口
 注意：AI 生成 *_temp.py 子流程阶段严禁自动修改本文件；请开发者单测通过并去掉 _temp 后缀后手动挂载。
 '''
-import zbot.log
 from zbot.by import GLV_Z, GLV_LOG
 from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
 # [顶部导入区] 单测通过后在此导入正式业务子流程模块，例如：
@@ -43,6 +42,9 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
             #     flow_ok = r_example_report.start(start_date, end_date, account, shop_name, zd_opt_key)
             #     if flow_ok == True:
             #         save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
+            #     # 若业务存在“非执行日/空数据暂缓跳过”三态语义，可显式扩展：
+            #     # elif flow_ok is None:
+            #     #     GLV_LOG.p().info(f'{account}-{zd_opt_key} 当次正常跳过，暂不标记完成')
             #     else:
             #         _zd_result = False
             # else:
@@ -53,9 +55,9 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
             break
         except Exception as e:
             err_msg = f'当前第 {idx + 1} 次执行异常: {str(e)}'
-            zbot.log.error(err_msg)
+            GLV_LOG.p().error(err_msg)
             if "object has no attribute 'cursor'" in err_msg:
-                zbot.log.warning('检测到数据库连接 cursor 异常，终止重试')
+                GLV_LOG.p().warning('检测到数据库连接 cursor 异常，终止重试')
                 break
 
     if err_status:

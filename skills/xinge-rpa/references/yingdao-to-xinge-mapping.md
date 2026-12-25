@@ -172,7 +172,7 @@ if "成功" in resp_text:
 | `process6` | `02保存执行消息` | `message_module.save_msg(glv=GLV_Z, content=..., send='否', store='是', state='成功', sign=..., data_cnt=..., data_tms=...)` | 与 `deter_exe_msg` 的 `sign` 严格成对匹配 |
 | `process8` | `03创建文件夹` | `create_folder.folder_create(directory=..., date=..., data_platform=..., data_module=..., shop_sign=...)` | `date` 在第 2 位；无子店层级时 `shop_sign=None` |
 | `process9` | `03获取文件名称` | `tool.Tools.get_file_name(start_date=..., end_date=..., file_name=...)` | 核对兄弟流程 `file_name` 命名惯例 |
-| `process10` | `05表格新增列` | `excel_module.add_excel_col(file_path=..., add_col=..., glv=GLV_Z, flow_key=..., str_col=..., sheet_name=..., excel_head_row=1, del_excel_before=0, del_excel_after=0, is_timestamp='否', time_year_no=4, open_pwd='', end_excel=False)` | 1. 信鸽**无** `判断A1列` 参数；<br/>2. **必须写 `'RPA日期': "'" + target_date`（带前导英文单引号）**；<br/>3. 列名与同工程兄弟流程对齐 |
+| `process10` | `05表格新增列` | `zd_row_count, zd_gauge_data = excel_module.add_excel_col(file_path=..., add_col=..., glv=GLV_Z, str_col=..., sheet_name=..., excel_head_row=1, del_excel_before=0, del_excel_after=0, is_timestamp='否', time_year_no=4, open_pwd='')` | 1. **严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必崩）与 `end_excel=True`**；<br/>2. 单日 `'RPA日期'` 必须加前导 `\"'\"`；<br/>3. 必须解包双返回值并透传 `data_storage` |
 | `process23` / `process120` | `05表格另存为` / `20csv、xls转xlsx` | `excel_module.excel_save(s_file_path=..., suffix='xlsx', text=[])` | 返回 `(zd_folder_name, zd_file_name)` |
 | `process22` / `process31` / `process43` | `10切分Excel表格` / `05表格重复列` / `88结束Excel表格进程` | `excel_module.cut_excel` / `excel_repeat_col` / `end_excel` | — |
 | `process14` / `process95` | `08数据存储` / `08数据存储（高效）` | `data_module.data_storage(glv=GLV_Z, ep_token='', file_path=..., file_ident=f'{flow_name}_unique', field_ver='跳过', split_table=..., replace_char=..., table_row_sum=..., table_head_data=..., plat_name=..., shop_name=...)` | 丢弃影刀专属的 `扩展存储`、`全量清空`、`驱动类型`、`结束Excel进程` 参数；`field_ver` 固定传 `'跳过'` |
@@ -216,8 +216,8 @@ if "成功" in resp_text:
 | 影刀扩展包 | 中文指令 / 功能 | 信鸽标准迁移写法 |
 | :--- | :--- | :--- |
 | `activity_55c03fbd` / `activity_62d305bf.process15` | `01淘宝H5APISign`（`process1`） / `99淘宝获取H5API店铺信息`（`process11`） / 阿里滑块 | • 若目标工程已装 `a8536964372896784384`：`sign, t_ms = get_tb_H5APISign(page, app_key, data_json)` + `check_slider_info(resp_text)`（需运行机具备 `PyExecJS` + Node.js）；<br/>• 若工程已有本地 `taobao_utils`（如样本 `124` 的 `mtop_request`），直接复用本地封装 |
-| 拼多多扩展指令集 | 获取店铺信息、`anti_content` 风控串、动态字体文件数字解密 | 映射至 `a8744590730164502528`：`shop_info()`、`anti_info()`、`obtain_font_object(font_path)` + `restore_font_data(font_map, text)`（`_lib.py` 依赖 `fonttools>=4.38.0`） |
-| `activity_1fb702bb.process7` | `01获取京东H5ST加签WEB` | 若目标工程已装企业 `a*` 包或本地模块已有现成封装则直接复用；若无现成方法，**严禁 AI 自行解决加签**，直接留空变量标注 `# TODO: 请开发者补充 h5st 加签逻辑` 并搭好 100% 顺序代码框架 |
+| 拼多多扩展指令集 | 获取店铺信息、`anti_content` 风控串、动态字体文件数字解密 | 映射至 `a8744590730164502528`：`shop_info()`、`anti_info()`/`anti_info_v3()`/`anti_info_yx_v3()`、`obtain_font_object(font_path)` + `restore_font_data(font_map, text)`（`_lib.py` 依赖 `fonttools>=4.38.0`） |
+| `activity_1fb702bb.process7` | `01获取京东H5ST加签WEB` | 若目标工程已装 **`a8787762173989027840`**（纵道京东流程指令集）：直接调用 `a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)`；若未安装或无现成封装，**严禁 AI 自行解决加签**，留空标注 `# TODO: 请开发者补充 h5st 加签逻辑` 并搭齐完整顺序框架 |
 | `activity_d38b4d9c` / `activity_228201ae` / `activity_7bca6d` / `activity_d46c23e1` | 纵道各平台登录扩展指令集 | 映射至 `a8509782927837839360`（通常在 `main.py` 执行，务必对照 `zbot-and-packs-api.md` §2.3 核实 `tuple` 与 `dict` 返回形态） |
 | `activity_531848f2` | 纵道云雀 ERP 指令集 | 登录用 `a8509782927837839360.lark_erp_login.lark_login`；账单上传由 `data_storage` 或 `a8509353705923231744.larkerp_module` 处理 |
 | `activity_9b69dc` / `shadowbot_*` | URL 编解码 / 影刀市场通用小工具（正则、文件、剪贴板、压缩） | 直接替换为 Python 标准库（`urllib.parse.quote/unquote`、`re`、`os`、`shutil`、`zipfile`）或 `zbot.file` / `zbot.text` |

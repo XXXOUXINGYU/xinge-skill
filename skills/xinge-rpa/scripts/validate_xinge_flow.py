@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""信鸽 RPA 双模式静态合规校验器（v2.0：`file` 单文件自检 + `project` 投产前全链路审计）。
+"""信鸽 RPA 双模式静态合规校验器（v3.0：`file` 单文件强门禁 + `project` 投产前全链路审计）。
 
-仅使用 Python 3.8+ 标准库：
-- `--mode file`：供 AI 生成或迁移单个子流程 `.py` 后静默自检语法、禁留 `xbot` 与嵌套 `a*.a*` 导入、
-  动态适配目标工程 `start_execute.py` 的多参入口契约（5/6/7/9/11 参及 `start`/`collect`）、模块顶层未保护执行调用、
-  `page.download` 拼写错误拦截（信鸽原生为 `page.downlaod`）、单次调用 `_私有函数` 过度拆分告警、`'RPA日期'` 前导单引号、
-  HTTP `timeout`、网页 `.open()`/`.close()` 配对、敏感凭证/写死时间戳残留及 `if __name__ == '__main__':` 保护块。
-- `--mode project`：供 `xinge-check` 投产前审计整个信鸽应用目录，自动跳过 `_lib.py`，精确区分业务子流程与本地可复用工具模块
-  （如 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/`），并专项审计 `start_execute.py` 的本地模块存在性、
-  `_temp` 误挂载、子流程实参与形参精确绑定匹配、`dete_exec_msg_sub`/`deter_exe_msg` 与 `save_msg` 幂等闭环及未清理临时文件提醒。
+仅使用 Python 3.8+ 标准库，坚持“新严老宽”双档分级：
+- `--mode file`（AI 新生成/迁移的 `*_temp.py` 强门禁）：
+  1. 跨模型去口音硬锁（`MODEL_ACCENT_*`）：拦截类型注解/`typing`/`from __future__ import annotations`、`zipfile` 验 `.xlsx`/`NamedTemporaryFile`/密集 `isinstance(..., bool)`/冗余 `class`、过度 `try...except`、以及 `<250` 行流拆碎 `_xxx` 函数与顶层常量堆砌；
+  2. 客户端官方审查（`v1.0.30`）`critical`/`major` 规则前置：`RP004`（`execute_tag` 顺序、`get_file_name` 顺序、`add_excel_col` + `data_storage` 双返透传）、`PY001/002/006/008`、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`SC002` 硬编码 Chrome UA、`MT001` 单反斜杠路径拼接；
+  3. 公共包与 `zbot` SDK 必崩地雷拦截：`page.download` 拼写错、`add_excel_col(flow_key=非空无守卫)`、`add_excel_col(end_excel=True)`、`wait_element(wait=1)` 漏传 `waitType=1`；
+  4. 遵循贵司原生习惯：不强制要求写 `if __name__ == '__main__':`（保持底部全 `#` 注释块），但严禁模块顶层未注释的执行调用。
+- `--mode project`（投产前全链路审计）：
+  动态从 `start_execute.py` 幂等块反推任意合法入口名与嵌套 `save_msg` 包装函数，消除存量历史风格噪音，同时输出「信鸽客户端官方审查（`v1.0.30`）门禁预判」（含 `RP002` `main.py`/`global_data.py` 与 `RP003` `shop_unique_tag` 校验）。
 
 退出码约定：存在任何 `[ERROR]` 时返回 `1`；仅存在 `[WARN]` 或全部通过时返回 `0`。
 """
@@ -31,13 +31,63 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 _FRAMEWORK_PY_FILES = {"main.py", "global_data.py", "start_execute.py", "__init__.py", "_lib.py"}
-_SKIP_LOCAL_SUBDIRS = {"__pycache__", "logs", "log", "resources", "resource", ".git", ".idea", ".vscode", "data", "output", "tmp", "temp"}
+_SKIP_LOCAL_SUBDIRS = {
+    "__pycache__",
+    "logs",
+    "log",
+    "resources",
+    "resource",
+    ".git",
+    ".idea",
+    ".vscode",
+    ".workbuddy",
+    ".claude",
+    ".codex",
+    "tests",
+    "test",
+    "venv",
+    "env",
+    "data",
+    "output",
+    "tmp",
+    "temp",
+}
 _FLOW_ENTRY_NAMES = {"start", "collect"}
+_HELPER_MOD_SUFFIXES = ("_utils", "_util", "_stat_record", "_http", "_sign", "_helper", "_helpers")
 _RE_NESTED_PACK = re.compile(r"(?:^|\.)a\d+\.a\d+(?:\.|$)")
 _RE_PACK_ROOT = re.compile(r"^a\d+$")
 _RE_REAL_BASE65 = re.compile(r"BASE65:[A-Za-z0-9+/=_-]{24,}")
 _RE_HARDCODED_TS = re.compile(r"(?:^|[?&])ts___=(\d{10,13})(?=$|&)")
 _RE_HARDCODED_CO_ID = re.compile(r"(?:^|[?&])(?:owner_co_id|authorize_co_id)=(\d{5,})(?=$|&)")
+_RE_HARDCODED_CHROME_UA = re.compile(r"Chrome/\d{2,3}\.\d+\.\d+\.\d+")
+_BAD_EXCEPT_TYPOS = {
+    "exception": "Exception",
+    "valueerroe": "ValueError",
+    "keyerroe": "KeyError",
+    "typeerroe": "TypeError",
+    "indexerroe": "IndexError",
+    "runtimeerroe": "RuntimeError",
+    "attributeerroe": "AttributeError",
+    "baseexception": "BaseException",
+}
+
+# 对应信鸽客户端官方 code-review_v1.0.30.md 的 critical 门禁或必崩高危规则码
+_CLIENT_GATE_CRITICAL_CODES = {
+    "RP002_MAIN_CONTRACT",
+    "RP003_SHOP_UNIQUE_TAG",
+    "RP004_FILE_NAME_ORDER",
+    "RP004_ADD_COL_AND_STORAGE_PAIR",
+    "RP004_EXEC_TAG_ORDER",
+    "PY001_BAD_EXCEPT_NAME",
+    "PY002_SILENT_EXCEPT",
+    "HARDCODED_PRIVATE_KEY",
+    "UNCOMMENTED_BASE65_PARAM",
+    "ADD_EXCEL_COL_FLOW_KEY_RISK",
+    "ADD_EXCEL_COL_END_EXCEL_BUG",
+    "ZBOT_WAIT_ELEMENT_BUG",
+    "ZWEB_DOWNLOAD_TYPO",
+    "FLOW_IMPLICIT_NONE_RETURN",
+}
 
 # 允许出现在模块顶层赋值语句右侧的纯包装器/常量值构造调用（无业务执行副作用）
 _SAFE_TOPLEVEL_INIT_CALLS = {
@@ -45,6 +95,13 @@ _SAFE_TOPLEVEL_INIT_CALLS = {
     "zbot.zweb.zweb",
     "zwin",
     "zbot.win.zwin",
+    "logging.init_logging",
+    "zbot.logging.init_logging",
+    "init_logging",
+    "count",
+    "itertools.count",
+    "ContextVar",
+    "contextvars.ContextVar",
     "re.compile",
     "compile",
     "logging.getLogger",
@@ -107,6 +164,13 @@ _SAFE_TOPLEVEL_INIT_CALLS = {
     "os.path.expanduser",
     "os.getenv",
     "os.environ.get",
+}
+
+# 历史老工程顶层只读时间获取调用：降级为 WARN 而不按 ERROR 阻断
+_WARN_ONLY_TOPLEVEL_CALLS = {
+    "zbot.date.get_current_datetime",
+    "date.get_current_datetime",
+    "get_current_datetime",
 }
 
 _SAFE_CHAINED_VALUE_METHODS = {
@@ -362,26 +426,37 @@ def _expr_starts_with_single_quote(node: ast.AST, quoted_vars: Set[str]) -> bool
 
 
 def _expr_is_exempt_rpa_date(node: ast.AST) -> bool:
-    """判断 `'RPA日期'` 是否为空字符串 `''` 或含区间分隔符 `~` / `至` 的非单日期文本（此类值不会被 Excel 误转为日期序列值）。"""
+    """判断 `'RPA日期'` 是否为空字符串 `''` 或日期区间拼串（`~`/`至`/`-` 双变量拼串不会被 Excel 误转为单日序列值）。"""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value == "" or ("~" in node.value) or ("至" in node.value)
     if isinstance(node, ast.JoinedStr):
+        fmt_count = sum(1 for p in node.values if isinstance(p, ast.FormattedValue))
         for part in node.values:
             if isinstance(part, ast.Constant) and isinstance(part.value, str):
                 if "~" in part.value or "至" in part.value:
                     return True
+                if fmt_count >= 2 and "-" in part.value:
+                    return True
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        has_dash = False
+        non_const_parts = 0
         for sub in ast.walk(node):
             if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
                 if "~" in sub.value or "至" in sub.value:
                     return True
+                if sub.value.strip() == "-":
+                    has_dash = True
+            elif isinstance(sub, ast.Name):
+                non_const_parts += 1
+        if has_dash and non_const_parts >= 2:
+            return True
     if isinstance(node, ast.IfExp):
         return _expr_is_exempt_rpa_date(node.body) and _expr_is_exempt_rpa_date(node.orelse)
     return False
 
 
 def _find_unsafe_calls_in_expr(expr: ast.AST) -> List[ast.Call]:
-    """检查顶层赋值表达式中是否包含非白名单的执行性函数调用。"""
+    """检查顶层赋值表达式中是否包含非白名单的执行性函数调用（放行单层装饰器函数引用包装）。"""
     unsafe: List[ast.Call] = []
 
     def _walk(n: ast.AST) -> None:
@@ -394,6 +469,16 @@ def _find_unsafe_calls_in_expr(expr: ast.AST) -> List[ast.Call]:
                     _walk(arg)
                 for kw in n.keywords:
                     _walk(kw.value)
+                return
+            # 放行顶层纯函数包装 `fn = _logged_stage('阶段')(fn)`（无外部副作用）
+            if (
+                isinstance(n.func, ast.Call)
+                and len(n.args) == 1
+                and not n.keywords
+                and isinstance(n.args[0], (ast.Name, ast.Attribute))
+                and all(isinstance(a, ast.Constant) for a in n.func.args)
+                and all(isinstance(kw.value, ast.Constant) for kw in n.func.keywords)
+            ):
                 return
             if isinstance(n.func, ast.Attribute) and n.func.attr in _SAFE_CHAINED_VALUE_METHODS:
                 recv_unsafe = _find_unsafe_calls_in_expr(n.func.value)
@@ -410,6 +495,29 @@ def _find_unsafe_calls_in_expr(expr: ast.AST) -> List[ast.Call]:
 
     _walk(expr)
     return unsafe
+
+
+def _stmt_always_terminates(stmts: List[ast.stmt]) -> bool:
+    """保守判断语句序列是否必然以 `return` 或 `raise` 终止（用于精准捕获隐式 fall-off 返回 None）。"""
+    for stmt in reversed(stmts):
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            return True
+        if isinstance(stmt, ast.If):
+            if stmt.orelse and _stmt_always_terminates(stmt.body) and _stmt_always_terminates(stmt.orelse):
+                return True
+            return False
+        if isinstance(stmt, ast.Try):
+            body_ok = _stmt_always_terminates(stmt.body)
+            handlers_ok = all(_stmt_always_terminates(h.body) for h in stmt.handlers) if stmt.handlers else True
+            if body_ok and handlers_ok:
+                return True
+            if stmt.finalbody and _stmt_always_terminates(stmt.finalbody):
+                return True
+            return False
+        if isinstance(stmt, ast.With):
+            return _stmt_always_terminates(stmt.body)
+        return False
+    return False
 
 
 def _check_min_flow_entry_params(fn: ast.FunctionDef, min_params: int = 5) -> Tuple[bool, str]:
@@ -429,22 +537,29 @@ def _check_min_flow_entry_params(fn: ast.FunctionDef, min_params: int = 5) -> Tu
     return True, ""
 
 
-def _extract_project_dispatch_calls(start_exec_path: Path) -> Tuple[Dict[str, List[Tuple[str, ast.Call]]], List[Tuple[str, ast.Call]]]:
-    """轻量读取同目录 `start_execute.py` 中的业务子流程调度调用，供动态校验入口函数契约使用。"""
+def _extract_project_dispatch_calls(
+    start_exec_path: Path,
+) -> Tuple[Dict[str, List[Tuple[str, ast.Call]]], List[Tuple[str, ast.Call]], bool]:
+    """读取同目录 `start_execute.py` 中的业务子流程调度调用（支持幂等块动态反推任意入口名与三态 `is None` 检测）。"""
     by_mod: Dict[str, List[Tuple[str, ast.Call]]] = {}
     all_calls: List[Tuple[str, ast.Call]] = []
+    has_tristate_none = False
     if not start_exec_path.is_file():
-        return by_mod, all_calls
+        return by_mod, all_calls, has_tristate_none
     try:
         tree = _parse_ast_quiet(start_exec_path.read_text(encoding="utf-8-sig"), filename=str(start_exec_path))
     except Exception:
-        return by_mod, all_calls
+        return by_mod, all_calls, has_tristate_none
 
     stdlib_set = set(getattr(sys, "stdlib_module_names", set())) | _STDLIB_AND_COMMON_DEPS
     mod_aliases: Dict[str, str] = {}
     func_aliases: Dict[str, Tuple[str, str]] = {}
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            for op, cmp_v in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(cmp_v, ast.Constant) and cmp_v.value is None:
+                    has_tristate_none = True
         if isinstance(node, ast.Import):
             for alias in node.names:
                 rmod = alias.name.split(".")[0]
@@ -456,22 +571,105 @@ def _extract_project_dispatch_calls(start_exec_path: Path) -> Tuple[Dict[str, Li
                 for alias in node.names:
                     func_aliases[alias.asname or alias.name] = (rmod, alias.name)
 
+    def _local_ref(expr: ast.AST) -> Optional[Tuple[str, str]]:
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+            if expr.value.id in mod_aliases:
+                return (mod_aliases[expr.value.id], expr.attr)
+        elif isinstance(expr, ast.Name) and expr.id in func_aliases:
+            return func_aliases[expr.id]
+        return None
+
+    # 追踪静态元组表中携带的本地业务函数引用（如 `for key, fn in [('...', mod.export_fn)]: fn(...)`）
+    tuple_table_funcs: Dict[str, List[Tuple[str, str]]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if isinstance(node.value, (ast.List, ast.Tuple)):
+                refs: List[Tuple[str, str]] = []
+                for elt in node.value.elts:
+                    if isinstance(elt, (ast.Tuple, ast.List)):
+                        for sub_e in elt.elts:
+                            r = _local_ref(sub_e)
+                            if r:
+                                refs.append(r)
+                if refs:
+                    tuple_table_funcs[node.targets[0].id] = refs
+
+    loop_fn_vars: Dict[str, List[Tuple[str, str]]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Tuple) and isinstance(node.iter, ast.Name):
+            if node.iter.id in tuple_table_funcs:
+                for t_elt in node.target.elts:
+                    if isinstance(t_elt, ast.Name):
+                        loop_fn_vars[t_elt.id] = tuple_table_funcs[node.iter.id]
+
+    idem_dispatched: Set[Tuple[str, str]] = set()
+
+    def _is_idem(c: ast.Call) -> bool:
+        dn = _get_dotted_name(c.func)
+        return dn.endswith("dete_exec_msg_sub") or dn.endswith("deter_exe_msg")
+
+    def _stmt_starts_idem(st: ast.stmt) -> bool:
+        if isinstance(st, (ast.Assign, ast.Expr)) and isinstance(st.value, ast.Call):
+            return _is_idem(st.value)
+        if isinstance(st, ast.If):
+            return any(isinstance(s, ast.Call) and _is_idem(s) for s in ast.walk(st.test))
+        return False
+
+    def _scan_stmts(stmts: List[ast.stmt]) -> None:
+        in_idem = False
+        for st in stmts:
+            if _stmt_starts_idem(st):
+                in_idem = True
+                if isinstance(st, ast.If):
+                    for s in ast.walk(st):
+                        if isinstance(s, ast.Call):
+                            r = _local_ref(s.func)
+                            if r and not r[0].endswith(_HELPER_MOD_SUFFIXES):
+                                idem_dispatched.add(r)
+                continue
+            if in_idem:
+                if isinstance(st, (ast.For, ast.While, ast.FunctionDef)):
+                    in_idem = False
+                else:
+                    for s in ast.walk(st):
+                        if isinstance(s, ast.Call):
+                            r = _local_ref(s.func)
+                            if r and not r[0].endswith(_HELPER_MOD_SUFFIXES):
+                                idem_dispatched.add(r)
+                            elif isinstance(s.func, ast.Name) and s.func.id in loop_fn_vars:
+                                for tf in loop_fn_vars[s.func.id]:
+                                    if not tf[0].endswith(_HELPER_MOD_SUFFIXES):
+                                        idem_dispatched.add(tf)
+                    continue
+            if isinstance(st, (ast.FunctionDef, ast.For, ast.While)):
+                _scan_stmts(st.body)
+            elif isinstance(st, ast.If):
+                _scan_stmts(st.body)
+                if st.orelse:
+                    _scan_stmts(st.orelse)
+            elif isinstance(st, ast.Try):
+                _scan_stmts(st.body)
+                for h in st.handlers:
+                    _scan_stmts(h.body)
+
+    _scan_stmts(tree.body)
+
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        pair: Optional[Tuple[str, str]] = None
-        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-            recv = node.func.value.id
-            if recv in mod_aliases:
-                pair = (mod_aliases[recv], node.func.attr)
-        elif isinstance(node.func, ast.Name) and node.func.id in func_aliases:
-            pair = func_aliases[node.func.id]
+        pairs: List[Tuple[str, str]] = []
+        r = _local_ref(node.func)
+        if r is not None:
+            pairs.append(r)
+        elif isinstance(node.func, ast.Name) and node.func.id in loop_fn_vars:
+            pairs.extend(loop_fn_vars[node.func.id])
 
-        if pair and _is_flow_entry_func_name(pair[1]):
-            by_mod.setdefault(pair[0], []).append((pair[1], node))
-            all_calls.append((pair[1], node))
+        for p_mod, p_fn in pairs:
+            if _is_flow_entry_func_name(p_fn) or (p_mod, p_fn) in idem_dispatched:
+                by_mod.setdefault(p_mod, []).append((p_fn, node))
+                all_calls.append((p_fn, node))
 
-    return by_mod, all_calls
+    return by_mod, all_calls, has_tristate_none
 
 
 def _validate_call_against_funcdef(
@@ -532,10 +730,12 @@ def validate_single_flow_file(
     expected_calls: Optional[List[Tuple[str, ast.Call]]] = None,
     enforce_rpa_date_error: bool = True,
     check_helper_bloat: bool = True,
+    has_tristate_none: Optional[bool] = None,
 ) -> List[Diagnostic]:
     """对单个信鸽 `.py` 文件执行静态合规检查（支持 `role='flow'` 业务子流程与 `role='utility'` 本地工具模块）。"""
     diags: List[Diagnostic] = []
     f_label = str(file_path)
+    strict_new_flow = bool(check_helper_bloat)
 
     if not file_path.is_file():
         diags.append(
@@ -570,17 +770,25 @@ def validate_single_flow_file(
         )
         return diags
 
+    source_lines = source.splitlines()
+    effective_code_lines = sum(1 for ln in source_lines if ln.strip() and not ln.lstrip().startswith("#"))
     doc_const_ids = _collect_docstring_const_ids(tree)
+    has_mte_replace_guard = "mteReplace" in source
+    has_openpyxl_text_format = "number_format" in source and ("'@'" in source or '"@"' in source)
 
-    # 2. 导入检查：禁留 xbot / xbot_visual / xbot_extensions 与嵌套 a*.a*，同时收集 Session / zweb page 变量
+    # 2. 导入检查：禁留 xbot / 嵌套 a*.a*，收集 Session / zweb 变量，并在新代码模式拦截 typing / __future__ 口音
     session_vars: Set[str] = set()
     zweb_vars: Set[str] = {"web"}
     zweb_page_vars: Set[str] = {"page", "web_page", "webpage", "browser_page"}
+    reported_type_accent = False
+    has_zipfile_import = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 mod = alias.name
                 root_mod = mod.split(".")[0]
+                if root_mod == "zipfile":
+                    has_zipfile_import = True
                 if root_mod in ("xbot", "xbot_visual", "xbot_extensions"):
                     diags.append(
                         Diagnostic(
@@ -601,10 +809,23 @@ def validate_single_flow_file(
                             f"禁止导入嵌套冗余指令包路径 `{mod}`，请直接从顶层 `a<数字>` 包导入",
                         )
                     )
+                if strict_new_flow and role == "flow" and root_mod == "typing" and not reported_type_accent:
+                    reported_type_accent = True
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "MODEL_ACCENT_TYPE_ANNOTATIONS",
+                            f_label,
+                            node.lineno,
+                            "新生成业务子流程禁止引入 `typing` 或类型注解（去模型口音硬锁：保持贵司原生直白 Python 写法，不写 `: str` / `-> bool`）",
+                        )
+                    )
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             root_mod = mod.split(".")[0] if mod else ""
             imported_names = [a.name for a in node.names]
+            if root_mod == "zipfile":
+                has_zipfile_import = True
             if (
                 root_mod in ("xbot", "xbot_visual", "xbot_extensions")
                 or (node.level > 0 and (mod == "package" or "package" in imported_names))
@@ -628,6 +849,29 @@ def validate_single_flow_file(
                         f"禁止导入嵌套冗余指令包路径 `from {mod} import ...`，请直接从顶层 `a<数字>` 包导入",
                     )
                 )
+            if strict_new_flow and role == "flow":
+                if (mod == "__future__" and "annotations" in imported_names) or root_mod == "typing":
+                    if not reported_type_accent:
+                        reported_type_accent = True
+                        diags.append(
+                            Diagnostic(
+                                "ERROR",
+                                "MODEL_ACCENT_TYPE_ANNOTATIONS",
+                                f_label,
+                                node.lineno,
+                                f"禁止导入 `from {mod} import ...`（去模型口音硬锁：信鸽业务子流程不写 `from __future__ import annotations`、`typing` 或类型注解）",
+                            )
+                        )
+                if root_mod == "tempfile" and any(n in ("NamedTemporaryFile", "TemporaryDirectory") for n in imported_names):
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "MODEL_ACCENT_DEFENSIVE_BLOAT",
+                            f_label,
+                            node.lineno,
+                            "禁止在业务子流程中引入 `NamedTemporaryFile` / `TemporaryDirectory` 做过度原子落盘包装，请直接写入 `folder_create` 目录并校验文件存在且大小 > 0",
+                        )
+                    )
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
             rhs_fn = _get_dotted_name(node.value.func)
             if rhs_fn == "requests.Session":
@@ -665,12 +909,11 @@ def validate_single_flow_file(
                 )
             )
 
-    # 3. 顶层结构、入口函数动态契约、私有函数/顶层常量过度拆分、返回值与未保护顶层调用检查
+    # 3. 顶层结构、重复定义（PY008）、入口动态契约、模型口音硬锁与未保护顶层调用检查
     top_func_defs: Dict[str, ast.FunctionDef] = {}
     flow_entry_defs: Dict[str, ast.FunctionDef] = {}
     private_helper_defs: Dict[str, ast.FunctionDef] = {}
     top_scalar_consts: Dict[str, int] = {}
-    has_main_guard = False
 
     for idx, stmt in enumerate(tree.body):
         if idx == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
@@ -682,6 +925,16 @@ def validate_single_flow_file(
             continue
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if isinstance(stmt, ast.FunctionDef):
+                if stmt.name in top_func_defs:
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "PY008_DUP_FUNC_DEF",
+                            f_label,
+                            stmt.lineno,
+                            f"[客户端 PY008] 同一文件内重复定义了同名函数 `def {stmt.name}`（首次定义于 L{top_func_defs[stmt.name].lineno}），后者将静默覆盖前者",
+                        )
+                    )
                 top_func_defs[stmt.name] = stmt
                 if _is_flow_entry_func_name(stmt.name):
                     flow_entry_defs[stmt.name] = stmt
@@ -689,19 +942,28 @@ def validate_single_flow_file(
                     private_helper_defs[stmt.name] = stmt
             continue
         if isinstance(stmt, ast.ClassDef):
+            if strict_new_flow and role == "flow":
+                diags.append(
+                    Diagnostic(
+                        "ERROR",
+                        "MODEL_ACCENT_DEFENSIVE_BLOAT",
+                        f_label,
+                        stmt.lineno,
+                        f"业务子流程禁止定义冗余类 `class {stmt.name}`（去模型口音硬锁：请直接按顺序在入口函数内编写流程逻辑）",
+                    )
+                )
             continue
         if _is_main_guard(stmt):
-            has_main_guard = True
             continue
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             val = stmt.value
             if val is None:
                 continue
-            # 收集模块顶层短标量全大写常量（豁免超长 schema 字典/百列配置）
+            # 收集模块顶层短标量全大写常量（豁免 FLOW_NAME 及超长 schema 字典/百列配置）
             assign_targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             if len(assign_targets) == 1 and isinstance(assign_targets[0], ast.Name):
                 cname = assign_targets[0].id
-                if cname.isupper() and len(cname) >= 3 and not cname.startswith("__"):
+                if cname.isupper() and len(cname) >= 3 and not cname.startswith("__") and cname != "FLOW_NAME":
                     is_short_scalar = (
                         isinstance(val, ast.Constant)
                         and isinstance(val.value, (str, int, float, bool))
@@ -715,15 +977,27 @@ def validate_single_flow_file(
                         top_scalar_consts[cname] = stmt.lineno
             unsafe_calls = _find_unsafe_calls_in_expr(val)
             for uc in unsafe_calls:
-                diags.append(
-                    Diagnostic(
-                        "ERROR",
-                        "UNGUARDED_TOPLEVEL_CALL",
-                        f_label,
-                        uc.lineno,
-                        f"模块顶层存在未受 `if __name__ == '__main__':` 保护的执行性调用 `{_short_expr(uc, 80)}`（被 import 时将直接触发执行）",
+                uc_name = _get_dotted_name(uc.func)
+                if uc_name in _WARN_ONLY_TOPLEVEL_CALLS:
+                    diags.append(
+                        Diagnostic(
+                            "WARN",
+                            "UNGUARDED_TOPLEVEL_CALL",
+                            f_label,
+                            uc.lineno,
+                            f"模块顶层存在时间获取调用 `{_short_expr(uc, 80)}`（建议移入函数内，避免跨天运行日期固化）",
+                        )
                     )
-                )
+                else:
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "UNGUARDED_TOPLEVEL_CALL",
+                            f_label,
+                            uc.lineno,
+                            f"模块顶层存在未受保护的执行性调用 `{_short_expr(uc, 80)}`（被 import 时将直接触发执行；调试代码请整块 `#` 注释）",
+                        )
+                    )
             continue
 
         # 其余顶层语句（裸 Expr 函数调用、For/While/With/If 等）扫描全部调用
@@ -734,7 +1008,7 @@ def validate_single_flow_file(
                     "UNGUARDED_TOPLEVEL_CALL",
                     f_label,
                     stmt.lineno,
-                    f"模块顶层存在未受 `if __name__ == '__main__':` 保护的直接函数调用 `{_short_expr(stmt.value, 80)}`",
+                    f"模块顶层存在未注释的直接函数调用 `{_short_expr(stmt.value, 80)}`（测试调用请整行 `#` 注释）",
                 )
             )
         else:
@@ -747,20 +1021,64 @@ def validate_single_flow_file(
                         "UNGUARDED_TOPLEVEL_CALL",
                         f_label,
                         first_c.lineno,
-                        f"模块顶层控制块内存在未受 `if __name__ == '__main__':` 保护的调用 `{_short_expr(first_c, 80)}`",
+                        f"模块顶层控制块内存在未注释的调用 `{_short_expr(first_c, 80)}`",
                     )
                 )
 
+    # 去模型口音硬锁：检查函数/变量类型注解（仅 --mode file / 新生成 *_temp.py）
+    if strict_new_flow and role == "flow" and not reported_type_accent:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                all_args = (
+                    list(getattr(node.args, "posonlyargs", []))
+                    + list(node.args.args)
+                    + list(node.args.kwonlyargs)
+                )
+                if node.args.vararg:
+                    all_args.append(node.args.vararg)
+                if node.args.kwarg:
+                    all_args.append(node.args.kwarg)
+                if node.returns is not None or any(a.annotation is not None for a in all_args):
+                    reported_type_accent = True
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "MODEL_ACCENT_TYPE_ANNOTATIONS",
+                            f_label,
+                            node.lineno,
+                            f"函数 `def {node.name}(...)` 包含类型注解（去模型口音硬锁：请移除所有 `: str` / `-> bool` 等类型标注，保持贵司原生直白签名）",
+                        )
+                    )
+                    break
+            elif isinstance(node, ast.AnnAssign):
+                reported_type_accent = True
+                diags.append(
+                    Diagnostic(
+                        "ERROR",
+                        "MODEL_ACCENT_TYPE_ANNOTATIONS",
+                        f_label,
+                        node.lineno,
+                        "检测到变量类型注解（如 `x: str = ...`）（去模型口音硬锁：请直接写普通赋值 `x = ...`）",
+                    )
+                )
+                break
+
     if role == "flow":
-        # 动态适配目标工程 `start_execute.py` 的实际调度签名（兼容 5/6/7/9/11 参及 start/collect）
+        # 动态适配目标工程 `start_execute.py` 的实际调度签名（兼容 5/6/7/9/11 参及自定义入口名）
         mod_calls = expected_calls
         sibling_calls: List[Tuple[str, ast.Call]] = []
-        if mod_calls is None:
+        se_tristate = has_tristate_none
+        if mod_calls is None or se_tristate is None:
             se_candidate = file_path.parent / "start_execute.py"
             if se_candidate.is_file():
-                by_mod, sibling_calls = _extract_project_dispatch_calls(se_candidate)
-                mod_calls = by_mod.get(file_path.stem)
+                by_mod, sibling_calls, det_tristate = _extract_project_dispatch_calls(se_candidate)
+                if mod_calls is None:
+                    mod_calls = by_mod.get(file_path.stem)
+                if se_tristate is None:
+                    se_tristate = det_tristate
+        se_tristate = bool(se_tristate)
 
+        active_entry_fns: Dict[str, ast.FunctionDef] = {}
         if mod_calls:
             for req_fn_name, call_node in mod_calls:
                 target_fn = top_func_defs.get(req_fn_name)
@@ -775,6 +1093,7 @@ def validate_single_flow_file(
                         )
                     )
                 else:
+                    active_entry_fns[req_fn_name] = target_fn
                     ok_bind, bind_err = _validate_call_against_funcdef(call_node, target_fn)
                     if not ok_bind:
                         diags.append(
@@ -801,6 +1120,7 @@ def validate_single_flow_file(
                     )
                 )
             else:
+                active_entry_fns[entry_fn.name] = entry_fn
                 ok_min, min_err = _check_min_flow_entry_params(entry_fn, min_params=5)
                 if not ok_min:
                     diags.append(
@@ -813,7 +1133,6 @@ def validate_single_flow_file(
                         )
                     )
                 elif sibling_calls:
-                    # 若同目录存在 start_execute.py，检验新建子流程入口是否兼容同工程至少一种既有调度签名
                     compat_any = any(
                         _validate_call_against_funcdef(sc_node, entry_fn)[0]
                         for _, sc_node in sibling_calls
@@ -830,39 +1149,35 @@ def validate_single_flow_file(
                             )
                         )
 
-        if not has_main_guard:
-            diags.append(
-                Diagnostic(
-                    "WARN",
-                    "MISSING_MAIN_GUARD",
-                    f_label,
-                    max(1, len(source.splitlines())),
-                    "缺少底部 `if __name__ == '__main__':` 独立单测保护块",
-                )
+        # 去模型口音检查 1：常规流（<250 行）或主入口空壳（<30 行）禁拆 >=2 个单次 `_xxx` 私有函数
+        if strict_new_flow and len(private_helper_defs) >= 2:
+            main_entry = next(iter(active_entry_fns.values()), None)
+            entry_span = (
+                (getattr(main_entry, "end_lineno", main_entry.lineno) - main_entry.lineno + 1)
+                if main_entry is not None
+                else 0
             )
-
-        # v2.0 反过度工程化检查 1：检测模块内是否存在 >=2 个仅单次调用（或未调用）的顶层 `_xxx` 私有辅助函数
-        if check_helper_bloat and len(private_helper_defs) >= 2:
-            helper_call_counts: Dict[str, int] = {hname: 0 for hname in private_helper_defs}
-            for n in ast.walk(tree):
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in helper_call_counts:
-                    helper_call_counts[n.func.id] += 1
-            single_use_helpers = [h for h, cnt in helper_call_counts.items() if cnt <= 1]
-            if len(single_use_helpers) >= 2:
-                first_h_line = private_helper_defs[single_use_helpers[0]].lineno
-                diags.append(
-                    Diagnostic(
-                        "WARN",
-                        "EXCESSIVE_SINGLE_USE_HELPERS",
-                        f_label,
-                        first_h_line,
-                        f"检测到 {len(single_use_helpers)} 个仅单次调用（或未调用）的顶层 `_` 私有函数（{', '.join(f'`{h}`' for h in single_use_helpers[:6])}）："
-                        "信鸽子流程推荐在单个 `def start(...)` 内自顶向下按步骤顺序编写，建议将单次步骤直接拍平内联，避免过度拆分",
+            if effective_code_lines < 250 or (main_entry is not None and entry_span < 30):
+                helper_call_counts: Dict[str, int] = {hname: 0 for hname in private_helper_defs}
+                for n in ast.walk(tree):
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in helper_call_counts:
+                        helper_call_counts[n.func.id] += 1
+                single_use_helpers = [h for h, cnt in helper_call_counts.items() if cnt <= 1]
+                if len(single_use_helpers) >= 2:
+                    first_h_line = private_helper_defs[single_use_helpers[0]].lineno
+                    diags.append(
+                        Diagnostic(
+                            "WARN",
+                            "EXCESSIVE_SINGLE_USE_HELPERS",
+                            f_label,
+                            first_h_line,
+                            f"检测到 {len(single_use_helpers)} 个仅单次调用（或未调用）的顶层 `_` 私有函数（{', '.join(f'`{h}`' for h in single_use_helpers[:6])}）："
+                            "常规信鸽子流程（<250 行）必须在单个 `def start(...)` 内按步骤顺序直写，请拍平内联",
+                        )
                     )
-                )
 
-        # v2.0 反过度工程化检查 2：检测模块顶层是否抽离了 >=3 个仅单次使用的短标量全局常量
-        if check_helper_bloat and len(top_scalar_consts) >= 3:
+        # 去模型口音检查 2：顶层禁止堆砌 >=3 个仅单次使用的短标量全局常量（已豁免 FLOW_NAME）
+        if strict_new_flow and len(top_scalar_consts) >= 3:
             const_load_counts: Dict[str, int] = {c: 0 for c in top_scalar_consts}
             for n in ast.walk(tree):
                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in const_load_counts:
@@ -877,12 +1192,12 @@ def validate_single_flow_file(
                         f_label,
                         first_c_line,
                         f"检测到 {len(single_use_consts)} 个仅单次使用（或未使用）的顶层全局常量（{', '.join(f'`{c}`' for c in single_use_consts[:6])}）："
-                        "信鸽子流程推荐模块顶层保持极简（仅保留 `web = zweb()`），URL/请求头/常量请就近定义在 `start()` 对应步骤内",
+                        "模块顶层保持极简（仅保留 `web = zweb()` 及可选 `FLOW_NAME`），URL/常量请就近定义在 `start()` 对应步骤内",
                     )
                 )
 
-        # v2.0 运行契约防呆：检查业务主入口是否显式返回 None（含 `return None` 或三元 `else None`）
-        if check_helper_bloat and flow_entry_defs:
+        # 返回值契约双检：① 抓漏写 return 的隐式 fall-off（PY003 / 第7节第2条）；② 上下文感知显式 return None
+        if active_entry_fns:
             def _iter_direct_returns(fn_node: ast.FunctionDef):
                 stack = list(fn_node.body)
                 while stack:
@@ -894,31 +1209,45 @@ def validate_single_flow_file(
                         continue
                     stack.extend(ast.iter_child_nodes(cur))
 
-            for ef_name, ef_node in flow_entry_defs.items():
-                for ret_node in _iter_direct_returns(ef_node):
-                    rv = ret_node.value
-                    returns_none = (
-                        (isinstance(rv, ast.Constant) and rv.value is None)
-                        or (
-                            isinstance(rv, ast.IfExp)
-                            and (
-                                (isinstance(rv.body, ast.Constant) and rv.body.value is None)
-                                or (isinstance(rv.orelse, ast.Constant) and rv.orelse.value is None)
-                            )
-                        )
-                    )
-                    if returns_none:
+            for ef_name, ef_node in active_entry_fns.items():
+                direct_rets = list(_iter_direct_returns(ef_node))
+                # 1) 隐式漏 return（无 return 语句，或主干末尾 fall-off 未以 return/raise 终止）
+                if not _stmt_always_terminates(ef_node.body):
+                    if strict_new_flow or len(direct_rets) > 0:
                         diags.append(
                             Diagnostic(
-                                "WARN",
-                                "FLOW_RETURNS_NONE",
+                                "ERROR" if strict_new_flow else "WARN",
+                                "FLOW_IMPLICIT_NONE_RETURN",
                                 f_label,
-                                ret_node.lineno,
-                                f"业务入口 `def {ef_name}(...)` 存在返回 `None` 的分支（`{_short_expr(ret_node, 60)}`）："
-                                "请统一返回明确布尔值 `True` 或 `False`，避免与 `start_execute.py` 的 `result == True` 判定语义混淆",
+                                getattr(ef_node, "end_lineno", ef_node.lineno),
+                                f"[客户端 PY003] 业务入口 `def {ef_name}(...)` 缺少兜底 `return True/False`（存在隐式 fall-off 返回 `None` 路径），将导致 `start_execute.py` 的 `result == True` 永假",
                             )
                         )
-                        break
+                # 2) 显式 return None：仅在未采用三态 is None 协议的新代码模式下告警
+                if strict_new_flow and not se_tristate:
+                    for ret_node in direct_rets:
+                        rv = ret_node.value
+                        returns_none = (
+                            (isinstance(rv, ast.Constant) and rv.value is None)
+                            or (
+                                isinstance(rv, ast.IfExp)
+                                and (
+                                    (isinstance(rv.body, ast.Constant) and rv.body.value is None)
+                                    or (isinstance(rv.orelse, ast.Constant) and rv.orelse.value is None)
+                                )
+                            )
+                        )
+                        if returns_none:
+                            diags.append(
+                                Diagnostic(
+                                    "WARN",
+                                    "FLOW_RETURNS_NONE",
+                                    f_label,
+                                    ret_node.lineno,
+                                    f"业务入口 `def {ef_name}(...)` 显式返回了 `None`（`{_short_expr(ret_node, 60)}`），但当前工程未检测到 `is None` 三态承接：请默认返回 `True` 或 `False`",
+                                )
+                            )
+                            break
 
     # 4. 收集带前导单引号的字符串变量名，辅助 `'RPA日期'` 检查
     quoted_vars: Set[str] = set()
@@ -929,15 +1258,169 @@ def validate_single_flow_file(
                     if isinstance(t, ast.Name):
                         quoted_vars.add(t.id)
 
-    # 5. 检查 `'RPA日期'` 前导单引号、`page.download` 拼写错误、`requests` timeout、网页 `.open`/`.close`、敏感硬编码
+    # 4.5 预扫 `with ...open(...)`、返回 `page` 的辅助函数、过度防御体操与官方客户端规则（PY001/002/006、RP004）
+    with_open_call_ids: Set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With):
+            for item in node.items:
+                for sub in ast.walk(item.context_expr):
+                    if isinstance(sub, ast.Call):
+                        with_open_call_ids.add(id(sub))
+
+    # 找出返回页面对象的登录/切店辅助函数，其内部 web.open() 属于交由调用方关闭的正常模式
+    page_factory_open_lines: Set[int] = set()
+    for fn_node in top_func_defs.values():
+        opened_vars: Dict[str, int] = {}
+        for sub in ast.walk(fn_node):
+            if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Call):
+                if isinstance(sub.value.func, ast.Attribute) and sub.value.func.attr == "open":
+                    recv_n = _get_dotted_name(sub.value.func.value)
+                    if recv_n in zweb_vars:
+                        for t in sub.targets:
+                            if isinstance(t, ast.Name):
+                                opened_vars[t.id] = sub.value.lineno
+        if opened_vars:
+            for sub in ast.walk(fn_node):
+                if isinstance(sub, ast.Return) and isinstance(sub.value, ast.Name) and sub.value.id in opened_vars:
+                    page_factory_open_lines.add(opened_vars[sub.value.id])
+
+    # 去模型口音：检测密集 isinstance(..., bool)、手写 zipfile 验 .xlsx、过度 try...except
+    if strict_new_flow and role == "flow":
+        bool_isinstance_lines: List[int] = []
+        xlsx_zipfile_line: Optional[int] = None
+        over_try_lines: List[int] = []
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _get_dotted_name(node.func) == "isinstance" and len(node.args) >= 2:
+                arg2_s = _short_expr(node.args[1], 40)
+                if "bool" in arg2_s:
+                    bool_isinstance_lines.append(node.lineno)
+            elif has_zipfile_import and isinstance(node, ast.Call) and _get_dotted_name(node.func) in ("zipfile.ZipFile", "ZipFile"):
+                if "workbook.xml" in source or "[Content_Types].xml" in source or ".xlsx" in source.lower():
+                    if xlsx_zipfile_line is None:
+                        xlsx_zipfile_line = node.lineno
+            elif isinstance(node, ast.Try) and not node.finalbody:
+                over_try_lines.append(node.lineno)
+
+        if len(bool_isinstance_lines) >= 3:
+            diags.append(
+                Diagnostic(
+                    "ERROR",
+                    "MODEL_ACCENT_DEFENSIVE_BLOAT",
+                    f_label,
+                    bool_isinstance_lines[0],
+                    f"检测到 {len(bool_isinstance_lines)} 处密集 `isinstance(..., bool)` 防御性类型体操（去模型口音硬锁：请直接按信鸽简洁风格使用参数与字典值）",
+                )
+            )
+        if xlsx_zipfile_line is not None and ".zip" not in source.lower():
+            diags.append(
+                Diagnostic(
+                    "ERROR",
+                    "MODEL_ACCENT_DEFENSIVE_BLOAT",
+                    f_label,
+                    xlsx_zipfile_line,
+                    "禁止用 `zipfile.ZipFile` 手工拆包校验 `.xlsx` 内部 XML（去模型口音硬锁：确认下载文件存在且 `os.path.getsize(file_path) > 0` 即可）",
+                )
+            )
+        if len(over_try_lines) >= 4:
+            diags.append(
+                Diagnostic(
+                    "WARN",
+                    "MODEL_ACCENT_OVER_TRY_EXCEPT",
+                    f_label,
+                    over_try_lines[0],
+                    f"业务子流程包含 {len(over_try_lines)} 个非 `finally` 清理用途的 `try...except` 块（贵司原生风格：子流程主干直接执行并 `raise ValueError(...)`，由外层 `start_execute.py` 统一重试）",
+                )
+            )
+
+    # PY001 / PY002 / PY006：异常类名拼错、静默吞错、裸比较语句
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            # PY001: except exception: / ValueErroe
+            if node.type is not None:
+                exc_name = _get_dotted_name(node.type)
+                if exc_name.lower() in _BAD_EXCEPT_TYPOS and exc_name != _BAD_EXCEPT_TYPOS[exc_name.lower()]:
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "PY001_BAD_EXCEPT_NAME",
+                            f_label,
+                            node.lineno,
+                            f"[客户端 PY001] 异常类名 `{exc_name}` 拼写错误，应为 `{_BAD_EXCEPT_TYPOS[exc_name.lower()]}`（进入异常分支必报 NameError）",
+                        )
+                    )
+            # PY002: 裸 except / except Exception 仅 pass/break/打日志静默吞错
+            is_broad_exc = node.type is None or _get_dotted_name(node.type) in ("Exception", "BaseException")
+            if is_broad_exc and node.body:
+                has_control_or_state = False
+                for st in ast.walk(ast.Module(body=node.body, type_ignores=[])):
+                    if isinstance(st, (ast.Raise, ast.Return, ast.Assign, ast.AugAssign)):
+                        has_control_or_state = True
+                        break
+                    if isinstance(st, ast.Call):
+                        fn_s = _get_dotted_name(st.func)
+                        # 非纯日志/打印/睡眠调用视为有实质恢复动作
+                        if not any(
+                            fn_s.endswith(suf)
+                            for suf in (".info", ".warn", ".warning", ".error", ".debug", ".exception", "print", "sleep")
+                        ):
+                            has_control_or_state = True
+                            break
+                if not has_control_or_state:
+                    # 豁免明确标注了统计降级或显式注释“可选/忽略/清理”的 except 块
+                    ctx_start = max(0, node.lineno - 4)
+                    ctx_end = min(len(source_lines), getattr(node, "end_lineno", node.lineno + 3))
+                    ctx_txt = "\n".join(source_lines[ctx_start:ctx_end])
+                    is_optional_cleanup = any(
+                        kw in ctx_txt
+                        for kw in ("stat", "统计", "可选", "清理", "关闭", "close", "quit", "ignore", "忽略", "兜底")
+                    )
+                    if not is_optional_cleanup and role == "flow":
+                        diags.append(
+                            Diagnostic(
+                                "ERROR" if strict_new_flow else "WARN",
+                                "PY002_SILENT_EXCEPT",
+                                f_label,
+                                node.lineno,
+                                "[客户端 PY002 critical] 宽泛 `except` 块内仅 `pass`/`break`/打日志且未抛错或返回失败，存在静默吞噬异常风险",
+                            )
+                        )
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Compare):
+            diags.append(
+                Diagnostic(
+                    "ERROR" if strict_new_flow else "WARN",
+                    "PY006_COMPARE_STMT",
+                    f_label,
+                    node.lineno,
+                    f"[客户端 PY006] 独立比较语句 `{_short_expr(node.value, 60)}` 无任何副作用，疑似将赋值 `=` 误写为 `==`",
+                )
+            )
+
+    # 5. 检查 `'RPA日期'`、SDK 必崩地雷（`page.download`/`add_excel_col`/`wait_element`）、`RP004` 联动、timeout、open/close、SC002/MT001
     open_lines: List[int] = []
     has_close_call = False
     reported_sensitive_lines: Set[Tuple[int, str]] = set()
     rpa_date_level = "ERROR" if enforce_rpa_date_error else "WARN"
+    check_rpa_date = strict_new_flow or enforce_rpa_date_error
+
+    # RP004 联动追踪状态
+    add_excel_col_calls: List[Tuple[int, bool]] = []  # (lineno, is_two_tuple_unpacked)
+    data_storage_calls: List[Tuple[int, bool, bool]] = []  # (lineno, has_row_sum, has_head_data)
+    has_opt_diff_date = False
+    has_deter_exe_msg_call = False
+
+    # 建立 Call -> 父 Assign 映射以便检查 `zd_row_count, zd_gauge_data = add_excel_col(...)`
+    call_assign_target_len: Dict[int, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            if len(node.targets) == 1 and isinstance(node.targets[0], (ast.Tuple, ast.List)):
+                call_assign_target_len[id(node.value)] = len(node.targets[0].elts)
+            else:
+                call_assign_target_len[id(node.value)] = 1
 
     for node in ast.walk(tree):
         # 5a) 字典字面量 {'RPA日期': val}
-        if isinstance(node, ast.Dict):
+        if check_rpa_date and not has_openpyxl_text_format and isinstance(node, ast.Dict):
             for dk, dv in zip(node.keys, node.values):
                 if isinstance(dk, ast.Constant) and dk.value == "RPA日期" and dv is not None:
                     if not _expr_starts_with_single_quote(dv, quoted_vars) and not _expr_is_exempt_rpa_date(dv):
@@ -951,26 +1434,150 @@ def validate_single_flow_file(
                             )
                         )
 
-        # 5b) 下标赋值 d['RPA日期'] = val
+        # 5b) 下标赋值 d['RPA日期'] = val & RP004-F execute_tag 顺序检查
         elif isinstance(node, ast.Assign):
-            for t in node.targets:
-                if isinstance(t, ast.Subscript):
-                    slc = _unwrap_slice(t.slice)
-                    if isinstance(slc, ast.Constant) and slc.value == "RPA日期":
-                        if not _expr_starts_with_single_quote(node.value, quoted_vars) and not _expr_is_exempt_rpa_date(node.value):
-                            diags.append(
-                                Diagnostic(
-                                    rpa_date_level,
-                                    "RPA_DATE_MISSING_QUOTE",
-                                    f_label,
-                                    node.lineno,
-                                    f"赋值 `['RPA日期'] = {_short_expr(node.value, 60)}` 缺少前导英文单引号 `\"'\"`",
+            if check_rpa_date and not has_openpyxl_text_format:
+                for t in node.targets:
+                    if isinstance(t, ast.Subscript):
+                        slc = _unwrap_slice(t.slice)
+                        if isinstance(slc, ast.Constant) and slc.value == "RPA日期":
+                            if not _expr_starts_with_single_quote(node.value, quoted_vars) and not _expr_is_exempt_rpa_date(node.value):
+                                diags.append(
+                                    Diagnostic(
+                                        rpa_date_level,
+                                        "RPA_DATE_MISSING_QUOTE",
+                                        f_label,
+                                        node.lineno,
+                                        f"赋值 `['RPA日期'] = {_short_expr(node.value, 60)}` 缺少前导英文单引号 `\"'\"`",
+                                    )
                                 )
+            if strict_new_flow and role == "flow" and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if node.targets[0].id == "execute_tag":
+                    expr_txt = _short_expr(node.value, 140)
+                    p_acc = expr_txt.find("account")
+                    p_shop = expr_txt.find("shop_name")
+                    p_flow = expr_txt.find("flow_name")
+                    if p_acc != -1 and p_shop != -1 and p_flow != -1 and not (p_acc < p_shop < p_flow):
+                        diags.append(
+                            Diagnostic(
+                                "WARN",
+                                "RP004_EXEC_TAG_ORDER",
+                                f_label,
+                                node.lineno,
+                                f"[客户端 RP004-F critical] `execute_tag` 拼接顺序应严格为 `账号 -> 店铺 -> 流程KEY`（如 `f'{{account}}-{{shop_name}}-{{flow_name}}-{{tem_date}}'`），当前为 `{expr_txt}`",
                             )
+                        )
 
-        # 5c) 函数调用检查：`page.download` 拼写拦截、requests timeout 与 .open / .close
+        # 5c) 函数调用检查：SDK 必崩雷、RP004、timeout、zweb .open/.close
         elif isinstance(node, ast.Call):
             fn_dotted = _get_dotted_name(node.func)
+            fn_tail = fn_dotted.split(".")[-1] if fn_dotted else ""
+
+            if fn_tail == "opt_difference_date":
+                has_opt_diff_date = True
+            elif fn_tail == "deter_exe_msg":
+                has_deter_exe_msg_call = True
+
+            # 公共包必崩雷 1 & 2：add_excel_col(flow_key=非空) / add_excel_col(end_excel=True) + RP004-J 解包
+            if fn_tail == "add_excel_col":
+                unpacked_two = call_assign_target_len.get(id(node), 0) == 2
+                add_excel_col_calls.append((node.lineno, unpacked_two))
+                flow_key_node: Optional[ast.AST] = None
+                end_excel_node: Optional[ast.AST] = None
+                for kw in node.keywords:
+                    if kw.arg == "flow_key":
+                        flow_key_node = kw.value
+                    elif kw.arg == "end_excel":
+                        end_excel_node = kw.value
+                if flow_key_node is None and len(node.args) >= 4:
+                    flow_key_node = node.args[3]
+                if flow_key_node is not None and not has_mte_replace_guard:
+                    is_empty_fk = isinstance(flow_key_node, ast.Constant) and flow_key_node.value in ("", None)
+                    if not is_empty_fk:
+                        diags.append(
+                            Diagnostic(
+                                "ERROR" if strict_new_flow else "WARN",
+                                "ADD_EXCEL_COL_FLOW_KEY_RISK",
+                                f_label,
+                                node.lineno,
+                                f"调用 `add_excel_col` 传入了非空 `flow_key={_short_expr(flow_key_node, 40)}`：底层 `excel_module.py` 在后台未配 `mteReplace` 时会直接抛 `AttributeError: 'NoneType' object has no attribute 'items'`！请省略 `flow_key` 或显式传 `flow_key=''`",
+                            )
+                        )
+                if isinstance(end_excel_node, ast.Constant) and end_excel_node.value is True:
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "ADD_EXCEL_COL_END_EXCEL_BUG",
+                            f_label,
+                            node.lineno,
+                            "严禁传 `add_excel_col(..., end_excel=True)`：公共包源码形参 `end_excel` 遮蔽了全局函数名，传 `True` 必抛 `TypeError: 'bool' object is not callable`",
+                        )
+                    )
+
+            # RP004-K：data_storage 必须传 table_row_sum & table_head_data
+            elif fn_tail == "data_storage":
+                kw_set = {kw.arg for kw in node.keywords if kw.arg}
+                has_rsum = "table_row_sum" in kw_set or len(node.args) >= 6
+                has_hdata = "table_head_data" in kw_set or len(node.args) >= 7
+                data_storage_calls.append((node.lineno, has_rsum, has_hdata))
+
+            # RP004-I：get_file_name 含 flow_name 在前、shop_name 在后
+            elif fn_tail == "get_file_name" and strict_new_flow and role == "flow":
+                fname_node: Optional[ast.AST] = None
+                for kw in node.keywords:
+                    if kw.arg == "file_name":
+                        fname_node = kw.value
+                        break
+                if fname_node is None and node.args:
+                    fname_node = node.args[0]
+                if fname_node is not None:
+                    fexpr = _short_expr(fname_node, 140)
+                    has_shop = "shop_name" in fexpr
+                    has_flow = "flow_name" in fexpr or "FLOW_NAME" in fexpr
+                    if has_shop and has_flow:
+                        p_flow = fexpr.find("flow_name") if "flow_name" in fexpr else fexpr.find("FLOW_NAME")
+                        p_shop = fexpr.find("shop_name")
+                        if p_flow > p_shop:
+                            diags.append(
+                                Diagnostic(
+                                    "ERROR",
+                                    "RP004_FILE_NAME_ORDER",
+                                    f_label,
+                                    node.lineno,
+                                    f"[客户端 RP004-I critical] `get_file_name` 的 `file_name` 必须满足 `{{flow_name}}` 在前、`{{shop_name}}` 在后，当前为 `{fexpr}`",
+                                )
+                            )
+                    elif not (has_shop and has_flow):
+                        diags.append(
+                            Diagnostic(
+                                "WARN",
+                                "RP004_FILE_NAME_ORDER",
+                                f_label,
+                                node.lineno,
+                                f"[客户端 RP004-I critical] `get_file_name` 的 `file_name` 必须同时包含 `{{flow_name}}`（在前）与 `{{shop_name}}`（在后），当前为 `{fexpr}`",
+                            )
+                        )
+
+            # SDK 必崩雷 3：page.wait_element(wait=1) 漏传 waitType=1
+            elif fn_tail == "wait_element":
+                wait_val = None
+                has_wait_type = False
+                for kw in node.keywords:
+                    if kw.arg == "wait" and isinstance(kw.value, ast.Constant):
+                        wait_val = kw.value.value
+                    elif kw.arg == "waitType":
+                        has_wait_type = True
+                if wait_val == 1 and not has_wait_type:
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "ZBOT_WAIT_ELEMENT_BUG",
+                            f_label,
+                            node.lineno,
+                            "SDK 陷阱：`zbot/zweb.py` 中 `wait_element` 首行硬写了 `wait = waitType`，单传 `wait=1` 无效！等待元素消失必须显式传 `waitType=1`",
+                        )
+                    )
+
             is_req_call = False
             if fn_dotted.startswith("requests.") and fn_dotted.split(".", 1)[1] in _REQUESTS_HTTP_METHODS:
                 is_req_call = True
@@ -1020,13 +1627,36 @@ def validate_single_flow_file(
                             )
                         )
                 elif node.func.attr == "open":
+                    # 修复 100% 误报：仅追踪 zweb 实例且不在 with 块内、非页面工厂函数的 .open()
                     recv_name = _get_dotted_name(node.func.value)
-                    if recv_name not in _NON_BROWSER_OPEN_RECEIVERS:
+                    is_zweb_open = recv_name in zweb_vars or (
+                        isinstance(node.func.value, ast.Call)
+                        and _get_dotted_name(node.func.value.func) in ("zweb", "zbot.zweb.zweb")
+                    )
+                    if is_zweb_open and id(node) not in with_open_call_ids and node.lineno not in page_factory_open_lines:
                         open_lines.append(node.lineno)
                 elif node.func.attr == "close":
                     has_close_call = True
 
-        # 5d) 字符串常量敏感词与抓包硬编码检查
+        # 5d) MT001：f-string 单反斜杠路径拼接
+        elif strict_new_flow and role == "flow" and isinstance(node, ast.JoinedStr):
+            has_fmt = any(isinstance(v, ast.FormattedValue) for v in node.values)
+            if has_fmt:
+                for part in node.values:
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str) and "\\" in part.value:
+                        if part.value.strip() in ("\\", "\\\\") or part.value.startswith("\\"):
+                            diags.append(
+                                Diagnostic(
+                                    "WARN",
+                                    "MT001_BACKSLASH_PATH_JOIN",
+                                    f_label,
+                                    node.lineno,
+                                    f"[客户端 MT001] 检测到 f-string 反斜杠路径拼接 `{_short_expr(node, 70)}`，请改用 `os.path.join(...)`",
+                                )
+                            )
+                            break
+
+        # 5e) 字符串常量敏感词、硬编码 Chrome UA（SC002）与抓包硬编码检查
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             sval = node.value
             lineno = getattr(node, "lineno", 1)
@@ -1057,6 +1687,20 @@ def validate_single_flow_file(
                         )
                     )
             if id(node) not in doc_const_ids:
+                m_ua = _RE_HARDCODED_CHROME_UA.search(sval)
+                if m_ua and role == "flow":
+                    key = (lineno, "CHROME_UA")
+                    if key not in reported_sensitive_lines:
+                        reported_sensitive_lines.add(key)
+                        diags.append(
+                            Diagnostic(
+                                "ERROR" if strict_new_flow else "WARN",
+                                "SC002_HARDCODED_CHROME_UA",
+                                f_label,
+                                lineno,
+                                f"[客户端 SC002] 禁止硬编码 `{m_ua.group(0)}` User-Agent 版本号，请改用 `page.get_user_agent()` 动态获取当前浏览器 UA",
+                            )
+                        )
                 m_ts = _RE_HARDCODED_TS.search(sval)
                 if m_ts:
                     key = (lineno, "HARDCODED_TS")
@@ -1086,6 +1730,42 @@ def validate_single_flow_file(
                             )
                         )
 
+    # RP004-J / RP004-K 联动核查
+    if role == "flow" and add_excel_col_calls and data_storage_calls:
+        for ln, unpacked_two in add_excel_col_calls:
+            if not unpacked_two:
+                diags.append(
+                    Diagnostic(
+                        "ERROR" if strict_new_flow else "WARN",
+                        "RP004_ADD_COL_AND_STORAGE_PAIR",
+                        f_label,
+                        ln,
+                        "[客户端 RP004-J critical] 调用 `add_excel_col(...)` 必须解包接收双返回值 `zd_row_count, zd_gauge_data = add_excel_col(...)`",
+                    )
+                )
+        for ln, has_rsum, has_hdata in data_storage_calls:
+            if not (has_rsum and has_hdata):
+                diags.append(
+                    Diagnostic(
+                        "ERROR" if strict_new_flow else "WARN",
+                        "RP004_ADD_COL_AND_STORAGE_PAIR",
+                        f_label,
+                        ln,
+                        "[客户端 RP004-K critical] 调用 `data_storage(...)` 必须透传 `table_row_sum=zd_row_count` 与 `table_head_data=zd_gauge_data`",
+                    )
+                )
+
+    if strict_new_flow and role == "flow" and has_opt_diff_date and not has_deter_exe_msg_call:
+        diags.append(
+            Diagnostic(
+                "WARN",
+                "RP004_EXEC_TAG_ORDER",
+                f_label,
+                1,
+                "[客户端 RP004-E critical] 检测到分日循环 `opt_difference_date`，但文件内未见 `deter_exe_msg` 分日幂等判定",
+            )
+        )
+
     if open_lines and not has_close_call:
         diags.append(
             Diagnostic(
@@ -1093,7 +1773,7 @@ def validate_single_flow_file(
                 "WEB_OPEN_WITHOUT_CLOSE",
                 f_label,
                 open_lines[0],
-                f"文件在行 {open_lines} 调用了 `.open(...)` 打开新标签页，但全文件未见 `.close()` 清理（建议置于 `try...finally: page.close()`）",
+                f"文件在行 {open_lines} 调用了 `web.open(...)` 打开新标签页，但全文件未见 `.close()` 清理（建议置于 `try...finally: page.close()`）",
             )
         )
 
@@ -1167,12 +1847,13 @@ def _resolve_local_module_file(app_dir: Path, dotted_mod: str) -> Optional[Path]
 
 def _audit_start_execute(
     start_exec_path: Path, app_dir: Path
-) -> Tuple[List[Diagnostic], Dict[str, List[Tuple[str, ast.Call]]], Set[str]]:
-    """专项审计 `start_execute.py` 的导入存在性、临时模块误挂载、调用参数对齐与幂等闭环。"""
+) -> Tuple[List[Diagnostic], Dict[str, List[Tuple[str, ast.Call]]], Set[str], bool]:
+    """专项审计 `start_execute.py` 的导入存在性、动态入口挂载、调用参数对齐、幂等闭环与官方 RP003 约定。"""
     diags: List[Diagnostic] = []
     f_label = str(start_exec_path)
     dispatched_calls_by_mod: Dict[str, List[Tuple[str, ast.Call]]] = {}
     imported_local_roots: Set[str] = set()
+    has_tristate_none = False
 
     if not start_exec_path.is_file():
         diags.append(
@@ -1184,7 +1865,7 @@ def _audit_start_execute(
                 f"信鸽工程根目录缺少调度入口文件 `{start_exec_path.name}`",
             )
         )
-        return diags, dispatched_calls_by_mod, imported_local_roots
+        return diags, dispatched_calls_by_mod, imported_local_roots, has_tristate_none
 
     try:
         source = start_exec_path.read_text(encoding="utf-8-sig")
@@ -1199,7 +1880,13 @@ def _audit_start_execute(
                 f"`start_execute.py` 语法错误：{exc.msg}",
             )
         )
-        return diags, dispatched_calls_by_mod, imported_local_roots
+        return diags, dispatched_calls_by_mod, imported_local_roots, has_tristate_none
+
+    for n_cmp in ast.walk(tree):
+        if isinstance(n_cmp, ast.Compare):
+            for op, cmp_v in zip(n_cmp.ops, n_cmp.comparators):
+                if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(cmp_v, ast.Constant) and cmp_v.value is None:
+                    has_tristate_none = True
 
     stdlib_set = set(getattr(sys, "stdlib_module_names", set())) | _STDLIB_AND_COMMON_DEPS
 
@@ -1305,17 +1992,21 @@ def _audit_start_execute(
             for alias in node.names:
                 direct_func_aliases[alias.asname or alias.name] = (full_mod, alias.name)
 
-    # 预加载已存在本地模块中的函数定义、类定义与大写字符串常量（如 FLOW_NAME）
+    # 预加载已存在本地模块中的函数定义、类定义、大写常量与是否含二层幂等调度
     module_func_defs: Dict[str, Dict[str, ast.FunctionDef]] = {}
     module_class_names: Dict[str, Set[str]] = {}
     module_str_consts: Dict[Tuple[str, str], str] = {}
+    module_has_internal_idem: Set[str] = set()
 
     for dmod in referenced_dotted_mods:
         mod_py = _resolve_local_module_file(app_dir, dmod)
         if mod_py is None:
             continue
         try:
-            mtree = _parse_ast_quiet(mod_py.read_text(encoding="utf-8-sig"), filename=str(mod_py))
+            msrc = mod_py.read_text(encoding="utf-8-sig")
+            if "dete_exec_msg_sub" in msrc or "deter_exe_msg" in msrc:
+                module_has_internal_idem.add(dmod.split(".")[0])
+            mtree = _parse_ast_quiet(msrc, filename=str(mod_py))
             fmap: Dict[str, ast.FunctionDef] = {}
             cset: Set[str] = set()
             for n in mtree.body:
@@ -1341,11 +2032,37 @@ def _audit_start_execute(
             return direct_func_aliases[call.func.id]
         return None
 
-    def _identify_flow_dispatch_call(call: ast.Call) -> Optional[Tuple[str, str]]:
-        pair = _identify_local_call(call)
-        if pair and _is_flow_entry_func_name(pair[1]):
-            return pair
-        return None
+    # 追踪元组表循环变量函数引用（如得物 `for key, fn in [(..., mod.export_fn)]: fn(...)`）
+    tuple_table_fn_refs: Dict[str, List[Tuple[str, str]]] = {}
+    for n_asg in ast.walk(tree):
+        if isinstance(n_asg, ast.Assign) and len(n_asg.targets) == 1 and isinstance(n_asg.targets[0], ast.Name):
+            if isinstance(n_asg.value, (ast.List, ast.Tuple)):
+                refs: List[Tuple[str, str]] = []
+                for elt in n_asg.value.elts:
+                    if isinstance(elt, (ast.Tuple, ast.List)):
+                        for sub_e in elt.elts:
+                            if isinstance(sub_e, ast.Attribute) and isinstance(sub_e.value, ast.Name) and sub_e.value.id in mod_aliases:
+                                refs.append((mod_aliases[sub_e.value.id], sub_e.attr))
+                            elif isinstance(sub_e, ast.Name) and sub_e.id in direct_func_aliases:
+                                refs.append(direct_func_aliases[sub_e.id])
+                if refs:
+                    tuple_table_fn_refs[n_asg.targets[0].id] = refs
+
+    loop_fn_var_targets: Dict[str, List[Tuple[str, str]]] = {}
+    for n_for in ast.walk(tree):
+        if isinstance(n_for, ast.For) and isinstance(n_for.target, ast.Tuple) and isinstance(n_for.iter, ast.Name):
+            if n_for.iter.id in tuple_table_fn_refs:
+                for t_elt in n_for.target.elts:
+                    if isinstance(t_elt, ast.Name):
+                        loop_fn_var_targets[t_elt.id] = tuple_table_fn_refs[n_for.iter.id]
+
+    def _identify_all_local_targets(call: ast.Call) -> List[Tuple[str, str]]:
+        direct = _identify_local_call(call)
+        if direct is not None:
+            return [direct]
+        if isinstance(call.func, ast.Name) and call.func.id in loop_fn_var_targets:
+            return loop_fn_var_targets[call.func.id]
+        return []
 
     def _is_dete_sub_call(call: ast.Call) -> bool:
         fn = _get_dotted_name(call.func)
@@ -1355,11 +2072,69 @@ def _audit_start_execute(
         fn = _get_dotted_name(call.func)
         return fn == "deter_exe_msg" or fn.endswith(".deter_exe_msg")
 
-    def _is_save_msg_call(call: ast.Call) -> bool:
+    def _is_save_msg_call(call: ast.Call, local_save_wrappers: Optional[Set[str]] = None) -> bool:
         fn = _get_dotted_name(call.func)
-        return fn == "save_msg" or fn.endswith(".save_msg")
+        if fn == "save_msg" or fn.endswith(".save_msg"):
+            return True
+        if local_save_wrappers and isinstance(call.func, ast.Name) and call.func.id in local_save_wrappers:
+            return True
+        return False
 
-    # 扫描所有本地模块调用（含业务子流程入口与本地工具函数）的签名匹配性
+    # 检测 start_execute.py 整体是否使用了幂等框架 & 检查官方 RP003-A/B（shop_unique_tag）
+    has_any_dete_sub = any(isinstance(n, ast.Call) and _is_dete_sub_call(n) for n in ast.walk(tree))
+    has_any_idem_in_file = has_any_dete_sub or any(isinstance(n, ast.Call) and _is_deter_exe_call(n) for n in ast.walk(tree))
+
+    if has_any_dete_sub:
+        se_start_fn = next(
+            (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "start"),
+            None,
+        )
+        if se_start_fn is not None:
+            se_params = {a.arg for a in se_start_fn.args.args}
+            req_rp003a = {"account", "shop_name", "data_range", "app_process"}
+            missing_p = sorted(req_rp003a - se_params)
+            if missing_p:
+                diags.append(
+                    Diagnostic(
+                        "WARN",
+                        "RP003_SHOP_UNIQUE_TAG",
+                        f_label,
+                        se_start_fn.lineno,
+                        f"[客户端 RP003-A critical 门禁预判] `start_execute.py` 的 `def start(...)` 缺少标准必填参数 {missing_p}",
+                    )
+                )
+            defines_shop_unique_tag = any(
+                isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "shop_unique_tag" for t in n.targets)
+                for n in ast.walk(se_start_fn)
+            )
+            if not defines_shop_unique_tag:
+                diags.append(
+                    Diagnostic(
+                        "WARN",
+                        "RP003_SHOP_UNIQUE_TAG",
+                        f_label,
+                        se_start_fn.lineno,
+                        "[客户端 RP003-B critical 门禁预判] `start_execute.py` 未按官方命名定义 `shop_unique_tag = f'{account}-{shop_name}'`（命名成 `shop_tag` 等其他名称会触发客户端审查一票否决）",
+                    )
+                )
+
+    def _is_business_flow_call_in_idem(call: ast.Call) -> List[Tuple[str, str]]:
+        """在活跃幂等块内，凡被调用的非辅助工具本地模块函数（或元组拆包业务函数）均识别为业务子流程调用。"""
+        out: List[Tuple[str, str]] = []
+        for dmod_n, fn_n in _identify_all_local_targets(call):
+            root_m = dmod_n.split(".")[0]
+            if not root_m.endswith(_HELPER_MOD_SUFFIXES):
+                out.append((dmod_n, fn_n))
+        return out
+
+    def _identify_strict_flow_dispatch_call(call: ast.Call) -> Optional[Tuple[str, str]]:
+        pair = _identify_local_call(call)
+        if pair and _is_flow_entry_func_name(pair[1]):
+            return pair
+        return None
+
+    # 扫描所有本地模块调用（签名校验；dispatched_calls_by_mod 在后续幂等审计时补齐自定义入口名）
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -1407,10 +2182,22 @@ def _audit_start_execute(
                 )
 
     # 专项审计每个语句序列中的 `dete_exec_msg_sub` / `deter_exe_msg` ↔ 子流程调度 ↔ `save_msg` 幂等闭环
-    def _audit_stmt_list(stmts: List[ast.stmt], parent_env: Dict[str, str]) -> None:
+    def _audit_stmt_list(
+        stmts: List[ast.stmt],
+        parent_env: Dict[str, str],
+        inherited_save_wrappers: Optional[Set[str]] = None,
+        in_stat_only_branch: bool = False,
+    ) -> None:
         sym_env = dict(parent_env)
         dete_res_to_proc: Dict[str, str] = {}
         active_unit: Optional[Dict[str, Any]] = None
+
+        # 追踪当前作用域嵌套 def 内部调用了 save_msg 的局部包装函数（如 save_completed_flow）
+        local_save_wrappers: Set[str] = set(inherited_save_wrappers or set())
+        for st_def in stmts:
+            if isinstance(st_def, ast.FunctionDef):
+                if any(isinstance(sub, ast.Call) and _is_save_msg_call(sub) for sub in ast.walk(st_def)):
+                    local_save_wrappers.add(st_def.name)
 
         def _canon(expr_node: Optional[ast.AST], env_map: Dict[str, str]) -> str:
             return _canonicalize_sign_expr(expr_node, env_map, module_str_consts, mod_aliases)
@@ -1444,14 +2231,20 @@ def _audit_start_execute(
             expected_sign = unit["expected_sign"]
             if unit["kind"] == "dete_exec_msg_sub":
                 for fcall, fcall_env in unit["flow_calls"]:
-                    # 仅当显式按关键字传 `flow_name=` 或严格经典 5 位置参调用时校验流程名一致性（兼容 7/9 参及复合子维度 KEY）
+                    # 修复 5 参盲抓 Bug：仅当显式 `flow_name=` 或目标函数第 5 形参名确为流程名语义时才比对
                     flow_arg_node: Optional[ast.AST] = None
                     for kw in fcall.keywords:
                         if kw.arg == "flow_name":
                             flow_arg_node = kw.value
                             break
                     if flow_arg_node is None and len(fcall.args) == 5 and not fcall.keywords:
-                        flow_arg_node = fcall.args[4]
+                        tp = _identify_local_call(fcall)
+                        if tp and tp[0] in module_func_defs and tp[1] in module_func_defs[tp[0]]:
+                            t_args = [a.arg for a in module_func_defs[tp[0]][tp[1]].args.args]
+                            if len(t_args) >= 5 and any(k in t_args[4].lower() for k in ("flow", "key", "process")):
+                                flow_arg_node = fcall.args[4]
+                        else:
+                            flow_arg_node = fcall.args[4]
                     if flow_arg_node is not None:
                         actual_proc = _canon(flow_arg_node, fcall_env)
                         exp_p = unit["expected_proc"]
@@ -1467,6 +2260,9 @@ def _audit_start_execute(
                             )
 
             for scall, scall_env in unit["save_calls"]:
+                # 局部封装函数（如 save_completed_flow(zd_opt_key)）内部已拼好 sign 与 store='是'
+                if isinstance(scall.func, ast.Name) and scall.func.id in local_save_wrappers:
+                    continue
                 sign_node: Optional[ast.AST] = None
                 store_node: Optional[ast.AST] = None
                 for kw in scall.keywords:
@@ -1529,9 +2325,15 @@ def _audit_start_execute(
                 for sub in ast.walk(bstmt):
                     if not isinstance(sub, ast.Call):
                         continue
-                    if _identify_flow_dispatch_call(sub) is not None and active_unit is not None:
+                    idem_targets = _is_business_flow_call_in_idem(sub)
+                    if idem_targets and active_unit is not None:
                         active_unit["flow_calls"].append((sub, dict(local_env)))
-                    elif _is_save_msg_call(sub) and active_unit is not None:
+                        for dm, fn_n in idem_targets:
+                            rm = dm.split(".")[0]
+                            existing = dispatched_calls_by_mod.setdefault(rm, [])
+                            if not any(ef == fn_n and ec is sub for ef, ec in existing):
+                                existing.append((fn_n, sub))
+                    elif _is_save_msg_call(sub, local_save_wrappers) and active_unit is not None:
                         active_unit["save_calls"].append((sub, dict(local_env)))
 
         for stmt in stmts:
@@ -1663,41 +2465,52 @@ def _audit_start_execute(
                     _collect_unit_calls_in_branch([stmt], sym_env)
                     continue
 
-            # 当前不在活跃调度单元内：仅检查是否存在裸调业务子流程入口（start/start_*/collect），工具函数调用放行
+            # 当前不在活跃调度单元内：仅检查是否存在裸调业务子流程入口，豁免纯运维工程、仅统计分支与二层分发器
             if isinstance(stmt, ast.FunctionDef):
-                _audit_stmt_list(stmt.body, sym_env)
+                _audit_stmt_list(stmt.body, sym_env, local_save_wrappers, in_stat_only_branch)
             elif isinstance(stmt, (ast.For, ast.While)):
-                _audit_stmt_list(stmt.body, sym_env)
+                _audit_stmt_list(stmt.body, sym_env, local_save_wrappers, in_stat_only_branch)
             elif isinstance(stmt, ast.Try):
-                _audit_stmt_list(stmt.body, sym_env)
+                _audit_stmt_list(stmt.body, sym_env, local_save_wrappers, in_stat_only_branch)
                 for h in stmt.handlers:
-                    _audit_stmt_list(h.body, sym_env)
+                    _audit_stmt_list(h.body, sym_env, local_save_wrappers, in_stat_only_branch)
                 if stmt.finalbody:
-                    _audit_stmt_list(stmt.finalbody, sym_env)
+                    _audit_stmt_list(stmt.finalbody, sym_env, local_save_wrappers, in_stat_only_branch)
             elif isinstance(stmt, ast.If):
                 if not _is_main_guard(stmt):
-                    _audit_stmt_list(stmt.body, sym_env)
+                    test_txt = _short_expr(stmt.test, 120)
+                    is_stat_branch = in_stat_only_branch or ("仅统计数量" in test_txt) or ("stat_only" in test_txt)
+                    _audit_stmt_list(stmt.body, sym_env, local_save_wrappers, is_stat_branch)
                     if stmt.orelse:
-                        _audit_stmt_list(stmt.orelse, sym_env)
+                        _audit_stmt_list(stmt.orelse, sym_env, local_save_wrappers, in_stat_only_branch)
             else:
-                for sub in ast.walk(stmt):
-                    if isinstance(sub, ast.Call):
-                        tpair = _identify_flow_dispatch_call(sub)
-                        if tpair is not None:
-                            diags.append(
-                                Diagnostic(
-                                    "ERROR",
-                                    "UNGUARDED_FLOW_DISPATCH",
-                                    f_label,
-                                    sub.lineno,
-                                    f"调用业务子流程 `{tpair[0]}.{tpair[1]}(...)` 前未执行 `dete_exec_msg_sub` 或 `deter_exe_msg` 幂等判断",
+                if has_any_idem_in_file and not in_stat_only_branch:
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Call):
+                            tpair = _identify_strict_flow_dispatch_call(sub)
+                            if tpair is not None:
+                                root_t = tpair[0].split(".")[0]
+                                # 豁免内部自带幂等校验的二层分发器/切号工具
+                                is_sub_dispatcher = (
+                                    "start_execute" in root_t
+                                    or root_t in module_has_internal_idem
+                                    or any(k in root_t for k in ("account", "login", "switch"))
                                 )
-                            )
+                                if not is_sub_dispatcher:
+                                    diags.append(
+                                        Diagnostic(
+                                            "ERROR",
+                                            "UNGUARDED_FLOW_DISPATCH",
+                                            f_label,
+                                            sub.lineno,
+                                            f"调用业务子流程 `{tpair[0]}.{tpair[1]}(...)` 前未执行 `dete_exec_msg_sub` 或 `deter_exe_msg` 幂等判断",
+                                        )
+                                    )
 
         _finalize_unit(active_unit)
 
     _audit_stmt_list(tree.body, {})
-    return diags, dispatched_calls_by_mod, imported_local_roots
+    return diags, dispatched_calls_by_mod, imported_local_roots, has_tristate_none
 
 
 def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
@@ -1713,17 +2526,21 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
     diags: List[Diagnostic] = []
 
     # 1. 专项审计 start_execute.py
-    se_diags, dispatched_calls_by_mod, _ = _audit_start_execute(app_dir / "start_execute.py", app_dir)
+    se_diags, dispatched_calls_by_mod, _, has_tristate_none = _audit_start_execute(app_dir / "start_execute.py", app_dir)
     diags.extend(se_diags)
     dispatched_modules = set(dispatched_calls_by_mod.keys())
 
-    # 2. 检查框架文件语法与嵌套包导入（跳过 _lib.py，不套用子流程 def start 规则）
+    # 2. 检查框架文件语法、嵌套包导入与客户端官方 RP002-A/B 契约（跳过 _lib.py）
+    main_has_global_cfg = False
+    main_has_param_ital = False
+    global_data_log_kind = "missing"
     for fw_name in ("main.py", "global_data.py"):
         fw_path = app_dir / fw_name
         if not fw_path.is_file():
             continue
         try:
-            fw_tree = _parse_ast_quiet(fw_path.read_text(encoding="utf-8-sig"), filename=str(fw_path))
+            fw_src = fw_path.read_text(encoding="utf-8-sig")
+            fw_tree = _parse_ast_quiet(fw_src, filename=str(fw_path))
             for n in ast.walk(fw_tree):
                 if isinstance(n, ast.Import):
                     for a in n.names:
@@ -1747,6 +2564,18 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
                             f"`{fw_name}` 导入了嵌套冗余包路径 `{n.module}`",
                         )
                     )
+                elif isinstance(n, ast.Call):
+                    dn = _get_dotted_name(n.func)
+                    if fw_name == "main.py":
+                        if dn.endswith("global_data.config") or dn == "config":
+                            main_has_global_cfg = True
+                        if dn == "paramItal" or dn.endswith(".paramItal"):
+                            main_has_param_ital = True
+                    elif fw_name == "global_data.py":
+                        if dn.endswith("zbot.log.init_log") or dn.endswith("log.init_log"):
+                            global_data_log_kind = "init_log"
+                        elif dn.endswith("init_logging") and global_data_log_kind != "init_log":
+                            global_data_log_kind = "init_logging"
         except SyntaxError as exc:
             diags.append(
                 Diagnostic(
@@ -1757,6 +2586,38 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
                     f"`{fw_name}` 语法错误：{exc.msg}",
                 )
             )
+
+    if (app_dir / "main.py").is_file():
+        if not main_has_global_cfg and (app_dir / "global_data.py").is_file():
+            diags.append(
+                Diagnostic(
+                    "WARN",
+                    "RP002_MAIN_CONTRACT",
+                    str(app_dir / "main.py"),
+                    1,
+                    "[客户端 RP002-A critical 门禁预判] `main.py` 未调用 `global_data.config(pm)`",
+                )
+            )
+        if not main_has_param_ital:
+            diags.append(
+                Diagnostic(
+                    "WARN",
+                    "RP002_MAIN_CONTRACT",
+                    str(app_dir / "main.py"),
+                    1,
+                    "[客户端 RP002-B critical 门禁预判] `main.py` 未调用 `paramItal(glv=GLV_Z, ...)` 完成参数初始化",
+                )
+            )
+    if (app_dir / "global_data.py").is_file() and global_data_log_kind == "missing":
+        diags.append(
+            Diagnostic(
+                "WARN",
+                "RP002_MAIN_CONTRACT",
+                str(app_dir / "global_data.py"),
+                1,
+                "[客户端 RP002-A critical 门禁预判] `global_data.py` 未检测到 `zbot.log.init_log(pm)` 日志初始化",
+            )
+        )
 
     # 3. 扫描顶层 `.py` 文件与本地 1 层工具包目录（显式跳过 _lib.py 与 a* 公共指令包目录）
     top_py_files: List[Path] = []
@@ -1802,6 +2663,7 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
                     expected_calls=dispatched_calls_by_mod.get(stem),
                     enforce_rpa_date_error=True,
                     check_helper_bloat=True,
+                    has_tristate_none=has_tristate_none,
                 )
             )
             continue
@@ -1814,6 +2676,7 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
                     expected_calls=dispatched_calls_by_mod[stem],
                     enforce_rpa_date_error=False,
                     check_helper_bloat=False,
+                    has_tristate_none=has_tristate_none,
                 )
             )
             continue
@@ -1885,16 +2748,33 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
     return diags
 
 
+def _compute_client_gate_prediction(diags: List[Diagnostic]) -> Dict[str, Any]:
+    """根据已检出的官方 v1.0.30 critical 映射项，预判信鸽客户端“审查代码”门禁是否通过。"""
+    gate_hits = [d for d in diags if d.code in _CLIENT_GATE_CRITICAL_CODES]
+    return {
+        "predicted_pass": len(gate_hits) == 0,
+        "critical_gate_hit_count": len(gate_hits),
+        "critical_gate_codes": sorted({d.code for d in gate_hits}),
+    }
+
+
 def _render_text_report(mode: str, target: str, diags: List[Diagnostic]) -> str:
     errors = [d for d in diags if d.level == "ERROR"]
     warns = [d for d in diags if d.level == "WARN"]
     status = "PASS" if not errors else "FAIL"
+    gate = _compute_client_gate_prediction(diags)
+    gate_str = (
+        "预计 PASS（未命中官方 v1.0.30 critical 门禁红线）"
+        if gate["predicted_pass"]
+        else f"预计 FAIL（命中 {gate['critical_gate_hit_count']} 项官方门禁高危项：{', '.join(gate['critical_gate_codes'])}）"
+    )
 
     lines: List[str] = []
     lines.append(
         f"# 信鸽静态合规检查报告（模式：`{mode}` | 结论：**{status}** | ERROR: {len(errors)}, WARN: {len(warns)}）"
     )
     lines.append(f"- **检查目标**：`{target}`")
+    lines.append(f"- **信鸽客户端官方审查（`v1.0.30`）门禁预判**：{gate_str}")
     lines.append("")
 
     if not diags:
@@ -1981,6 +2861,7 @@ def main() -> int:
             "passed": len(errors) == 0,
             "error_count": len(errors),
             "warn_count": len(warns),
+            "client_review_gate": _compute_client_gate_prediction(diags),
             "diagnostics": [asdict(d) for d in diags],
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))

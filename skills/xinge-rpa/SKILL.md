@@ -7,7 +7,7 @@ disable-slash-command: true
 user-invocable: false
 ---
 
-# `xinge-rpa` 信鸽 RPA 共享核心底座与自然语言主控规约（v2.0 顺序积木版）
+# `xinge-rpa` 信鸽 RPA 共享核心底座与自然语言主控规约（v3.0 纵道原生风格 & 跨模型硬锁版）
 
 本目录（`skills/xinge-rpa/`）是信鸽（Xinge / `zbot` SDK）RPA 工具链的**后台共享核心底座**：
 1. **斜杠菜单隐藏设计**：Frontmatter 已声明 `disable-slash-command: true` 与 `user-invocable: false`，使聊天框输入 `/xinge` 时仅精准弹出同级的 **`/xinge-migration`**、**`/xinge-create`**、**`/xinge-check`** 三个独立业务斜杠命令，避免出现多余的 `/xinge-rpa` 选项。
@@ -88,21 +88,29 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 
 ---
 
-## 四、v2.0 核心编码准则与三条命令执行要点
+## 四、v3.0 纵道原生编码铁律（跨模型去口音硬锁）与三条命令执行要点
 
-### 1. `/xinge-migration` 与 `/xinge-create` 共用 v2.0 编码准则
-1. **单函数 `def start(...)` 从上至下顺序可读积木风（简洁直白，拒绝过度防御体操）**：
-   - 顶层仅保留中文流程名 docstring、必要 `import` 与 `web = zweb()`，**禁止抽离多余顶层全局常量**，**禁止拆出单次调用的 `_xxx()` 下划线私有函数**；
-   - 主干逻辑在单个入口函数内按 `# 1. ...`、`# 2. ...` 步骤注释从上至下顺序一气呵成（100~300 行完全正常且鼓励），**不堆砌大段 `isinstance(..., bool)` 类型体操，不手写 `zipfile` 拆包校验 `.xlsx`**；
-   - **【选项 A】单次辅助流拍平内联**：影刀被调同包 `processM.py`、小型 `moduleN.py` / `magic_activities/*.py` 或内联扩展只要在当前文件仅调用 1 次，**必须直接按执行顺序拍平内联进 `start()` 对应步骤处**（仅重复调用 `>= 2` 次才抽局部辅助函数；百行以上独立加签算法模块经 Plan 确认允许独立迁出复用）；迁移时**严禁未经确认擅自加原流程没有的业务拦截**。
-2. **动态入口签名、日志、既有工具对齐与全新空白应用兜底**：
-   - 已有工程：严格对齐 `inspect_xinge_env.py` 探测到的 `start_execute.py` 与兄弟流程入口签名（5/7/9 参数或 `collect` 等）及日志写法（`GLV_LOG.p()` 或 `zbot.log`）；目标工程已有的 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等本地方法合适即直接导入调用；
-   - **全新空白应用（`is_blank_new_app: true`，无任何既有兄弟子流程代码参考）**：**必须强制读取** `templates/flow_http_export.py.tpl`（或 UI 模板）并严格对照 `xinge-create/SKILL.md`（及 `references/xinge-conventions.md` §3.3）中的黄金代码骨架，采用标准 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):` 与地道信鸽变量名（`_zd_flow_result`、`zd_directory`、`tem_date`、`execute_tag`、`zd_file_name`、`add_col`），严禁自由发挥写成野生 Python 脚本；若目录缺少 `global_data.py` / `start_execute.py` 或未引入基础流程指令集 `a8509353705923231744`，在 Plan 确认单主动询问是否一并初始化四层应用入口骨架并提醒在信鸽 IDE 引入基础流程指令集。
-3. **语义陷阱与 SDK 防呆**：`range_iterator(start, stop, step)` 闭区间 → `range(int(start), int(stop) + 1, int(step))`；`workflow.test(op1, "in", op2)` → `op2 in op1`；`zbot.text.extract_content` 未命中返回 `''`；**浏览器原生下载方法名拼写固定为 `page.downlaod(url=..., path=..., file_name=...)`（绝非 `download`！）**；`send_by_web=True` 映射 `page.httpsend(..., func='httpthissend')`；`execute_javascript` 映射 `page.executescriptV3(...)`。
-4. **加固、返回契约、幂等补列入库与自洽脱敏单测**：剥离写死 `ts___`/`_t` 与租户 ID，100% 无损保留导出列；`requests.*` 显式传 `timeout=30`/`120`；`page.goto(...)` 后留缓冲等待；临时 `web.open` 置于 `try...finally: page.close()`；**业务入口统一返回布尔值 `True`/`False`（严禁返回 `None`）**；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；底部附 `### 测试` + 全行注释且变量名自洽的 `if __name__ == '__main__':` 脱敏单测块 + `pass`；交付前静默运行 `validate_xinge_flow.py --mode file` 确保 `0 ERROR, 0 WARN`。
+### 1. `/xinge-migration` 与 `/xinge-create` 共用 v3.0 编码铁律
+1. **跨模型去口音硬锁（消除 GPT 防御体操 / DeepSeek 碎片化 / Claude 过度封装）**：
+   - **零类型注解 & 零 `class` 包装**：严禁 `from __future__ import annotations`、`from typing import ...`、函数参数/返回类型注解（`: str` / `-> bool`）与冗余 `class` / `@dataclass`；
+   - **零过度防御体操**：严禁密集 `isinstance(..., bool)` 类型链、严禁对 `.xlsx` 手写 `zipfile.ZipFile` 验内部 XML、严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）；
+   - **子流程主干裸奔抛错，外层 `start_execute.py` 重试**：不给普通业务步骤层层套 `try...except`（仅 `zbot.excel`/临时页签 `try...finally` 清理或可选统计降级），失败直接 `raise ValueError(...)`，严禁裸 `except: pass` 静默吞错（防客户端 `PY002`）；
+   - **顶层极简 + 顺序直写**：模块顶层仅保留中文 docstring、实际用到的 `import`（严禁为注释测试块多写顶层导入防 `MT002`）、`web = zweb()` 与可选的 `FLOW_NAME` 常量；常规流（`<250` 行）必须在单个入口函数内按 `# 1.`~`# 6.` 顺序直写（零单次 `_xxx()` 私有函数；仅 `>=250` 行超复杂多段流允许少量清晰阶段函数）；
+   - **【选项 A】单次辅助流拍平内联**：影刀被调同包 `processM.py`、小型 `moduleN.py` / `magic_activities/*.py` 仅调用 1 次时直接拍平内联进 `start()`（百行以上独立加签算法模块经 Plan 确认可独立迁出复用）；迁移严禁擅自加原流程没有的空表拦截。
+2. **动态对齐已有工程 & 全新空白应用统一规范**：
+   - 已有工程：严格对齐 `inspect_xinge_env.py` 探测到的入口函数名/多参签名（兼容自定义入口名）、日志风格与本地既有模块（`dy_sign.py`、`douyin_utils.py`、`*_http.py`、`*_stat_record.py` 等）；
+   - **全新空白应用（`is_blank_new_app: true`）**：**必须强制读取** `templates/flow_http_export.py.tpl`（或 UI 模板）并 1:1 复刻内嵌「信鸽标准单函数黄金代码骨架」——默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`、默认日志 **`GLV_LOG.p().info/warning/error`**（配合 `global_data.py` 的 `zbot.log.init_log(pm)` 底层 100% 互通且过 `RP002-A`）、地道变量名 `_zd_flow_result` / `zd_directory` / `tem_date` / `execute_tag` / `zd_file_name` / `add_col`；缺骨架或基础包 `a8509353705923231744` 时在 Plan 确认单主动询问初始化。
+3. **语义陷阱、公共包必崩雷与客户端官方 `v1.0.30` 门禁前置**：
+   - 影刀陷阱：`range_iterator(start, stop, step)` 闭区间 → `range(int(start), int(stop) + 1, int(step))`；`workflow.test(op1, "in", op2)` → `op2 in op1`；`zbot.text.extract_content` 未命中返回 `''`；
+   - SDK 必崩防呆：**`page.downlaod(...)`**（拼写固定 `downlaod`，异步落盘须轮询文件存在且大小 `> 0`）；`page.httpsend(..., func='httpthissend')` 调后注意 `page.web_data.pop('data', None)` 防字典污染；`page.wait_element` 等消失必传 **`waitType=1`**；`execute_javascript` → `page.executescriptV3(...)`；动态 UA 用 **`page.get_user_agent()`**（禁硬编码 `Chrome/xxx` 防 `SC002`）；
+   - 公共包必崩雷：**`add_excel_col(...)` 严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必抛 `AttributeError`，须省略或传 `flow_key=''`）与 `end_excel=True`（必抛 `TypeError`）**；必须解包 `zd_row_count, zd_gauge_data = add_excel_col(...)` 并透传 `data_storage(table_row_sum=zd_row_count, table_head_data=zd_gauge_data)`（`RP004-J/K`）；`get_file_name` 须含 `{flow_name}` 在前、`{shop_name}` 在后（`RP004-I`）；分日 `execute_tag` 须按 `account-shop_name-flow_name-...` 顺序（`RP004-F`）；路径拼接用 `os.path.join`（防 `MT001`）。
+4. **返回契约、底部全注释测试块与强制返工闭环**：
+   - `page.goto(...)` 后保留 `time.sleep(3~5)`；临时 `web.open` 放 `try...finally: page.close()`；**业务入口默认返回明确布尔值 `True`/`False`，严禁漏写 `return` 隐式返回 `None`**（仅目标 `start_execute.py` 已具备 `is None` 三态分支时可按契约显式 `return None`）；
+   - **遵循贵司原生习惯：不写 `if __name__ == '__main__':`**，底部统一写全 `#` 注释的 `### 测试` 调试块（所有测试用 `import` 放注释块内）；
+   - 交付前强制运行 `validate_xinge_flow.py --mode file --json`，凡命中任何 `ERROR`、`MODEL_ACCENT_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` **必须当场返工重写直至清零**。
 
-### 2. `/xinge-check` 投产前全链路审计要点
-纯只读运行 `validate_xinge_flow.py --mode project --xinge "<信鸽应用目录>"`（或 `--mode file`），动态审计 `start_execute.py` 模块存在性、`_temp` 误挂载、**实际调用函数名与 5/7/9 参数实参个数对齐度**（自动豁免 `dy_sign.py`/`*_utils.py` 等非挂载工具模块）、幂等闭环、**`page.downlaod` 拼写防呆**、顺序直写风格、`'RPA日期'` 单引号及顶层安全，输出结构化修复建议。
+### 2. `/xinge-check` 投产前全链路审计与客户端门禁预判要点
+纯只读运行 `validate_xinge_flow.py --mode project --xinge "<信鸽应用目录>"`（或 `--mode file`），采用 **“新严老宽”双档分级**：动态反推任意合法入口名与局部 `save_msg` 包装函数、零误报豁免存量历史习惯，同时前置输出 **「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（含 `RP002`、`RP003` `shop_unique_tag`、`RP004`、`PY001/002/006/008`、`SC002` 与 SDK 必崩雷）。
 
 ---
 
@@ -134,7 +142,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 ````markdown
 ### ① 落盘路径与单测提示
 - **已生成文件**：`<目标落盘完整路径>`（已对齐目标工程入口签名并通过 `validate_xinge_flow.py --mode file` 静态合规自检）
-- **单文件调试**：底部已预置 `if __name__ == '__main__':` 脱敏单测块；单测前请先在**信鸽客户端 IDE 刷新项目文件树**确认新文件已加载，取消注释填入后台调试参数即可独立运行。
+- **单文件调试**：底部已预置全 `#` 注释的 `### 测试` 脱敏调试块（遵循贵司不写 `if __name__ == '__main__':` 风格）；单测前请先在**信鸽客户端 IDE 刷新项目文件树**确认新文件已加载，取消注释填入后台调试参数即可独立运行。
 - **顺序化与自动加固摘要**：<1~2 行说明单 `start()` 顺序拍平、动态替换抓包时间戳/租户 ID、`timeout` 与 `'RPA日期'` 单引号加固；若含待补加签 `# TODO` 明确指出行号与联调入口。>
 
 ### ② 待粘贴的 `start_execute.py` 挂载代码片段

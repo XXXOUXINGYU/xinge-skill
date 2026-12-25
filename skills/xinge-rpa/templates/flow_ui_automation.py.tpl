@@ -3,21 +3,18 @@
 '''
 import os
 import time
-import zbot.log
 import zbot.file
 import zbot.date
-import global_data
 from zbot.zweb import zweb
 from zbot.by import GLV_Z, GLV_LOG, PathType, ClickType, DateOptType, DateOptMode
 import a8499646584401379328.change_chrome as tools_chrome
-from a8509353705923231744.param_module import paramItal
 from a8509353705923231744.tool.Tools import get_file_name
 from a8509353705923231744.create_folder import folder_create
 from a8509353705923231744.excel_module import add_excel_col
 from a8509353705923231744.data_module import data_storage
 from a8509353705923231744.message_module import deter_exe_msg, save_msg
 
-# 初始化浏览器对象（顶层保持极简，不抽离多余全局常量与单次 _xxx 私有函数）
+# 初始化浏览器对象（顶层保持极简，不写类型注解、不多余抽常量、不拆单次 _xxx 私有函数）
 web = zweb()
 
 
@@ -107,7 +104,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             if work_page is not None:
                 work_page.close()
 
-        # 4. Excel 追加审计列（注意：'RPA日期' 值必须携带前导英文单引号 "'"）
+        # 4. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
         add_col = {
             'RPA日期': "'" + tem_date,
             '店铺名': shop_name,
@@ -116,11 +113,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
         zd_row_count, zd_gauge_data = add_excel_col(
             file_path=file_path,
             add_col=add_col,
-            glv=GLV_Z,
-            flow_key=flow_name
+            glv=GLV_Z
         )
 
-        # 5. 数据入库与成功执行记录回写
+        # 5. 数据入库与成功执行记录回写（严格透传 table_row_sum / table_head_data 满足官方 RP004-K）
         data_storage(
             glv=GLV_Z,
             file_path=file_path,
@@ -140,18 +136,17 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试
-if __name__ == '__main__':
-    # 本地单文件独立调试示例（请先确保浏览器已处于登录态，并在信鸽客户端 IDE 刷新文件树）
-    # global_data.config(['main.py'])
-    # _debug_param = 'BASE65:<替换为信鸽后台调试参数>'
-    # paramItal(glv=GLV_Z, param=_debug_param)
-    # _ok = start(
-    #     start_date='2026-03-01',
-    #     end_date='2026-03-01',
-    #     account='demo_account',
-    #     shop_name='示例旗舰店',
-    #     flow_name='示例平台-报表模块-网页UI自动化导出'
-    # )
-    # zbot.log.info(f'单文件调试执行结果: {_ok}')
-    pass
+### 测试（本地独立调试时取消下方注释并填入信鸽后台调试参数，提交前保持全注释）
+# import global_data
+# from a8509353705923231744.param_module import paramItal
+# global_data.config(['main.py'])
+# _debug_param = 'BASE65:<替换为信鸽后台调试参数>'
+# paramItal(glv=GLV_Z, param=_debug_param)
+# _ok = start(
+#     start_date='2026-03-01',
+#     end_date='2026-03-01',
+#     account='demo_account',
+#     shop_name='示例旗舰店',
+#     flow_name='示例平台-报表模块-网页UI自动化导出'
+# )
+# GLV_LOG.p().info(f'单文件调试执行结果: {_ok}')
