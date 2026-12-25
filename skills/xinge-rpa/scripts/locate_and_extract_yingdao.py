@@ -1987,7 +1987,7 @@ def _build_plan_summary(
     custom_module_calls: List[Dict[str, Any]],
     selectors_used: Set[str],
 ) -> List[str]:
-    """将底层 AST 积木轨迹归纳为 3~5 行高信噪比业务步骤概要（直接供极简 Plan 使用）。"""
+    """将底层 AST 积木轨迹归纳为 3~5 行高信噪比业务步骤概要（辅助直出代码或条件确认单）。"""
     bullets: List[str] = []
 
     # 1. 上下文准备与幂等/分日策略
@@ -2153,13 +2153,13 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
         lines.append("- **输出回传**：无 `args[...]` 写回")
     lines.append("")
 
-    lines.append("## 3. 极简 Plan 业务步骤摘要（3~5 行辅助）")
+    lines.append("## 3. 核心业务步骤摘要（3~5 行辅助）")
     for idx, item in enumerate(flow["plan_summary"], start=1):
         lines.append(f"{idx}. {item}")
     lines.append("")
 
     if flow.get("migration_hints") or flow["semantic_traps"]:
-        lines.append("## 4. 信鸽 v2.0 迁移架构指引与高危语义提醒")
+        lines.append("## 4. 信鸽 v3.0 迁移架构指引与高危语义提醒")
         for mh in flow.get("migration_hints", []):
             lines.append(f"- **[迁移指引]** {mh}")
         for trap in flow["semantic_traps"]:

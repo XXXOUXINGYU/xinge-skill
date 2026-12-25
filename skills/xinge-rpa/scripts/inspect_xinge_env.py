@@ -1089,7 +1089,7 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             )
             lines.append(
                 f"- **[空白新应用骨架与指令集提醒]**：检测到当前目录{fw_hint}，且{pack_hint}。"
-                "请在输出 Plan 确认单时主动附带一行询问用户：是否需要基于 `<CORE_DIR>/templates/app_scaffold/` 一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。"
+                "请触发条件确认单询问用户：是否需要基于 `<CORE_DIR>/templates/app_scaffold/` 一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。"
             )
     lines.append("")
 

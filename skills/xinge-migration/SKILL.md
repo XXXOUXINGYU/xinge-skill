@@ -31,11 +31,13 @@ description: >-
 1. **源影刀定位**：具体的 `processN.py` 文件路径，**或** `影刀工程目录 + 中文子流程名`。
 2. **目标信鸽定位**：已建好的目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`。
 
-### 红线 2：强制只读极简 Plan 闸门（先确认，后一气呵成交付）
+### 红线 2：无歧义直出，仅高风险/歧义时条件确认（零废话停顿）
 
-1. 必填入参齐备后，无论宿主环境是否开启原生 `/plan` 模式，**必须先停留在只读分析阶段**（仅允许运行只读解包/探测脚本、读取源流程与参考手册，**严禁创建或修改任何业务代码文件**）。
-2. 只读分析完毕后，仅输出【第五节 · 模板 B：极简 Plan 确认单】（`源 → 目标落盘路径` + `3~5 行主要业务步骤概要`，仅存在无法从源码推断的业务分歧时才附带 1 行提问）。
-3. **未经用户明确确认，严禁落盘写文件**；用户确认后一次性完成代码生成与静态合规自检，执行期间不再琐碎打扰。
+1. **默认零停顿直出**：由于默认落盘至隔离的 `*_migration_temp.py`（或新建 `.py`）且严禁触碰 `start_execute.py` 与已有正式文件，**只要源/目标定位齐备且无歧义，完成只读解包与环境探测后直接生成代码 → 运行 AST 静态自检返工清零 → 输出三段式交付卡片**，不中途暂停等回复确认。
+2. **仅以下 3 类场景停留在只读阶段，输出【第五节 · 模板 B：条件确认单】向用户确认 1 次**：
+   - **覆写已有正式文件**：用户指定落盘路径指向已存在的正式 `.py` 文件；
+   - **需新增额外文件**：目标目录为空白新应用需一并初始化四层入口骨架，或源影刀含**百行以上独立共享加签算法模块**需单独迁出；
+   - **无法自动决断的歧义或显式先看方案**：中文子流程名模糊命中多个候选、发现原影刀流程存在明显配置错漏/口径分歧，或用户主动要求先看方案 / 宿主开启原生 `/plan` 模式。
 
 ### 红线 3：禁改 `start_execute.py`、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
 
@@ -45,7 +47,7 @@ description: >-
    - 用户已指定具体目标 `.py` 文件路径 → 直接写入该文件；
    - 用户仅提供目标信鸽应用目录、未指定具体文件名 → 自动跟随该目录既有业务模块前缀风格（如 `p_`、`r_`、`sycm_`、`dy_`、`taobao_`、`jzt_`；无既有前缀时按语义取 `p_`/`r_`/`flow_`），新建 **`<应用前缀>_<英文语义>_migration_temp.py`**（例：`r_express_freight_migration_temp.py`）；
    - **严禁擅自新建 `*_utils.py`** 拆分业务代码，**严禁在信鸽应用目录内创建或新增 `tests/` 离线 mock 单元测试文件**（即便目录已有历史 `tests/` 也不跟风新增）；对目标工程**已存在**的本地工具/加签模块则灵活导入复用；
-   - **唯一例外（大型独立加签模块迁移）**：若源影刀工程自带**百行以上独立的平台加签/加密算法模块**（如 `xhs_sign.py`、`dy_sign.py`），在 Plan 确认单显式列明并经用户确认后，允许作为独立共享模块一并迁出至目标目录供全应用复用，不强行拍平塞进单个子流程。
+   - **唯一例外（大型独立加签模块迁移）**：若源影刀工程自带**百行以上独立的平台加签/加密算法模块**（如 `xhs_sign.py`、`dy_sign.py`），通过【模板 B：条件确认单】显式列明并经用户确认后，允许作为独立共享模块一并迁出至目标目录供全应用复用，不强行拍平塞进单个子流程。
 
 ---
 
@@ -75,7 +77,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
 | `<CORE_DIR>/references/zbot-and-packs-api.md` | 核对 `zbot` SDK（含 **`page.downlaod`** 拼写、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与常见企业 `a*` 指令集精确签名 |
 | `<CORE_DIR>/templates/flow_http_export.py.tpl` | **全新空白应用（无既有兄弟代码参考）时【强制必读】**：单函数顺序直写 Cookie/会话 + HTTP 导出/轮询或 `page.downlaod`/`page.httpsend` + 加列 + 入库标准模板 |
 | `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | **全新空白应用且属纯 UI 交互场景时【强制必读】**：单函数顺序直写 `zbot.zweb` (`XPATH`/`ZPATH`) 页面交互 + 下载落盘 + 加列 + 入库标准模板 |
-| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 目标目录为全新空白应用（缺 `global_data.py` / `start_execute.py`）且在 Plan 确认单经用户同意一并初始化工程骨架时读取 |
+| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 目标目录为全新空白应用（缺 `global_data.py` / `start_execute.py`）且经条件确认单用户同意一并初始化工程骨架时读取 |
 
 ---
 
@@ -88,18 +90,18 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
      - 目标工程既有**业务子流程入口签名**（如聚水潭/生意参谋 5 参数、抖店/淘宝商家 7 参数、电商罗盘 9 参数、京准通 `collect(...)` 等）与**主流日志写法**（`GLV_LOG.p().info/warn/error` 或 `zbot.log.info/warning/error`）；
      - 目标目录**已有的本地工具/加签模块**（如 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等公开函数）；
      - 目标工程已安装的顶层 `a*` 公共指令集；
-     - **【全新空白应用零参考防跑偏规则】**：若探查显示目标信鸽目录**无任何既有业务子流程（`is_blank_new_app: true`）**，**必须强制读取** `<CORE_DIR>/templates/flow_http_export.py.tpl`（或 UI 模板）并严格复刻下方内嵌的「**信鸽标准单函数黄金代码骨架**」（严禁跳过 `.tpl` 凭通用 Python 习惯自由发挥！）；若同时缺少 `global_data.py` / `start_execute.py` 或未检测到基础流程包 `a8509353705923231744`，须在 Step 3 的 Plan 确认单中主动附带 1 行询问用户是否一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。
+     - **【全新空白应用零参考防跑偏规则】**：若探查显示目标信鸽目录**无任何既有业务子流程（`is_blank_new_app: true`）**，**必须强制读取** `<CORE_DIR>/templates/flow_http_export.py.tpl`（或 UI 模板）并严格复刻下方内嵌的「**信鸽标准单函数黄金代码骨架**」（严禁跳过 `.tpl` 凭通用 Python 习惯自由发挥！）；若同时缺少 `global_data.py` / `start_execute.py` 或未检测到基础流程包 `a8509353705923231744`，触发 Step 3 条件确认单主动询问是否一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。
   3. 分段读取源 `processN.py`、脚本追踪出的被调同包 `processM.py` / `moduleN.py` / `magic_activities/*.py`，以及 `<CORE_DIR>/references/` 下三份迁移手册（必要时参考 1 个同目录兄弟业务流程文件对齐风格）。
-- **Step 3 · 极简 Plan 闸门**：确定落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>_migration_temp.py`），按【模板 B】输出极简 Plan 确认单并暂停等待用户确认。
-- **Step 4 · 单函数顺序直写代码生成（v3.0 纵道原生风格 & 跨模型去口音硬锁）**（用户确认后执行）：
+- **Step 3 · 条件确认闸门（无歧义直接跳过进入 Step 4）**：确定落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>_migration_temp.py`）。**若无红线 2 所列高风险/歧义情况，直接跳过本步进入 Step 4 落盘生成**；仅当目标指向已有正式 `.py` 文件、需新增额外文件（空白应用骨架 / 百行以上共享加签模块）、中文名多候选/源流程口径有歧义或用户显式要求先看方案时，按【模板 B】输出 1 次条件确认单并等待回复。
+- **Step 4 · 单函数顺序直写代码生成（v3.0 纵道原生风格 & 跨模型去口音硬锁）**：
   - **跨模型风格统一铁律（无论底层是 GPT/Codex、Claude、DeepSeek 还是 Gemini，必须产出同一种地道贵司代码风格）**：
     1. **去模型口音硬禁区（AST 强拦截，违者打回重写）**：
        - 严禁 `from __future__ import annotations`、`from typing import ...`、任何参数/返回/变量类型注解（`: str` / `-> bool`）以及冗余 `class` / `@dataclass`；
        - 严禁过度防御体操：不堆密集 `isinstance(..., bool)` 类型链，严禁手写 `zipfile.ZipFile` 验 `.xlsx` 内部 XML，严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）；
        - 坚持贵司原生**“子流程主干裸奔抛错，外层 `start_execute.py` 重试”**：不给普通业务步骤层层套 `try...except`（仅 `zbot.excel` / 临时页签用 `try...finally` 释放资源，或可选统计模块降级 warning），失败直抛 `raise ValueError(...)`，严禁裸 `except: pass` 静默吞错（`PY002`）；
        - 模块顶层极简：仅保留中文 docstring、实际用到的 `import`（严禁为底部注释测试块多写顶层导入防 `MT002`）、`web = zweb()` 与可选的 `FLOW_NAME` 常量；常规流（`<250` 行）全部在单个入口函数内按 `# 1.`~`# 6.` 顺序直写（零单次 `_xxx()` 私有函数；仅 `>=250` 行超复杂流允许少量清晰阶段函数）；
-    2. **【选项 A】辅助子流程与自定义模块拍平内联规则（含大型加签库例外）**：对于同工程被调辅助子流程 `processM.py`、小型自定义模块 `moduleN.py` / `magic_activities/*.py` 或无公共包对应的 `xbot_extensions` 逻辑，只要在当前文件内**仅调用 1 次**，**必须按执行顺序直接拍平内联进 `start()` 对应步骤位置**（准确还原 `finally: args["out"] = ...` 出参变量）；仅当同一多步逻辑块重复调用 `>= 2` 次才可抽局部辅助函数；若依赖源影刀**百行以上独立加签算法模块**（如 `xhs_sign.py`），经 Plan 确认后允许独立迁出复用；
-    3. **动态对齐入口签名、日志与忠实还原业务口径（不擅自加戏）**：入口函数名、参数列表及日志调用必须与 `inspect_xinge_env.py` 探测到的 `start_execute.py` 及兄弟流程严格一致（空白新目录默认 5 参数 `start()` + `GLV_LOG.p().info/warning/error`）；目标目录已有的 `dy_sign.py`、`xhs_sign.py`、`*_utils.py`、`*_http.py`、`*_stat_record.py` 等本地方法合适即直接导入调用；**严禁未经确认擅自新增源影刀流程不存在的“空表跳过不入库”等额外业务拦截**（发现原流程明显配置错漏须在 Plan 确认单单列 1 行征询用户确认）；
+    2. **【选项 A】辅助子流程与自定义模块拍平内联规则（含大型加签库例外）**：对于同工程被调辅助子流程 `processM.py`、小型自定义模块 `moduleN.py` / `magic_activities/*.py` 或无公共包对应的 `xbot_extensions` 逻辑，只要在当前文件内**仅调用 1 次**，**必须按执行顺序直接拍平内联进 `start()` 对应步骤位置**（准确还原 `finally: args["out"] = ...` 出参变量）；仅当同一多步逻辑块重复调用 `>= 2` 次才可抽局部辅助函数；若依赖源影刀**百行以上独立加签算法模块**（如 `xhs_sign.py`），经条件确认单确认后允许独立迁出复用；
+    3. **动态对齐入口签名、日志与忠实还原业务口径（不擅自加戏）**：入口函数名、参数列表及日志调用必须与 `inspect_xinge_env.py` 探测到的 `start_execute.py` 及兄弟流程严格一致（空白新目录默认 5 参数 `start()` + `GLV_LOG.p().info/warning/error`）；目标目录已有的 `dy_sign.py`、`xhs_sign.py`、`*_utils.py`、`*_http.py`、`*_stat_record.py` 等本地方法合适即直接导入调用；**严禁未经确认擅自新增源影刀流程不存在的“空表跳过不入库”等额外业务拦截**（发现原流程明显配置错漏时触发条件确认单征询用户确认）；
     4. **规避影刀高危语义陷阱、SDK/公共包必崩雷与官方审查 `v1.0.30` 门禁契约**：
        - 影刀语义：`range_iterator(start, stop, step)` 为闭区间 → `range(int(start), int(stop) + 1, int(step))`；`workflow.test(op1, "in", op2)` → `op2 in op1`；`zbot.text.extract_content` 未命中返回 `''`；
        - SDK 防呆：`rest_request(..., send_by_web=True)` → `page.httpsend(..., func='httpthissend')`（调后 `page.web_data.pop('data', None)` 防字典污染）；`execute_javascript` → `page.executescriptV3(...)`；**浏览器原生下载拼写固定 `page.downlaod(url=..., path=..., file_name=...)`**（异步写盘须轮询文件存在且大小 `> 0`）；`wait_element` 等消失必传 **`waitType=1`**；动态 UA 用 **`page.get_user_agent()`**（禁硬编码 `Chrome/xxx` 防 `SC002`）；
@@ -224,21 +226,18 @@ def start(start_date, end_date, account, shop_name, flow_name):
 - `/xinge-migration 源 D:\Yingdao\DY_App\xbot_robot\process89.py 迁移到 D:\Xinge\DY_99`
 ```
 
-### 模板 B：极简 Plan 确认单模板（只读阶段输出）
+### 模板 B：条件确认单模板（仅命中红线 2 高风险/歧义条件时输出）
 
 ```markdown
-### 极简迁移方案确认
+### 迁移前确认（命中：<覆写已有正式文件 / 需独立迁出共享加签模块或初始化空白骨架 / 存在歧义需拍板>）
 
 - **路径映射**：`<源影刀 processN.py 完整路径（原中文流程名）>` → `<目标信鸽落盘完整路径>`
-- **入口对齐与顺序业务步骤**（单 `start` 从上至下直写）：
-  1. <入口与会话：对齐目标工程 N 参数签名，复用已登录页获取会话 Cookie/令牌（或调用本地既有工具模块），创建下载目录>
-  2. <循环与幂等：按日期/维度循环执行 deter_exe_msg 幂等判断，未执行则发起查询与导出请求（无损保留全部列配置）>
-  3. <拍平轮询与下载：将单次辅助流按顺序拍平内联至 start()，按精确 task_id 轮询或借 page.httpsend / page.downlaod 下载落盘>
-  4. <补列与入库：注入 'RPA日期' 等审计列，调用 data_storage 入库并回写 save_msg 成功记录>
+- **待确认事项**：<1~2 行明确列出需拍板的点，例如：是否覆写已有正式 `.py` / 是否独立迁出百行加签模块或初始化应用骨架 / 多个候选流程择一>
+- **拟迁移概要**（单 `start()` 从上至下直写）：
+  1. <入口与会话：对齐目标工程 N 参数签名，复用已登录页凭证或本地既有工具模块，创建下载目录>
+  2. <循环、拍平与下载：幂等校验、单次辅助流拍平内联、下载落盘、补列入库与回写 save_msg>
 
-（可选，仅存在无法推断的业务分歧时保留一行：**待确认项**：<一句话问题>）
-
-确认上述方案后，我将一次性生成单函数顺序直写子流程代码并完成静态合规自检（不会修改 `start_execute.py`）。请回复**确认**继续。
+回复**确认**（或告知你的选择）后，我将一次性生成代码并完成静态合规自检（不会修改 `start_execute.py`）。
 ```
 
 ### 模板 C：紧凑三段式交付卡片模板（自检 `0 ERROR, 0 WARN` 后输出）

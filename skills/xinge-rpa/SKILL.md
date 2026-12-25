@@ -35,15 +35,17 @@ user-invocable: false
 | 命令意图 | 最小必填入参 |
 | :--- | :--- |
 | **`/xinge-migration`** | ① **源影刀定位**：具体的 `processN.py` 文件路径，**或** `影刀工程目录 + 中文子流程名`<br/>② **目标信鸽定位**：已建好的目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录` |
-| **`/xinge-create`** | ① **目标信鸽定位**：目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`<br/>② **流程名称与业务需求**：目标平台、流程中文 KEY、日期粒度或筛选口径<br/>③ **实现依据**：已登录浏览器的目标页面/导出菜单路径（由 `chrome-devtools` MCP 接管抓包）、同目录参考流程文件、明确纯网页 UI 步骤（或已提供的接口报文） |
+| **`/xinge-create`** | ① **目标信鸽定位**：目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`<br/>② **页面/需求或实现依据**：目标页面 URL/菜单路径（由 `chrome-devtools` MCP 接管抓包）、同目录参考 `.py`、明确纯网页 UI 步骤或接口报文（*未指定规范中文流程 KEY 或日期粒度时按页面/上下文自动推导并在交付卡片注明，不阻断追问*） |
 | **`/xinge-check`** | ① **目标信鸽路径**：待检查的信鸽应用目录（如 `.../95`），或待检查的子流程 `.py` 文件路径 |
 
-### 红线 2：强制只读极简 Plan 闸门（先确认，后一气呵成交付）
+### 红线 2：无歧义直出，仅高风险/歧义时条件确认（零废话停顿）
 
 对于 **`/xinge-migration`** 与 **`/xinge-create`**：
-1. 必填入参齐备后，无论宿主是否开启原生 `/plan`，**必须先停留在只读分析阶段**（仅允许运行只读探测/解包脚本、读取源流程/参考手册或执行只读浏览器抓包，**严禁创建或修改任何业务代码文件**）。
-2. 只读分析完毕后，仅输出【第五节 · 模板 B：极简 Plan 确认单】（`源/实现依据 → 目标落盘路径` + `3~5 行顺序业务步骤概要`）。
-3. **未经用户明确确认，严禁落盘写文件**；确认后一次性完成代码生成与静态合规自检，中途不再琐碎追问。
+1. **默认零停顿直出**：由于默认落盘至隔离的 `*_migration_temp.py` / `*_create_temp.py`（或新建 `.py`）且严禁修改 `start_execute.py` 与已有正式文件，**只要最小必填入参齐备且无歧义，完成只读探测/解包/抓包后直接生成代码 → AST 自检返工清零 → 输出三段式交付卡片**，不中途暂停等回复确认。
+2. **仅以下 3 类场景停留在只读阶段，输出【第五节 · 模板 B：条件确认单】向用户确认 1 次**：
+   - **覆写已有正式文件**：目标路径指向已存在的正式 `.py` 文件；
+   - **需新增额外文件**：全新空白目录需额外初始化四层应用骨架，或影刀迁移需独立迁出百行以上共享加签算法模块；
+   - **无法自动决断的歧义或显式先看方案**：中文流程名模糊命中多候选、发现原流程明显口径错漏、或用户主动要求先出方案 / 宿主开启原生 `/plan` 模式。
 
 ### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP（未开调试绝不死磕）& 无现成加签留空 `# TODO`
 
@@ -52,7 +54,7 @@ user-invocable: false
 
 ### 红线 4：禁改 `start_execute.py`、禁碰 `a<19位数字>` 企业包、禁擅建 `*_utils.py`
 
-1. **严禁自动修改 `start_execute.py`**（仅在交付卡片输出待粘贴挂载片段）；**严禁修改或嵌套拷贝任何 `a<19位数字>` 企业公共指令集目录**，严禁导入 `a<数字>.a<数字>.*`；**严禁擅自新建 `*_utils.py`** 拆分逻辑，**严禁在信鸽应用内创建或新增 `tests/` 离线 mock 单元测试文件**（目标工程已有的本地工具模块则灵活导入复用；影刀迁移遇到百行以上独立加签算法模块经 Plan 确认可独立迁出复用）。
+1. **严禁自动修改 `start_execute.py`**（仅在交付卡片输出待粘贴挂载片段）；**严禁修改或嵌套拷贝任何 `a<19位数字>` 企业公共指令集目录**，严禁导入 `a<数字>.a<数字>.*`；**严禁擅自新建 `*_utils.py`** 拆分逻辑，**严禁在信鸽应用内创建或新增 `tests/` 离线 mock 单元测试文件**（目标工程已有的本地工具模块则灵活导入复用；影刀迁移遇到百行以上独立加签算法模块经条件确认后可独立迁出复用）。
 2. **目标落盘命名规范**：用户指定了具体 `.py` 则写入该文件；仅提供目标信鸽目录时，自动跟随既有模块前缀新建 `<应用前缀>_<英文语义>_migration_temp.py` 或 `<应用前缀>_<英文语义>_create_temp.py`。
 
 ---
@@ -84,7 +86,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 | `references/browser-capture-workflow.md` | 新建流程通过 `chrome-devtools` MCP 接管当前浏览器抓包时必读（含防死磕门禁） |
 | `templates/flow_http_export.py.tpl` | **全新空白应用（无既有兄弟代码参考）时【强制必读】**：单函数顺序直写 HTTP 查询/导出/轮询或 `page.downlaod`/`page.httpsend` 标准模板 |
 | `templates/flow_ui_automation.py.tpl` | **全新空白应用且属纯 UI 交互场景时【强制必读】**：单函数顺序直写 `zbot.zweb` (`XPATH`/`ZPATH`) 页面交互导出标准模板 |
-| `templates/app_scaffold/*.tpl` | 用户显式要求初始化应用框架，**或全新空白应用缺 `global_data.py`/`start_execute.py` 且在 Plan 确认单经用户同意一并初始化时读取** |
+| `templates/app_scaffold/*.tpl` | 用户显式要求初始化应用框架，**或全新空白应用缺 `global_data.py`/`start_execute.py` 且经条件确认单用户同意一并初始化时读取** |
 
 ---
 
@@ -96,10 +98,10 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
    - **零过度防御体操**：严禁密集 `isinstance(..., bool)` 类型链、严禁对 `.xlsx` 手写 `zipfile.ZipFile` 验内部 XML、严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）；
    - **子流程主干裸奔抛错，外层 `start_execute.py` 重试**：不给普通业务步骤层层套 `try...except`（仅 `zbot.excel`/临时页签 `try...finally` 清理或可选统计降级），失败直接 `raise ValueError(...)`，严禁裸 `except: pass` 静默吞错（防客户端 `PY002`）；
    - **顶层极简 + 顺序直写**：模块顶层仅保留中文 docstring、实际用到的 `import`（严禁为注释测试块多写顶层导入防 `MT002`）、`web = zweb()` 与可选的 `FLOW_NAME` 常量；常规流（`<250` 行）必须在单个入口函数内按 `# 1.`~`# 6.` 顺序直写（零单次 `_xxx()` 私有函数；仅 `>=250` 行超复杂多段流允许少量清晰阶段函数）；
-   - **【选项 A】单次辅助流拍平内联**：影刀被调同包 `processM.py`、小型 `moduleN.py` / `magic_activities/*.py` 仅调用 1 次时直接拍平内联进 `start()`（百行以上独立加签算法模块经 Plan 确认可独立迁出复用）；迁移严禁擅自加原流程没有的空表拦截。
+   - **【选项 A】单次辅助流拍平内联**：影刀被调同包 `processM.py`、小型 `moduleN.py` / `magic_activities/*.py` 仅调用 1 次时直接拍平内联进 `start()`（百行以上独立加签算法模块经条件确认后可独立迁出复用）；迁移严禁擅自加原流程没有的空表拦截。
 2. **动态对齐已有工程 & 全新空白应用统一规范**：
    - 已有工程：严格对齐 `inspect_xinge_env.py` 探测到的入口函数名/多参签名（兼容自定义入口名）、日志风格与本地既有模块（`dy_sign.py`、`douyin_utils.py`、`*_http.py`、`*_stat_record.py` 等）；
-   - **全新空白应用（`is_blank_new_app: true`）**：**必须强制读取** `templates/flow_http_export.py.tpl`（或 UI 模板）并 1:1 复刻内嵌「信鸽标准单函数黄金代码骨架」——默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`、默认日志 **`GLV_LOG.p().info/warning/error`**（配合 `global_data.py` 的 `zbot.log.init_log(pm)` 底层 100% 互通且过 `RP002-A`）、地道变量名 `_zd_flow_result` / `zd_directory` / `tem_date` / `execute_tag` / `zd_file_name` / `add_col`；缺骨架或基础包 `a8509353705923231744` 时在 Plan 确认单主动询问初始化。
+   - **全新空白应用（`is_blank_new_app: true`）**：**必须强制读取** `templates/flow_http_export.py.tpl`（或 UI 模板）并 1:1 复刻内嵌「信鸽标准单函数黄金代码骨架」——默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`、默认日志 **`GLV_LOG.p().info/warning/error`**（配合 `global_data.py` 的 `zbot.log.init_log(pm)` 底层 100% 互通且过 `RP002-A`）、地道变量名 `_zd_flow_result` / `zd_directory` / `tem_date` / `execute_tag` / `zd_file_name` / `add_col`；缺骨架或基础包 `a8509353705923231744` 时触发条件确认单主动询问初始化。
 3. **语义陷阱、公共包必崩雷与客户端官方 `v1.0.30` 门禁前置**：
    - 影刀陷阱：`range_iterator(start, stop, step)` 闭区间 → `range(int(start), int(stop) + 1, int(step))`；`workflow.test(op1, "in", op2)` → `op2 in op1`；`zbot.text.extract_content` 未命中返回 `''`；
    - SDK 必崩防呆：**`page.downlaod(...)`**（拼写固定 `downlaod`，异步落盘须轮询文件存在且大小 `> 0`）；`page.httpsend(..., func='httpthissend')` 调后注意 `page.web_data.pop('data', None)` 防字典污染；`page.wait_element` 等消失必传 **`waitType=1`**；`execute_javascript` → `page.executescriptV3(...)`；动态 UA 用 **`page.get_user_agent()`**（禁硬编码 `Chrome/xxx` 防 `SC002`）；
@@ -119,22 +121,19 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 ### 模板 A：缺参极简追问模板
 
 - **迁移缺参**：追问 ① **源影刀定位**（`processN.py` 或 `影刀目录 + 中文流程名`）+ ② **目标信鸽定位**（目录或 `.py`），附示例 `/xinge-migration 把 D:\Yingdao\JST_App 里的「报表-快递分析-快递运费计算」迁移到 D:\Xinge\JST_95`。
-- **新建缺参**：追问 ① **目标信鸽定位** + ② **流程名称与业务需求** + ③ **实现依据**（已登录浏览器的目标页面/导出菜单路径、同目录参考 `.py`、或明确纯 UI 步骤），附示例 `/xinge-create 目标目录 D:\Xinge\App_35，新建「商品-商品排行-周」，Chrome 已开启远程调试并登录后台，请进入对应菜单操作抓包搭好框架`。
+- **新建缺参**：追问 ① **目标信鸽定位**（目录或 `.py`）+ ② **页面/需求或实现依据**（目标 URL/菜单路径、同目录参考 `.py`、纯 UI 步骤或接口报文），附示例 `/xinge-create 目标目录 D:\Xinge\App_35，网址 https://example.com/report，选择自定义日期下载数据`。
 - **检查缺参**：追问 **目标信鸽路径**（应用目录或 `.py`），附示例 `/xinge-check D:\Xinge\JST_95`。
 
-### 模板 B：极简 Plan 确认单模板（只读阶段输出）
+### 模板 B：条件确认单模板（仅命中红线 2 的高风险/歧义条件时输出）
 
 ```markdown
-### 极简执行方案确认
+### 执行前确认（命中：<覆写已有正式文件 / 需新增骨架或共享加签模块 / 存在歧义需拍板>）
 
 - **路径映射**：`<源影刀文件路径 或 实现依据简述>` → `<目标信鸽落盘完整路径>`
-- **入口对齐与顺序业务步骤**（单 `start` 从上至下直写）：
-  1. <对齐目标工程 N 参数签名，复用当前登录页提取会话凭证（或复用本地既有工具模块），创建本地下载目录>
-  2. <按日期/维度循环执行 deter_exe_msg 幂等校验，已执行则跳过>
-  3. <按顺序拍平发起查询/导出与下载落盘（若涉及加签且企业包无现成方法则留空标注 # TODO 交由开发者完善）>
-  4. <注入 'RPA日期' 等审计列，调用 data_storage 入库并回写 save_msg>
+- **待确认事项**：<1~2 行明确列出需用户拍板的点，例如：是否覆写已有正式文件 / 是否一并初始化应用骨架或独立迁出加签模块 / 多候选流程择一>
+- **拟执行概要**：<2~3 行单 `start()` 顺序直写步骤概要>
 
-确认上述方案后，我将一次性生成单函数顺序直写代码并完成静态合规自检（不会修改 `start_execute.py`）。请回复**确认**继续。
+回复**确认**（或告知你的选择）后我将立即生成代码并完成静态合规自检（不会修改 `start_execute.py`）。
 ```
 
 ### 模板 C：紧凑三段式交付卡片模板（自检 `0 ERROR, 0 WARN` 后输出）
