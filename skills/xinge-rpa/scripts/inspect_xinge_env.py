@@ -1158,15 +1158,283 @@ def _render_markdown(data: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_PLATFORM_SYNONYMS: List[Tuple[str, ...]] = [
+    ("小红书", "xhs", "xiaohongshu", "千帆", "蒲公英", "聚光"),
+    ("抖音", "抖店", "飞鸽", "罗盘", "千川", "dy", "douyin", "fxg", "compass"),
+    ("淘宝", "天猫", "淘系", "生意参谋", "万相台", "品销宝", "tb", "taobao", "tmall", "sycm", "wxt"),
+    ("快手", "快手小店", "磁力", "ks", "kuaishou"),
+    ("拼多多", "多多", "pdd", "pinduoduo"),
+    ("京东", "京准通", "商智", "jd", "jzt"),
+    ("聚水潭", "jst", "jushuitan"),
+    ("得物", "dw", "dewu"),
+    ("唯品会", "vip", "vph"),
+    ("有赞", "yz", "youzan"),
+    ("微信", "视频号", "微信小店", "wx", "sph"),
+    ("天猫超市", "天超", "tmcs"),
+]
+
+_RE_CURR_PROCESS = re.compile(r"curr_process\s*=\s*['\"]([^'\"]+)['\"]")
+_RE_FLOW_CALL_QUICK = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\.(start|collect|[a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
+
+
+def _expand_query_terms(query: str) -> Tuple[List[str], Set[str]]:
+    raw_terms = [t.strip().lower() for t in re.split(r"[\s,，/、\-]+", query.strip()) if t.strip()]
+    alias_terms: Set[str] = set()
+    for term in raw_terms:
+        for group in _PLATFORM_SYNONYMS:
+            if any(term == g or (len(term) >= 2 and term in g) or (len(g) >= 2 and g in term) for g in group):
+                alias_terms.update(group)
+    alias_terms.difference_update(raw_terms)
+    return raw_terms, alias_terms
+
+
+def _resolve_xinge_project_root(root_arg: Optional[str]) -> Path:
+    """定向解析信鸽 `project/` 根目录（绝不跨盘盲扫）。"""
+    if root_arg and root_arg.strip():
+        base = Path(root_arg).expanduser().resolve()
+    else:
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        base = (Path(local_app) / "Xinge" / "project").resolve()
+
+    if (base / "project").is_dir():
+        base = base / "project"
+    if not base.exists() or not base.is_dir():
+        raise FileNotFoundError(f"未找到信鸽 project 目录：{base}（请通过 --root 显式传入 Xinge 或 Xinge/project 目录）")
+    return base
+
+
+def _extract_start_execute_flow_pairs(se_path: Path) -> List[Tuple[str, str]]:
+    """超轻量单遍扫描 `start_execute.py` 提取 `(中文流程KEY, 模块名)`，不读业务 `.py` 源码。"""
+    if not se_path.is_file():
+        return []
+    try:
+        lines = se_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return []
+    skip_mods = {
+        "GLV_LOG", "GLV_Z", "zbot", "time", "os", "sys", "re", "json", "logging",
+        "datetime", "result", "web", "page", "traceback", "global_data",
+    }
+    pairs: List[Tuple[str, str]] = []
+    seen_keys: Set[str] = set()
+    for i, ln in enumerate(lines):
+        m = _RE_CURR_PROCESS.search(ln)
+        if not m:
+            continue
+        key = m.group(1).strip()
+        if not key or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        mod_name = ""
+        for j in range(i + 1, min(i + 15, len(lines))):
+            if _RE_CURR_PROCESS.search(lines[j]):
+                break
+            cm = _RE_FLOW_CALL_QUICK.search(lines[j])
+            if cm and cm.group(1) not in skip_mods:
+                mod_name = cm.group(1)
+                break
+        pairs.append((key, mod_name))
+    return pairs
+
+
+def _find_xinge_apps(query: str, root_arg: Optional[str] = None, limit: int = 8) -> Dict[str, Any]:
+    """跨信鸽 `project/<19位ID>/<最大版本号>` 毫秒级秒查（零业务 `.py` 内容读取，零 `a*` 子目录遍历）。"""
+    proj_root = _resolve_xinge_project_root(root_arg)
+    raw_terms, alias_terms = _expand_query_terms(query)
+    if not raw_terms:
+        raise ValueError("`--find` 关键词不能为空")
+
+    want_pack = any(w in query for w in ("指令集", "公共包", "基础包"))
+    scanned_projects = 0
+    results: List[Dict[str, Any]] = []
+
+    try:
+        proj_entries = sorted(os.scandir(proj_root), key=lambda e: e.name)
+    except OSError as exc:
+        raise RuntimeError(f"无法读取目录 {proj_root}: {exc}") from exc
+
+    for ent in proj_entries:
+        if not ent.is_dir(follow_symlinks=False):
+            continue
+        pdir = Path(ent.path)
+        ver_dirs: List[Tuple[int, Path]] = []
+        try:
+            with os.scandir(pdir) as vit:
+                for vent in vit:
+                    if vent.is_dir(follow_symlinks=False) and vent.name.isdigit():
+                        ver_dirs.append((int(vent.name), Path(vent.path)))
+        except OSError:
+            continue
+        if not ver_dirs:
+            continue
+        ver_dirs.sort(key=lambda x: x[0], reverse=True)
+        latest_ver, latest_dir = ver_dirs[0]
+        scanned_projects += 1
+
+        is_pack_proj = (latest_dir / "_config.json").is_file() and not (latest_dir / "start_execute.py").is_file()
+        if is_pack_proj and not want_pack:
+            continue
+
+        # 1. 仅列顶层 .py 文件名（零读取业务源码）
+        top_py_names: List[str] = []
+        try:
+            with os.scandir(latest_dir) as fit:
+                for fent in sorted(fit, key=lambda e: e.name):
+                    if fent.is_file() and fent.name.endswith(".py") and fent.name not in _FRAMEWORK_PY_FILES:
+                        top_py_names.append(fent.name)
+        except OSError:
+            continue
+
+        # 2. 读 _tools.json 平台包名称
+        pack_names: List[str] = []
+        tools_json = latest_dir / "_tools.json"
+        if tools_json.is_file():
+            try:
+                tdata = json.loads(tools_json.read_text(encoding="utf-8-sig"))
+                if isinstance(tdata, list):
+                    for item in tdata:
+                        if isinstance(item, dict) and item.get("name"):
+                            pack_names.append(str(item["name"]))
+            except Exception:
+                pass
+
+        # 3. 轻扫 start_execute.py 提取中文流程 KEY -> 模块名
+        flow_pairs = _extract_start_execute_flow_pairs(latest_dir / "start_execute.py")
+
+        pack_text = " ".join(pack_names).lower()
+        file_text = " ".join(top_py_names).lower()
+        all_flow_text = " ".join(f"{k} {m}" for k, m in flow_pairs).lower()
+        full_corpus = f"{ent.name} {pack_text} {file_text} {all_flow_text}"
+
+        score = 0.0
+        direct_hits = 0
+        for t in raw_terms:
+            hit_here = False
+            if t in all_flow_text:
+                score += 4.5
+                hit_here = True
+            if t in file_text:
+                score += 4.0
+                hit_here = True
+            if t in pack_text:
+                score += 3.5
+                hit_here = True
+            if t == ent.name.lower():
+                score += 10.0
+                hit_here = True
+            if hit_here:
+                direct_hits += 1
+
+        alias_hits = 0
+        for a in alias_terms:
+            if len(a) < 2:
+                continue
+            pat = rf"(?:^|[^a-z0-9]){re.escape(a)}(?:$|[^a-z0-9_]|_)" if a.isascii() else re.escape(a)
+            if re.search(pat, file_text) or re.search(pat, pack_text) or re.search(pat, all_flow_text):
+                score += 2.5
+                alias_hits += 1
+                break
+
+        if score <= 0:
+            continue
+        if len(raw_terms) > 1 and direct_hits == len(raw_terms):
+            score += 5.0
+        if (latest_dir / "start_execute.py").is_file():
+            score += 1.0
+
+        # 筛选命中的具体流程 KEY / 文件，并按多词命中数降序排序
+        scored_flows: List[Tuple[int, Dict[str, str]]] = []
+        for fkey, fmod in flow_pairs:
+            lk = f"{fkey} {fmod}".lower()
+            term_hits = sum(1 for t in raw_terms if t in lk)
+            alias_hit = 1 if (alias_hits and any(a in lk for a in alias_terms if len(a) >= 2)) else 0
+            if term_hits > 0 or alias_hit > 0:
+                py_file = str(latest_dir / f"{fmod}.py") if fmod and (latest_dir / f"{fmod}.py").is_file() else ""
+                scored_flows.append((term_hits * 10 + alias_hit, {"key": fkey, "module": fmod, "file_path": py_file}))
+        scored_flows.sort(key=lambda item: (-item[0], item[1]["key"]))
+        matched_flows = [item[1] for item in scored_flows]
+        matched_files = [
+            fn for fn in top_py_names
+            if any(t in fn.lower() for t in raw_terms)
+            or (alias_hits and any(
+                (re.search(rf"(?:^|_){re.escape(a)}(?:_|\.)", fn.lower()) if a.isascii() else a in fn.lower())
+                for a in alias_terms if len(a) >= 2
+            ))
+        ]
+
+        results.append(
+            {
+                "score": round(score, 2),
+                "project_id": ent.name,
+                "latest_version": str(latest_ver),
+                "app_dir": str(latest_dir),
+                "has_start_execute": (latest_dir / "start_execute.py").is_file(),
+                "platform_packs": [p for p in pack_names if "基础" not in p and "工具" not in p][:4],
+                "top_py_count": len(top_py_names),
+                "sample_files": (matched_files or top_py_names)[:6],
+                "matched_flows": matched_flows[:8],
+            }
+        )
+
+    results.sort(key=lambda x: (-x["score"], -len(x["matched_flows"]), -x["top_py_count"]))
+    return {
+        "mode": "find",
+        "query": query,
+        "project_root": str(proj_root),
+        "scanned_projects": scanned_projects,
+        "matched_count": len(results),
+        "results": results[: max(1, limit)],
+    }
+
+
+def _render_find_markdown(res: Dict[str, Any]) -> str:
+    lines: List[str] = []
+    lines.append(f"# 信鸽跨应用秒查结果（关键词：`{res['query']}`）")
+    lines.append(
+        f"- 扫描根：`{res['project_root']}`（仅查最大版本号的 `_tools.json` / 顶层文件名 / `start_execute.py` 流程 KEY，零业务源码读取，共扫 {res['scanned_projects']} 个项目，命中 {res['matched_count']} 个）"
+    )
+    if not res["results"]:
+        lines.append("- 未找到匹配信鸽应用，请换用平台简称（如 `xhs`/`dy`/`sycm`/`ks`/`pdd`/`jd`/`jst`）或通过 `--root` 指定 `Xinge/project` 目录。")
+        return "\n".join(lines)
+    for idx, item in enumerate(res["results"], start=1):
+        packs = "、".join(item["platform_packs"]) if item["platform_packs"] else "通用/未标平台包"
+        lines.append(f"\n## {idx}. `{item['app_dir']}`（{packs}，顶层 {item['top_py_count']} 个 `.py`）")
+        if item["matched_flows"]:
+            for mf in item["matched_flows"]:
+                fp = f" → `{mf['file_path']}`" if mf["file_path"] else (f"（模块 `{mf['module']}`）" if mf["module"] else "")
+                lines.append(f"  - 流程 KEY：`{mf['key']}`{fp}")
+        if item["sample_files"]:
+            lines.append(f"  - 代表文件：{', '.join(f'`{f}`' for f in item['sample_files'])}")
+    return "\n".join(lines)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="轻量探查目标信鸽 RPA 工程目录结构、命名前缀、已挂载流程与顶层 a* 指令集签名。"
+        description="轻量探查目标信鸽 RPA 工程目录结构、命名前缀、已挂载流程与顶层 a* 指令集签名（支持 --find 跨应用秒查）。"
     )
     parser.add_argument(
         "--xinge",
         type=str,
-        required=True,
+        default=None,
         help="目标信鸽应用目录路径，或目标子流程 .py 文件路径",
+    )
+    parser.add_argument(
+        "--find",
+        type=str,
+        default=None,
+        help="跨信鸽 project 目录秒查关键词（如 \"小红书\" 或 \"抖店 保证金\"；零业务源码读取）",
+    )
+    parser.add_argument(
+        "--root",
+        type=str,
+        default=None,
+        help="配合 --find 使用：信鸽根目录或 Xinge/project 目录（省略时自动探测默认路径）",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=8,
+        help="配合 --find 使用：最多返回的信鸽应用条数（默认 8）",
     )
     parser.add_argument(
         "--json",
@@ -1180,6 +1448,16 @@ def main() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
     try:
+        if args.find and args.find.strip():
+            find_res = _find_xinge_apps(args.find, root_arg=args.root, limit=args.limit)
+            if args.json:
+                print(json.dumps(find_res, ensure_ascii=False, indent=2))
+            else:
+                print(_render_find_markdown(find_res))
+            return 0
+        if not args.xinge or not args.xinge.strip():
+            sys.stderr.write("错误：必须指定 `--xinge <信鸽应用目录或.py>` 或 `--find \"<关键词>\"`。\n")
+            return 1
         report = probe_xinge_environment(args.xinge)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))

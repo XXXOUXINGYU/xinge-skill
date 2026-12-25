@@ -14,8 +14,9 @@
 - **1:1 前置信鸽客户端官方审查（`v1.0.30`）门禁 & 公共包/SDK 必崩排雷**：
   - `/xinge-check` 采用**“新严老宽”双档分级**：存量工程零误报（自动反推自定义入口名、局部 `save_msg` 包装函数、豁免历史风格差异），同时前置输出**「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（覆盖 `RP002`、`RP003` `shop_unique_tag`、`RP004` `execute_tag`/`get_file_name`/`add_excel_col`+`data_storage` 联动、`PY001/002/006/008`、隐式漏 `return`、`SC002` 动态 UA 与 `MT001`）；
   - 精准拦截生产必崩地雷：`add_excel_col(..., flow_key=flow_name)`（未配 `mteReplace` 必崩）、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、`page.download` 拼写错误（原生 **`page.downlaod`**）以及 `page.web_data` 跨方法字典污染。
-- **跨任意业务平台通用 & 7 大公共指令集全覆盖**：
+- **跨任意业务平台通用 & 7 大公共指令集全覆盖 & 毫秒级跨应用秒查**：
   - 实时扫描目标工程实际安装的 **7 大顶层 `a<19位数字>` 企业指令集**（含纵道基础/工具/登录/抖音/淘宝/拼多多/京东 `a8787762173989027840`）、`start_execute.py` 真实入口签名与主流日志（空白新工程统一 `global_data.py` `zbot.log.init_log(pm)` + `GLV_LOG.p()`）；
+  - **内置 `--find` 跨应用秒查与最小读取预算红线**：无需手翻影刀 UUID 或信鸽 19 位雪花 ID 目录，本地脚本纯读索引清单 0.1 秒秒定路径，并硬限单应用最多参考 1 个兄弟文件、严禁盲扫 `a*` 公共包，大幅压缩 Token 消耗；
   - **全新空白应用零参考开箱即稳**：内嵌无雷「信鸽标准单函数黄金代码骨架」，无既有代码参考时强制锁定 `.tpl` 模板与骨架填槽。
 - **锁定 `chrome-devtools` MCP 接管当前浏览器抓包 & 加签留空 `# TODO` 搭框架**：
   - 抓取接口**仅允许使用 `chrome-devtools` MCP** 接管当前已登录 Chrome（`--autoConnect`，未装主动问代装，未开 `chrome://inspect/#remote-debugging` 立即停止提示绝不死磕，严禁扒前端混淆 JS）；
@@ -54,8 +55,8 @@ Xinge-Skill/
         │       ├── global_data.py.tpl
         │       └── start_execute.py.tpl
         └── scripts/                            # 零第三方依赖（纯 Python 3.8+ 标准库）定点 AST 工具
-            ├── locate_and_extract_yingdao.py   # 定点解包影刀流程、兼容无扩展目录、追踪 processM/moduleN/magic_activities 与百列报文
-            ├── inspect_xinge_env.py            # 动态扫描目标工程业务子流程签名/日志风格、本地可复用模块与已装企业 a* 包
+            ├── locate_and_extract_yingdao.py   # 定点解包影刀流程（支持 --find 跨应用纯读 package.json 秒查）与百列报文提取
+            ├── inspect_xinge_env.py            # 动态扫描目标信鸽工程签名/本地模块/企业 a* 包（支持 --find 跨 project 目录秒查）
             └── validate_xinge_flow.py          # 双模式校验器（动态签名对齐、page.downlaod 拼写防呆、顺序风格与幂等闭环审计）
 ```
 

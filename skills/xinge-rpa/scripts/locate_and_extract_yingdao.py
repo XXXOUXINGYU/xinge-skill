@@ -2331,9 +2331,215 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _resolve_yingdao_apps_dirs(root_arg: Optional[str]) -> Tuple[Path, List[Path]]:
+    """定向解析影刀 `apps/` 目录列表（最多 2 层 scandir，严禁全盘 rglob）。"""
+    if root_arg and root_arg.strip():
+        base = Path(root_arg).expanduser().resolve()
+    else:
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        base = (Path(local_app) / "ShadowBot" / "users").resolve()
+
+    if not base.exists() or not base.is_dir():
+        raise FileNotFoundError(f"未找到影刀根目录：{base}（请通过 --root 显式传入 ShadowBot 或 apps 目录）")
+
+    # 1. 传入的就是单个影刀应用目录
+    if (base / "xbot_robot" / "package.json").is_file() or (base / "package.json").is_file():
+        return base, [base.parent]
+
+    apps_dirs: List[Path] = []
+    # 2. 传入的是 apps 目录本身（下级直接是 <uuid>/xbot_robot/package.json）
+    if base.name.lower() == "apps":
+        return base, [base]
+    # 3. 传入的是 users/<uid> 目录（含子目录 apps）
+    if (base / "apps").is_dir():
+        apps_dirs.append(base / "apps")
+    # 4. 传入的是 ShadowBot 根目录（含 users/<uid>/apps）
+    users_dir = base / "users" if (base / "users").is_dir() else base
+    if users_dir.is_dir():
+        try:
+            with os.scandir(users_dir) as it:
+                for ent in sorted(it, key=lambda e: e.name):
+                    if ent.is_dir(follow_symlinks=False):
+                        cand = Path(ent.path) / "apps"
+                        if cand.is_dir() and cand not in apps_dirs:
+                            apps_dirs.append(cand)
+        except OSError:
+            pass
+    # 5. 若仍为空，检查 base 直接子目录是否包含 xbot_robot/package.json
+    if not apps_dirs:
+        try:
+            with os.scandir(base) as it:
+                for ent in it:
+                    if ent.is_dir(follow_symlinks=False) and (Path(ent.path) / "xbot_robot" / "package.json").is_file():
+                        apps_dirs.append(base)
+                        break
+        except OSError:
+            pass
+
+    if not apps_dirs:
+        raise FileNotFoundError(f"在 `{base}` 下未检测到任何影刀 `apps/<UUID>/xbot_robot/package.json` 目录")
+    return base, apps_dirs
+
+
+def _find_yingdao_apps_and_flows(
+    query: str, root_arg: Optional[str] = None, limit: int = 8
+) -> Dict[str, Any]:
+    """跨影刀多应用 O(1) 轻量检索：仅读 `xbot_robot/package.json` 清单，零 `.py` 源码读取。"""
+    base, apps_dirs = _resolve_yingdao_apps_dirs(root_arg)
+    raw_terms = [t.strip() for t in re.split(r"[\s,，/、]+", query.strip()) if t.strip()]
+    if not raw_terms:
+        raise ValueError("`--find` 关键词不能为空")
+    norm_terms = [_normalize_flow_name(t).lower() for t in raw_terms]
+    full_norm = _normalize_flow_name(query).lower()
+
+    scanned_apps = 0
+    matched_apps: List[Dict[str, Any]] = []
+
+    for apps_dir in apps_dirs:
+        try:
+            entries = sorted(os.scandir(apps_dir), key=lambda e: e.name)
+        except OSError:
+            continue
+        for ent in entries:
+            if not ent.is_dir(follow_symlinks=False):
+                continue
+            app_dir = Path(ent.path)
+            robot_dir = app_dir / "xbot_robot"
+            pkg_path = robot_dir / "package.json"
+            if not pkg_path.is_file():
+                continue
+            scanned_apps += 1
+            try:
+                pkg = _read_json_file(pkg_path)
+            except Exception:
+                continue
+            if not isinstance(pkg, dict):
+                continue
+
+            app_name = str(pkg.get("name", "") or "").strip()
+            norm_app = _normalize_flow_name(app_name).lower()
+            flows = pkg.get("flows", []) if isinstance(pkg.get("flows"), list) else []
+
+            app_term_hits = sum(1 for t in norm_terms if t and t in norm_app)
+            app_exact = full_norm == norm_app or (full_norm and full_norm in norm_app)
+
+            flow_hits: List[Tuple[float, Dict[str, Any]]] = []
+            for fl in flows:
+                if not isinstance(fl, dict):
+                    continue
+                fname = str(fl.get("name", "") or "").strip()
+                fcode = str(fl.get("filename", "") or "").strip()
+                gname = str(fl.get("groupName", "") or "").strip()
+                if not fcode:
+                    continue
+                norm_fl = _normalize_flow_name(f"{fname} {gname} {fcode}").lower()
+                combined_norm = f"{norm_app} {norm_fl}"
+                fl_term_hits = sum(1 for t in norm_terms if t and t in norm_fl)
+                all_terms_hit = all(t in combined_norm for t in norm_terms)
+
+                fscore = 0.0
+                if full_norm and full_norm == _normalize_flow_name(fname).lower():
+                    fscore += 10.0
+                elif full_norm and full_norm in norm_fl:
+                    fscore += 6.0
+                if fl_term_hits > 0:
+                    fscore += fl_term_hits * 2.5
+                if all_terms_hit and fl_term_hits > 0:
+                    fscore += 3.0
+                if fscore > 0:
+                    py_path = robot_dir / f"{fcode}.py"
+                    flow_hits.append(
+                        (
+                            fscore,
+                            {
+                                "name": fname or fcode,
+                                "groupName": gname,
+                                "filename": f"{fcode}.py",
+                                "file_path": str(py_path),
+                                "exists": py_path.is_file(),
+                            },
+                        )
+                    )
+
+            flow_hits.sort(key=lambda item: (-item[0], item[1]["name"]))
+
+            total_score = 0.0
+            if app_exact:
+                total_score += 8.0
+            total_score += app_term_hits * 3.0
+            if flow_hits:
+                total_score += flow_hits[0][0] + min(len(flow_hits), 5) * 0.3
+            if len(norm_terms) > 1 and app_term_hits > 0 and flow_hits:
+                total_score += 4.0
+
+            if total_score > 0:
+                matched_apps.append(
+                    {
+                        "score": round(total_score, 2),
+                        "app_name": app_name or app_dir.name,
+                        "app_dir": str(app_dir),
+                        "robot_dir": str(robot_dir),
+                        "total_flows": len(flows),
+                        "matched_flow_count": len(flow_hits),
+                        "matched_flows": [fh[1] for fh in flow_hits[:8]],
+                    }
+                )
+
+    matched_apps.sort(key=lambda x: (-x["score"], -x["matched_flow_count"], x["app_name"]))
+    return {
+        "mode": "find",
+        "query": query,
+        "search_root": str(base),
+        "scanned_apps": scanned_apps,
+        "matched_count": len(matched_apps),
+        "results": matched_apps[: max(1, limit)],
+    }
+
+
+def _render_find_markdown(res: Dict[str, Any]) -> str:
+    lines: List[str] = []
+    lines.append(f"# 影刀跨应用秒查结果（关键词：`{res['query']}`）")
+    lines.append(
+        f"- 扫描根：`{res['search_root']}`（仅读 `package.json`，零 `.py` 源码读取，共扫 {res['scanned_apps']} 个应用，命中 {res['matched_count']} 个）"
+    )
+    if not res["results"]:
+        lines.append("- 未找到匹配应用或子流程，请换用更短关键词或通过 `--root` 指定影刀目录。")
+        return "\n".join(lines)
+    for idx, item in enumerate(res["results"], start=1):
+        lines.append(
+            f"\n## {idx}. {item['app_name']}（共 {item['total_flows']} 个子流程，命中 {item['matched_flow_count']} 个）"
+        )
+        lines.append(f"- **应用目录**：`{item['app_dir']}`")
+        if item["matched_flows"]:
+            for fl in item["matched_flows"]:
+                grp = f" [{fl['groupName']}]" if fl["groupName"] else ""
+                lines.append(f"  - `{fl['name']}`{grp} → `{fl['file_path']}`")
+        else:
+            lines.append("  - *（应用名命中；确定子流程名后请直接传 `--project <应用目录> --name <中文子流程名>`）*")
+    return "\n".join(lines)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="定点定位并无损解包指定影刀 RPA 子流程（纯 Python 标准库 AST 工具）。"
+        description="定点定位并无损解包指定影刀 RPA 子流程（纯 Python 标准库 AST 工具，支持 --find 跨应用秒查）。"
+    )
+    parser.add_argument(
+        "--find",
+        type=str,
+        default=None,
+        help="跨应用秒查关键词（如 \"小红书 优惠券\"；仅读 package.json，绝不扫 .py 源码）",
+    )
+    parser.add_argument(
+        "--root",
+        type=str,
+        default=None,
+        help="配合 --find 使用：影刀根目录 / users 目录 / apps 目录（省略时自动探测默认 ShadowBot 路径）",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=8,
+        help="配合 --find 使用：最多返回的应用条数（默认 8）",
     )
     parser.add_argument(
         "--file",
@@ -2371,7 +2577,20 @@ def main() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
 
-    # 严格门禁：必须提供 `--file` 或 (`--project` + `--name`)，绝不无参全盘扫目录
+    # 快捷模式：跨应用秒查（仅读 package.json 清单）
+    if args.find and args.find.strip():
+        try:
+            find_res = _find_yingdao_apps_and_flows(args.find, root_arg=args.root, limit=args.limit)
+            if args.json:
+                print(json.dumps(find_res, ensure_ascii=False, indent=2))
+            else:
+                print(_render_find_markdown(find_res))
+            return 0
+        except Exception as exc:
+            sys.stderr.write(f"影刀跨应用秒查失败：{exc}\n")
+            return 1
+
+    # 严格门禁：必须提供 `--file` 或 (`--project` + `--name`) 或 `--find`，绝不无参全盘扫目录
     has_file = bool(args.file and args.file.strip())
     has_proj_name = bool(args.project and args.project.strip() and args.name and args.name.strip())
     if not has_file and not has_proj_name:
@@ -2381,7 +2600,7 @@ def main() -> int:
             sys.stderr.write("错误：使用 `--name` 时必须同时提供 `--project \"<影刀工程目录>\"`。\n")
         else:
             sys.stderr.write(
-                "错误：必须指定 `--file <processN.py>` 或 `--project <影刀工程目录> --name \"<中文子流程名>\"`。\n"
+                "错误：必须指定 `--file <processN.py>`、`--project <影刀工程目录> --name \"<中文子流程名>\"` 或 `--find \"<关键词>\"`。\n"
             )
         return 1
 

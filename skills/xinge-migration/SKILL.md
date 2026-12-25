@@ -28,8 +28,10 @@ description: >-
 ### 红线 1：严格入参门禁（缺参即追问，绝不盲扫工作区）
 
 收到请求的第一时间核对以下**两项最小必填定位入参**。**只要首句（含当前会话已知上下文）缺少任一项，严禁调用文件搜索、目录遍历或 AST 脚本盲目扫描工作区浪费 Token**，必须立即停止并输出【第五节 · 模板 A】追问缺失项：
-1. **源影刀定位**：具体的 `processN.py` 文件路径，**或** `影刀工程目录 + 中文子流程名`。
-2. **目标信鸽定位**：已建好的目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`。
+1. **源影刀定位**：具体的 `processN.py` 文件路径，**或** `影刀工程目录 + 中文子流程名`（若用户仅提应用名/子流程中文名而未贴 UUID 路径，可直接用 `locate_and_extract_yingdao.py --find "<关键词>"` 0.1 秒跨应用定位；唯一命中即直走，多候选再确认）。
+2. **目标信鸽定位**：已建好的目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`（若仅提平台/应用简称而未贴 19 位雪花 ID 路径，可直接用 `inspect_xinge_env.py --find "<平台/关键词>"` 0.1 秒定位）。
+
+> **最小读取预算（Token 止血红线）**：严禁对 `ShadowBot` 或信鸽应用执行全目录 `grep`/`glob`；拿到两份脚本摘要后，信鸽同目录兄弟流程**硬上限最多只读 1 个**，且**严禁翻阅 `a<19位数字>` 公共包内部源码**（仅脚本未识别出某陌生包签名时才定点读那 1 个函数）。
 
 ### 红线 2：无歧义直出，仅高风险/歧义时条件确认（零废话停顿）
 
@@ -56,6 +58,10 @@ description: >-
 ### 1. 必用 AST 辅助脚本
 
 ```bash
+# 0. 跨应用秒查（仅知中文应用/流程名，不知 UUID 或 19 位雪花 ID 时，0.1 秒纯读索引清单定位）
+python "<CORE_DIR>/scripts/locate_and_extract_yingdao.py" --find "<应用名或子流程关键词>" [--root "<ShadowBot目录>"]
+python "<CORE_DIR>/scripts/inspect_xinge_env.py" --find "<平台或流程关键词>" [--root "<Xinge/project目录>"]
+
 # 1. 定点定位并无损解包源影刀子流程（支持无 xbot_extensions 目录工程、自动追踪 processM / moduleN / magic_activities）
 python "<CORE_DIR>/scripts/locate_and_extract_yingdao.py" --file "<processN.py>" [--dump-payloads "<临时目录>"] [--json]
 python "<CORE_DIR>/scripts/locate_and_extract_yingdao.py" --project "<影刀目录>" --name "<中文子流程名>" [--dump-payloads "<临时目录>"] [--json]
@@ -91,7 +97,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<生成�
      - 目标目录**已有的本地工具/加签模块**（如 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等公开函数）；
      - 目标工程已安装的顶层 `a*` 公共指令集；
      - **【全新空白应用零参考防跑偏规则】**：若探查显示目标信鸽目录**无任何既有业务子流程（`is_blank_new_app: true`）**，**必须强制读取** `<CORE_DIR>/templates/flow_http_export.py.tpl`（或 UI 模板）并严格复刻下方内嵌的「**信鸽标准单函数黄金代码骨架**」（严禁跳过 `.tpl` 凭通用 Python 习惯自由发挥！）；若同时缺少 `global_data.py` / `start_execute.py` 或未检测到基础流程包 `a8509353705923231744`，触发 Step 3 条件确认单主动询问是否一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。
-  3. 分段读取源 `processN.py`、脚本追踪出的被调同包 `processM.py` / `moduleN.py` / `magic_activities/*.py`，以及 `<CORE_DIR>/references/` 下三份迁移手册（必要时参考 1 个同目录兄弟业务流程文件对齐风格）。
+  3. 分段读取源 `processN.py`、脚本追踪出的被调同包 `processM.py` / `moduleN.py` / `magic_activities/*.py`，以及 `<CORE_DIR>/references/` 下三份迁移手册（必要时**最多只读 1 个**同目录兄弟业务流程文件对齐风格；**严禁通读多个兄弟 `.py` 或翻阅 `a*` 公共包内部源码**）。
 - **Step 3 · 条件确认闸门（无歧义直接跳过进入 Step 4）**：确定落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>_migration_temp.py`）。**若无红线 2 所列高风险/歧义情况，直接跳过本步进入 Step 4 落盘生成**；仅当目标指向已有正式 `.py` 文件、需新增额外文件（空白应用骨架 / 百行以上共享加签模块）、中文名多候选/源流程口径有歧义或用户显式要求先看方案时，按【模板 B】输出 1 次条件确认单并等待回复。
 - **Step 4 · 单函数顺序直写代码生成（v3.0 纵道原生风格 & 跨模型去口音硬锁）**：
   - **跨模型风格统一铁律（无论底层是 GPT/Codex、Claude、DeepSeek 还是 Gemini，必须产出同一种地道贵司代码风格）**：

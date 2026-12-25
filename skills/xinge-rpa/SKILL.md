@@ -38,6 +38,11 @@ user-invocable: false
 | **`/xinge-create`** | ① **目标信鸽定位**：目标信鸽 `.py` 文件路径，**或** `目标信鸽应用目录`<br/>② **页面/需求或实现依据**：目标页面 URL/菜单路径（由 `chrome-devtools` MCP 接管抓包）、同目录参考 `.py`、明确纯网页 UI 步骤或接口报文（*未指定规范中文流程 KEY 或日期粒度时按页面/上下文自动推导并在交付卡片注明，不阻断追问*） |
 | **`/xinge-check`** | ① **目标信鸽路径**：待检查的信鸽应用目录（如 `.../95`），或待检查的子流程 `.py` 文件路径 |
 
+> **跨应用秒查与最小读取预算（Token 止血红线）**：
+> 1. **只给平台/应用/流程中文名而未给 UUID / 19 位雪花 ID 路径时**：直接调本地脚本 `--find "<关键词>"`（0.1 秒纯读索引清单秒出精确路径），**严禁对 `ShadowBot` 或 `Xinge/project` 全目录执行 `grep`/`glob` 盲扫**；
+> 2. **单应用内严格限读**：拿到 `locate_and_extract_yingdao.py` / `inspect_xinge_env.py` 摘要后，**严禁在应用目录内做全目录 `grep`/`glob` 或通读多个兄弟 `.py`**；同目录参考兄弟流程**硬上限最多只读 1 个**；
+> 3. **禁翻 `a<19位数字>` 公共包内部源码**：已装公共包的公开函数签名已由 `inspect_xinge_env.py` 自动提取，严禁顺手通读 `a*` 目录源码（仅当脚本提示某陌生企业包未识别出目标函数签名时，才允许定点读取那 1 个 `.py` 的对应函数）。
+
 ### 红线 2：无歧义直出，仅高风险/歧义时条件确认（零废话停顿）
 
 对于 **`/xinge-migration`** 与 **`/xinge-create`**：
@@ -64,6 +69,10 @@ user-invocable: false
 ### 1. 三大零依赖 Python AST 辅助脚本（`scripts/`）
 
 ```bash
+# 0. 跨应用秒查（仅知平台/应用/流程中文名，不知 UUID 或 19 位雪花 ID 路径时，0.1 秒纯读索引清单定位，零源码读取）
+python "<SKILL_DIR>/scripts/locate_and_extract_yingdao.py" --find "<应用名或子流程关键词>" [--root "<ShadowBot目录>"]
+python "<SKILL_DIR>/scripts/inspect_xinge_env.py" --find "<平台或流程关键词>" [--root "<Xinge/project目录>"]
+
 # 1. 定点定位并无损解包影刀子流程（兼容无 xbot_extensions 目录工程，自动追踪 processM / moduleN / magic_activities）
 python "<SKILL_DIR>/scripts/locate_and_extract_yingdao.py" --file "<processN.py>" [--dump-payloads "<临时目录>"] [--json]
 python "<SKILL_DIR>/scripts/locate_and_extract_yingdao.py" --project "<影刀目录>" --name "<中文子流程名>" [--dump-payloads "<临时目录>"] [--json]
