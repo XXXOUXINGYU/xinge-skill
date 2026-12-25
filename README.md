@@ -9,18 +9,19 @@
 ## 核心特性（v3.0）
 
 - **跨模型代码风格硬锁（削平 GPT / DeepSeek / Claude / Gemini 各自口音，统一为地道信鸽原生手笔）**：
-  - 常规流（`<250` 行）在**单个入口函数内从上至下顺序直写**，顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`，不写 `if __name__ == '__main__':`，底部全 `#` 注释调试块），子流程主干直跑、异常直抛 `raise ValueError(...)` 交给 `start_execute.py` 重试；
-  - 内置 **`MODEL_ACCENT_*` AST 自动打假门禁**（`--mode file` 强检）：自动拦截 `from __future__ import annotations` / `typing` / 类型注解、`zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)` 防御链、冗余 `class`、过度 `try...except` 以及碎片 `_xxx()` 拆分，强制任意模型返工重写直至清零。
-- **1:1 前置信鸽客户端官方审查（`v1.0.30`）门禁 & 公共包/SDK 必崩排雷**：
-  - `/xinge-check` 采用**“新严老宽”双档分级**：存量工程零误报（自动反推自定义入口名、局部 `save_msg` 包装函数、豁免历史风格差异），同时前置输出**「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（覆盖 `RP002`、`RP003` `shop_unique_tag`、`RP004` `execute_tag`/`get_file_name`/`add_excel_col`+`data_storage` 联动、`PY001/002/006/008`、隐式漏 `return`、`SC002` 动态 UA 与 `MT001`）；
-  - 精准拦截生产必崩地雷：`add_excel_col(..., flow_key=flow_name)`（未配 `mteReplace` 必崩）、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、`page.download` 拼写错误（原生 **`page.downlaod`**）以及 `page.web_data` 跨方法字典污染。
+  - 常规流（`<250` 行）在**单个入口函数内从上至下顺序直写**，顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`，禁写 `if __name__ == '__main__':`，底部预置紧贴 `#` 无空格的**零改业务正文双模式免 `param` 单测桩**），内置 **5 锚点关键里程碑日志**，子流程主干直跑、异常带 `[阶段名]` 直抛交给 `start_execute.py` 重试；
+  - 内置 **`MODEL_ACCENT_*` AST 自动打假门禁**（`--mode file` 及 `*_temp.py` 强检）：自动拦截 `from __future__ import annotations` / `typing` / 类型注解、`zipfile.ZipFile` 验 `.xlsx`（仅真实 `.zip` 字面量豁免）、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、冗余 `class`、函数内嵌套 `def` 闭包、业务子流程 `if __name__ == '__main__':`、开头网关式入参校验体检、过度 `try...except`、日志直打未截断响应体 `.text`（`MT003`）、顶层未注释调试调用与碎片 `_xxx()` 拆分，强制任意模型返工重写直至清零。
+- **1:1 前置信鸽客户端官方审查（`v1.0.30`）门禁、本机单测环境预检 & 公共包/SDK 必崩排雷**：
+  - `/xinge-check` 采用**“新严老宽”双档分级**：存量工程零误报（自动反推自定义入口名、局部 `save_msg` 包装函数、豁免历史风格差异），同时前置输出**「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（覆盖 `RP002`、`RP003` `shop_unique_tag`、`RP004` `execute_tag`/`get_file_name`/`add_excel_col`+`data_storage` 联动、`PY001/002/006/008`、隐式漏 `return`、`SC002` 动态 UA 与 `MT001/002/003`）；
+  - `inspect_xinge_env.py` 自动将同目录本地加签模块的顶层公开函数置顶并标记 **`[推荐加签入口]`**（折叠冗余内部算法类），同时执行**毫秒级本机单测环境预检**（自动预警 WPS COM `ket.Application` 缺失及 Node `>= v22` 与 `execjs` 加签 JS 冲突）；
+  - 精准拦截生产必崩地雷与实战隐患：`GLV_Z['_glv_日期对象']` 补数漏首尾日陷阱（`UNSAFE_GLV_DATE_OBJ_LOOP`）、`add_excel_col(..., flow_key=flow_name)`（未配 `mteReplace` 必崩）、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、`page.download` 拼写错误（原生 **`page.downlaod`**）、硬编码 `sec-ch-ua` 请求头（`SC002_HARDCODED_SEC_CH_UA`）、`page.httpsend` 未配对 `page.web_data.pop('data', None)`（`HTTPSEND_MISSING_WEBDATA_POP`）以及应用根目录遗留 `tmp*` 测试文件夹（`LEFTOVER_TEMP_DIR`）。
 - **跨任意业务平台通用 & 7 大公共指令集全覆盖 & 毫秒级跨应用秒查**：
   - 实时扫描目标工程实际安装的 **7 大顶层 `a<19位数字>` 企业指令集**（含纵道基础/工具/登录/抖音/淘宝/拼多多/京东 `a8787762173989027840`）、`start_execute.py` 真实入口签名与主流日志（空白新工程统一 `global_data.py` `zbot.log.init_log(pm)` + `GLV_LOG.p()`）；
   - **内置 `--find` 跨应用秒查与最小读取预算红线**：无需手翻影刀 UUID 或信鸽 19 位雪花 ID 目录，本地脚本纯读索引清单 0.1 秒秒定路径，并硬限单应用最多参考 1 个兄弟文件、严禁盲扫 `a*` 公共包，大幅压缩 Token 消耗；
   - **全新空白应用零参考开箱即稳**：内嵌无雷「信鸽标准单函数黄金代码骨架」，无既有代码参考时强制锁定 `.tpl` 模板与骨架填槽。
-- **锁定 `chrome-devtools` MCP 接管当前浏览器抓包 & 加签留空 `# TODO` 搭框架**：
+- **锁定 `chrome-devtools` MCP 接管当前浏览器抓包 & 既有加签入口优先复用 / 无现成实现留空 `# TODO`**：
   - 抓取接口**仅允许使用 `chrome-devtools` MCP** 接管当前已登录 Chrome（`--autoConnect`，未装主动问代装，未开 `chrome://inspect/#remote-debugging` 立即停止提示绝不死磕，严禁扒前端混淆 JS）；
-  - 遇无现成企业包实现的加签参数，直接留空标注 `# TODO` 交由开发者完善，AI 专注把完整子流程顺序框架搭好。
+  - 遇到同目录既有 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post`）优先果断对接复用；仅当企业包与同目录均无现成实现时，顺序留空标注 `# TODO` 交由开发者完善，AI 专注把完整子流程顺序框架搭好。
 
 ---
 
@@ -55,7 +56,7 @@ Xinge-Skill/
         │       ├── global_data.py.tpl
         │       └── start_execute.py.tpl
         └── scripts/                            # 零第三方依赖（纯 Python 3.8+ 标准库）定点 AST 工具
-            ├── locate_and_extract_yingdao.py   # 定点解包影刀流程（支持 --find 跨应用纯读 package.json 秒查）与百列报文提取
+            ├── locate_and_extract_yingdao.py   # 定点解包影刀流程（支持 --find 跨应用秒查、上游主控真实流程 KEY 自动反查）与百列报文提取
             ├── inspect_xinge_env.py            # 动态扫描目标信鸽工程签名/本地模块/企业 a* 包（支持 --find 跨 project 目录秒查）
             └── validate_xinge_flow.py          # 双模式校验器（动态签名对齐、page.downlaod 拼写防呆、顺序风格与幂等闭环审计）
 ```

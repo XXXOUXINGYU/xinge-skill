@@ -60,7 +60,7 @@ python main.py "<param_json>" "<executeId>"
 
 ### 2.4 本地既有工具 / 加签模块灵活复用（严禁擅自新建 `*_utils.py`）
 - **有则灵活复用**：当 `inspect_xinge_env.py` 识别出目标目录已存在现成的辅助或加签模块时（例如抖店工程的 `dy_sign.py`、`douyin_utils.py`，京准通的 `jzt_http.py`、`jzt_export.py`，淘宝商家后台的 `taobao_utils/`，小红书的 `xhs_utils.py` 等），若其中已有契合当前业务的会话请求、动态签名（如 `get_a_bogus` / `get_x_bogus` / `mtop_request`）、CSRF 提取或补列入库封装，**应直接 `import` 灵活调用**，保持同工程实现口径一致。
-- **无则严禁新建 `*_utils.py` 与 `tests/`**：若目标目录没有此类工具模块，AI **绝对禁止擅自新建 `*_utils.py`** 拆分业务代码；同时**严禁在信鸽应用目录内自动创建或新增 `tests/` 离线 mock 单元测试目录/文件**（即便目录内历史残留 `tests/` 也绝不跟风新建 `test_*.py`，避免冗余文件污染信鸽云端同步）。
+- **无则严禁新建 `*_utils.py`、`tests/` 与 `tmp*` 临时目录**：若目标目录没有此类工具模块，AI **绝对禁止擅自新建 `*_utils.py`** 拆分业务代码；同时**严禁在信鸽应用目录内自动创建或新增 `tests/` 离线 mock 单元测试目录/文件**，**严禁在目标信鸽应用目录内创建或遗留 `tmp*` 临时测试文件夹**（离线语法/导入验证一律在系统临时目录进行并清理，避免冗余文件污染信鸽云端同步）。
 - **唯一例外（影刀既有大型加签/加密算法模块独立迁出）**：在 `/xinge-migration` 场景下，若源影刀工程本身自带**百行以上独立的平台加签/加密算法模块**（如 `xhs_sign.py`、`dy_sign.py`），不应强行拍平塞进单个业务子流程内，通过条件确认单明确列明并经用户确认后，作为独立共享模块一并迁移至目标应用根目录供全应用复用。
 
 ---
@@ -76,8 +76,8 @@ python main.py "<param_json>" "<executeId>"
    - **禁止在模块顶层抽离一堆单次使用的短标量全局常量**（如 `REFERER`、`EXPORT_URL`、`MAX_DAYS`、`USER_AGENT` 等）——就近定义在业务步骤内即可。
    - **顶层安全铁律**：除 `web = zweb()` 外，**严禁在模块顶层编写任何未注释的业务执行调用**（如顶层裸调 `start(...)` 或 `login(...)`）。
 2. **去模型口音物理硬禁区（AST `MODEL_ACCENT_*` 强拦截，违者必须返工）**：
-   - **零类型注解 & 零 `class` 包装**（专治 GPT/Codex 学院派口音）：严禁 `from __future__ import annotations`、`from typing import ...`、任何函数参数/返回值/变量类型注解（`: str` / `-> bool`）以及业务子流程内定义多余 `class` / `@dataclass`。
-   - **零过度防御性体操**：严禁密集 `isinstance(..., bool)` 类型链，严禁下载 `.xlsx` 后手写 `zipfile.ZipFile` 拆包校验内部 XML，严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）。
+   - **零类型注解、零 `class` 包装、零嵌套 `def`、禁写 `if __name__ == '__main__':`**：严禁 `from __future__ import annotations`、`from typing import ...`、任何函数参数/返回值/变量类型注解（`: str` / `-> bool`）、业务子流程内定义多余 `class` / `@dataclass`、在 `start()` 内套娃定义嵌套闭包函数（`def sign_headers(...)` 等），以及在业务子流程写 `if __name__ == '__main__':`；
+   - **零过度防御性体操 & 禁开头网关式入参体检**：`start_date`/`end_date`/`account`/`shop_name`/`shop_id` 由上游可信传入，严禁在入口前 25 行写 `.isoformat() !=` 反验、`first > last`、`not account` 等校验体操；严禁密集 `isinstance(..., bool)` 类型链，严禁对 `.xlsx` 手写 `zipfile.ZipFile` 拆包校验内部 XML（仅真实下载 `.zip` 压缩包时可豁免），严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）；
    - **子流程主干裸奔抛错，外层 `start_execute.py` 统一重试**：不要给普通业务步骤层层套 `try...except`（仅 `zbot.excel` / 临时页签用 `try...finally` 释放资源，或可选 `*_stat_record` 统计降级 warning）；业务失败直接 `raise ValueError(f'...')` 交给外层重试，严禁裸 `except: pass` 静默吞错（客户端 `PY002` critical 门禁）。
 3. **常规流单函数顺序直写 & 超复杂流边界**：
    - 常规业务子流程（有效代码 `< 250` 行）必须在**单个主入口函数内从上至下按 `# 1.`~`# 6.` 顺序直写**，禁止拆出单次调用的 `_xxx()` 私有函数；
@@ -90,7 +90,7 @@ python main.py "<param_json>" "<executeId>"
      - 默认采用二态布尔返回 **`True` / `False`**；
      - 仅当目标工程 `start_execute.py` 明确存在 `elif result is None:` / `elif result is not None:` 三态分支时，方可在“非执行日（如非每月 1 号）/ 空数据暂缓”路径显式 `return None`（并加注释说明）。
    - **空表 / 0 数据 3 类标准语义**：① 正常空数据 → 跳过上传、回写 `save_msg` 并 `return True`；② 当日未产出/待重跑 → 跳过上传、不写 `save_msg` 并 `return False`；③ 非执行日暂缓 → 仅三态工程显式 `return None`（注：影刀迁移严禁擅自添加源流程没有的空表拦截）。
-   - **底部调试块遵循贵司原生习惯与信鸽 IDE 适配**：**不写 `if __name__ == '__main__':`**，底部统一用全 `#` 注释的 `### 测试` 调试块，且**必须紧贴 `#` 不留空格**（如 `#import global_data`、`#global_data.config(['main.py'])`——信鸽客户端 IDE 取消注释仅删 `#` 不删空格，带空格会触发 `IndentationError`）；同时将 `paramItal` 标注为“仅测入库/幂等时启用，仅测下载落盘可跳过”，所有测试用 `import` 一并注释在块内防 `MT002`。
+   - **底部双模式免 `param` 单测桩（禁写 `if __name__ == '__main__':`，紧贴 `#` 无空格）**：业务子流程禁止写 `if __name__ == '__main__':`，底部统一用全 `#` 注释的 `### 测试` 双模式调试桩且**每行紧贴 `#` 不留空格**（信鸽 IDE 取消注释仅删 `#`，带空格必报 `IndentationError`）：模式 A 用 `GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})` + `save_msg = lambda *a, **kw: True` 实现**零改业务正文免后台 `param` 直测下载与补列**；模式 B 启用 `paramItal` 测完整幂等入库；测试用 `import` 放注释块内防 `MT002`，提交前必须全部重新 `#` 注释防导入期误执行。
 
 ### 3.2 动态入口签名与日志风格对齐
 
@@ -106,11 +106,17 @@ python main.py "<param_json>" "<executeId>"
 | **京准通会话复用入口**（京东京准通） | `def collect(session, domain, is_main, pin, flow_key, report, start_date, end_date, shop_name, shop_num, config):` | 主控统一初始化 `requests.Session` 与子账号 `pin` 后调用 `collect(...)` |
 | **自定义业务入口名**（快手 / 京麦 / 得物） | 如 `order_detail_daily(...)` / `dw_bill_export(...)` / 模块同名函数 | 迁入此类工程时跟随既有入口命名；`inspect_xinge_env.py` 与 `validate_xinge_flow.py` 已全面支持自动识别 |
 
-#### 日志 API 对齐原则（全量 40 套应用实证统一口径）
-1. **底层互通机制**：`global_data.py` 中的 `zbot.log.init_log(pm)` 底层即调用 `GLV_LOG.init(zbot.logging.init_logging(_id))`，初始化后 **`GLV_LOG.p()` 与 `zbot.log.*` 100% 底层互通**；且官方客户端审查 `RP002-A` 明确要求 `global_data.py` 调用 `zbot.log.init_log(pm)`。
-2. **已有工程**：严格跟随 `inspect_xinge_env.py` 探测到的主流日志写法（`GLV_LOG.p()` 或 `zbot.log`）。
-3. **全新空白工程默认**：`global_data.py` 固定用 `zbot.log.init_log(pm)`，业务子流程统一默认使用 **`from zbot.by import GLV_LOG` → `GLV_LOG.p().info(...)` / `.warning(...)` / `.error(...)`**（匹配近期 86% 新建生产应用）。
-4. **日志瘦身（防 `MT003`）**：严禁在循环内打印完整 cURL、数十 KB 百列 `rpt_config` 或全量响应报文，仅打印执行标识、单量、`task_id`、轮询进度与状态摘要。
+#### 日志 API 对齐、5 锚点里程碑日志与分日/整段粒度判据
+1. **底层互通与对齐原则**：`global_data.py` 中的 `zbot.log.init_log(pm)` 与 `GLV_LOG.p()` 底层 100% 互通且满足 `RP002-A`；已有工程严格跟随 `inspect_xinge_env.py` 探测到的主流日志风格，全新空白工程统一默认使用 **`GLV_LOG.p().info/warning/error`**。
+2. **5 锚点里程碑日志与异常摘要契约（兼顾可观测性与 `MT003` 瘦身）**：
+   - ① **开跑与幂等跳过**：`{execute_tag}，已执行过，跳过` / `{execute_tag}，开始执行下载`；
+   - ② **异步导出提交成功**：`{execute_tag}，已提交导出任务：task_id={task_id}`；
+   - ③ **轮询降噪（防 `MT003`）**：长轮询仅在首轮、每 5 轮或完成时打印状态摘要，**严禁在日志中直接打印未截断的完整 `resp.text`**（`MT003_VERBOSE_RESPONSE_LOG` 拦截）或百列 `rpt_config`；
+   - ④ **文件落盘确认**（紧接下载校验完成、`add_excel_col` 之前）：`{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）`；
+   - ⑤ **补列入库收尾**：`{execute_tag}，处理完成，共 {zd_row_count} 行`；所有异常信息须带 `[阶段名]` 并对错误响应做 `[:200]` 截断。
+3. **分日循环 vs 整段区间一次导出判据**：
+   - **整段一次导出（不拆天）**：明细报表自带精确日期/时间列（订单/售后/资金流水/差评明细）或业务为区间汇总口径（自定义区间搜索词），且同工程兄弟流程整段导出 → 直接传 `start_date ~ end_date` 一次导出，`execute_tag = f'{account}-{shop_name}-{flow_name}-{start_date}~{end_date}'`；
+   - **按天拆分循环**：导出表内无日期列（如商品排行日报，需靠 `'RPA日期': "'" + tem_date` 区分）或平台限单日查询 → 统一用信鸽原生 `zbot.date.opt_difference_date` + `opt_increment_datetime`（满足 `RP004-C`），不手搓 `datetime.strptime` + `while`。
 
 ### 3.3 标杆单函数顺序直写范式（脱敏实证版）
 
@@ -168,6 +174,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
             file_name=f'生意参谋-{flow_name}-{shop_name}.xlsx',
         )
         file_path = os.path.join(zd_directory, zd_file_name)
+        if os.path.exists(file_path):
+            os.remove(file_path)
         download_url = (
             f'https://sycm.taobao.com/cc/item/view/excel/top.json'
             f'?dateRange={tem_date}%7C{tem_date}&dateType=day&pageSize=100&page=1'
@@ -178,7 +186,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 break
             time.sleep(1)
         if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
-            raise ValueError(f'{execute_tag}，下载文件不存在或为空：{file_path}')
+            raise ValueError(f'{execute_tag}，[下载落盘] 文件不存在或为空：{file_path}')
+        GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
 
         # 3.3 Excel 追加标准溯源列（单日 RPA日期 必须带前导 "'"；严禁无守卫传 flow_key=flow_name）
         add_col = {'RPA日期': "'" + tem_date, '店铺名': shop_name, 'RPA账号': account}
@@ -201,6 +210,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             table_head_data=zd_gauge_data,
         )
         save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)
+        GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')
 
     return _zd_flow_result
 
@@ -208,7 +218,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
 ### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
 #import global_data
 #global_data.config(['main.py'])
-### 仅测下载落盘与补列可跳过下方 paramItal（并临时注释 data_storage/save_msg）；测完整入库/幂等时再启用：
+### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
+#GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#save_msg = lambda *a, **kw: True
+### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
 #from a8509353705923231744.param_module import paramItal
 #paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
 #_ok = start('2026-01-01', '2026-01-01', 'demo_account', '示例旗舰店', '新版_商品排行_日')
@@ -240,7 +253,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
 | `_glv_backFlowName` | `paramJSON.flowName` | `str` | `back` 补数周期指定的目标流程 KEY |
 | `_glv_backStartDate` / `_glv_backEndDate` | `paramJSON.startDate` / `endDate` | `'YYYY-MM-DD'` | `back` 补数起止日期 |
 | `_glv_开始日期` / `_glv_结束日期` | `paramInital_date` 计算 | `'YYYY-MM-DD'` | 当前周期基准起止日期 |
-| `_glv_日期对象` | `paramInital_date` 计算 | `list[list[str]]` | `day` 周期下按 `checkDay` 生成的倒序逐日列表 |
+| `_glv_日期对象` | `paramInital_date` 计算 | `list[list[str]]` | `day` 周期下按 `checkDay` 生成的倒序逐日列表（**严禁在业务子流程直接读取/遍历 `GLV_Z['_glv_日期对象']`**，`back` 补数模式下存在漏首尾日/空列表缺陷；请统一用入参 `start_date, end_date` + `opt_difference_date` / `opt_increment_datetime` 正序闭区间循环） |
 | `_glv_E_开始日期` / `_glv_E_结束日期` | `paramInital_date` 计算 | `'YYYY-MM-DD'` | **`start_execute.py` 实际传给各子流程的业务起止日期** |
 | `_glv_robotId` | `paramJSON.info.robotId` | `str` / `int` | **幂等核心主键**：缺失时 `deter_exe_msg` 恒返回 `False`（幂等失效） |
 | `_glv_templateId` / `_glv_connectorId` | `paramJSON.info.*` | `str` / `int` | 日志去重与数据库建表固定注入列维度 |
@@ -270,12 +283,12 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 ## 5. 接口加签职责边界与代码质量加固清单
 
-### 5.1 接口加签职责边界（无现成企业包不硬解，留空 `# TODO` 搭完整框架）
+### 5.1 接口加签职责边界（既有入口果断复用，无现成实现才留空 `# TODO`）
 当目标接口涉及签名/加密参数时，AI 严格遵守以下职责边界：
-1. **先查当前工程已装企业 `a*` 包与同目录既有本地模块**：通过 `inspect_xinge_env.py` 检查当前工程实际安装的 `a<19位数字>` 企业指令集或同目录已有模块中是否已有现成匹配的加签函数；若有，直接导入调用。
-2. **企业包与本地模块均无现成加签方法时 —— 留空 `# TODO` 交回开发者，专注搭好子流程框架**：
-   - **严禁 AI 自行尝试解决、试错绕过、逆向或编造加签算法，更严禁擅自退化为脆弱的纯网页元素点击 UI 自动化**！
-   - 必须按单函数顺序积木风 100% 搭好完整的子流程代码框架（网页接管、建目录、日期循环、幂等判断、URL/Headers/Payload 拼装、轮询下载、Excel 补列、入库与消息保存、底部单测块），在签名变量处直接留空并显式标记：
+1. **同目录 `[推荐加签入口]` 与企业 `a*` 包优先果断复用**：`inspect_xinge_env.py` 会将同目录本地加签模块的顶层公开函数置顶并标出 **`[推荐加签入口]`**（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`）；**凡检出匹配入口，必须定点只读该入口函数定义（几十行）并直接 `import` 对接复用，绝不盲目躺平留 `# TODO`**。
+2. **仅当企业包与本地模块均无现成实现时 —— 顺序留空 `# TODO` 交回开发者**：
+   - **严禁 AI 自行尝试解决、逆向或编造加签算法，严禁退化为脆弱 UI 点击流，更严禁为了留 `# TODO` 套娃写嵌套 `def` 闭包或抛 `NotImplementedError`**！
+   - 必须按单函数顺序积木风 100% 搭好完整框架，在签名变量处直接顺序留空并显式标记：
      ```python
      # TODO: 请开发者在此补充加签逻辑
      sign_val = ''
@@ -283,11 +296,11 @@ def start(start_date, end_date, account, shop_name, flow_name):
    - 并在交付卡片第 ①、③ 段明确提示开发者在该 `# TODO` 处补充加签后即可直接单测联调。
 
 ### 5.2 五项基础质量加固红线
-1. **`page.downlaod` 拼写防呆**：信鸽 `zweb` 页面下载方法原生拼写即为 **`page.downlaod`**（非 `download`），严禁拼错。
+1. **下载前极简清旧、`page.downlaod` 拼写防呆、去硬编码 `sec-ch-ua*` 与 `httpsend` 清理配对**：下载落盘前先用 `if os.path.exists(file_path): os.remove(file_path)` 极简清理同名旧文件（防 `page.downlaod` 异步轮询误判旧文件，严禁为此引入 `uuid4` 临时文件替换体操）；若导出接口异常时可能以 HTTP 200 返回 JSON/HTML 错误包，落盘后可用 2 行原生字节头读取（`open(file_path, 'rb').read(64)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError`）防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操；信鸽 `zweb` 页面下载方法原生拼写即为 **`page.downlaod`**（非 `download`）；移除抓包残留的硬编码 `sec-ch-ua*` 请求头（仅留动态 `page.get_user_agent()`）；每次 `page.httpsend`（含 `filename=` 下载）均在 `finally` 中配对 `page.web_data.pop('data', None)` 防字典残留污染。
 2. **显式 HTTP `timeout`**：凡使用 `requests.get/post/request/head`，必须显式传入 `timeout=30`（大文件下载 `timeout=120`）。
 3. **临时 `web.open(...)` 强制 `try...finally: temp_page.close()`**：子流程内临时新开的标签页必须在 `finally` 中关闭；而 `web.get_current_page()` 主登录页归 `main.py` 托管，子流程内严禁关闭。
 4. **异步导出精确 `task_id` 匹配 & 清除抓包硬编码**：严禁盲取导出列表首项 `datas[0]`；彻底清除抓包残留的写死 10~13 位时间戳（`ts___` / `_t` → `int(time.time() * 1000)`）和写死客户公司/店铺 ID（如 `owner_co_id=10000001` → 从 `ck.dic` 动态读取）。
-5. **末尾固定全注释脱敏单测块（紧贴 `#` 无空格）**：每个子流程底部固定附带全 `#` 注释的 `### 测试` 调试块（不写 `if __name__ == '__main__':`，紧贴 `#` 不留空格以适配信鸽 IDE 取消注释；标注 `paramItal` 仅测入库/幂等时启用），账号、店铺名与 `BASE65:` 一律使用安全脱敏占位符。
+5. **末尾固定双模式免 `param` 单测桩（紧贴 `#` 无空格，禁写 `if __name__ == '__main__':`）**：每个子流程底部固定附带全 `#` 注释的 `### 测试` 双模式调试桩（模式 A `GLV_Z.update(...)` + `save_msg = lambda ...` 免后台 `param` 零改正文测下载补列；模式 B 启用 `paramItal` 测完整入库；账号/店铺名/`BASE65:` 必须使用 `'示例旗舰店'` 等脱敏占位符，**严禁写入浏览器抓包看到的真实客户店铺名**；提交前保持全注释防导入期误执行）。
 
 ---
 

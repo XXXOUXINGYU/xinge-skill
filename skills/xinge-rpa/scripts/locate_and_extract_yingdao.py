@@ -1044,6 +1044,172 @@ def _extract_selectors_from_xml(
     return result
 
 
+def _find_upstream_flow_keys(
+    xbot_robot_dir: Path, target_stem: str, flow_name_map: Dict[str, str]
+) -> List[Dict[str, Any]]:
+    """毫秒级反查同目录上游主控流程（如 `process8.py`）调用目标子流程时传入的真实后台流程 KEY。"""
+    if not xbot_robot_dir.is_dir() or not target_stem:
+        return []
+
+    key_names = ("流程KEY", "流程key", "当前流程", "flow_name")
+    quoted_double = f'"{target_stem}"'
+    quoted_single = f"'{target_stem}'"
+
+    def _unwrap_expr(expr: Optional[ast.AST]) -> Optional[ast.AST]:
+        curr = expr
+        while curr is not None:
+            if isinstance(curr, ast.Lambda):
+                curr = curr.body
+            elif isinstance(curr, ast.Call) and _get_dotted_name(curr.func) in (
+                "xbot_visual.sh_str",
+                "str",
+            ) and curr.args:
+                curr = curr.args[0]
+            else:
+                break
+        return curr
+
+    def _dict_val_node(dict_node: Optional[ast.AST], keys: Tuple[str, ...]) -> Optional[ast.AST]:
+        if not isinstance(dict_node, ast.Dict):
+            return None
+        for dk, dv in zip(dict_node.keys, dict_node.values):
+            if isinstance(dk, ast.Constant) and isinstance(dk.value, str) and dk.value in keys:
+                return dv
+        return None
+
+    def _extract_const_str(expr: Optional[ast.AST]) -> Optional[str]:
+        unwrapped = _unwrap_expr(expr)
+        if isinstance(unwrapped, ast.Constant) and isinstance(unwrapped.value, str):
+            val = unwrapped.value.strip()
+            return val if val else None
+        return None
+
+    results: List[Dict[str, Any]] = []
+    seen_pairs: Set[Tuple[str, str]] = set()
+
+    for py_path in sorted(xbot_robot_dir.glob("process*.py"), key=lambda p: p.name):
+        if py_path.stem == target_stem:
+            continue
+        try:
+            text = py_path.read_text(encoding="utf-8-sig")
+        except Exception:
+            continue
+        # 原始文本快筛：绝大多数无关子流程直接 O(1) 跳过，通常仅命中 1 个主控调度文件
+        if quoted_double not in text and quoted_single not in text:
+            continue
+        try:
+            tree = _parse_ast_quiet(text, filename=str(py_path))
+        except SyntaxError:
+            continue
+
+        caller_title = flow_name_map.get(py_path.stem, py_path.stem)
+        var_flow_key: Dict[str, Tuple[str, int]] = {}
+
+        def _check_target_call(call_node: ast.Call) -> None:
+            if _get_dotted_name(call_node.func) != "xbot_visual.process.run":
+                return
+            proc_val = _extract_const_str(_get_kwarg(call_node, "process"))
+            if proc_val not in (target_stem, f"{target_stem}.py"):
+                return
+            inputs_node = _get_kwarg(call_node, "inputs")
+            fk_node = _dict_val_node(inputs_node, key_names)
+            if fk_node is None:
+                return
+            unwrapped = _unwrap_expr(fk_node)
+            resolved_key: Optional[str] = None
+            if isinstance(unwrapped, ast.Constant) and isinstance(unwrapped.value, str):
+                resolved_key = unwrapped.value.strip() or None
+            elif isinstance(unwrapped, ast.Name):
+                bound = var_flow_key.get(unwrapped.id)
+                if bound:
+                    resolved_key = bound[0]
+            if resolved_key:
+                pair = (resolved_key, py_path.name)
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    results.append(
+                        {
+                            "flow_key": resolved_key,
+                            "caller_file": py_path.name,
+                            "caller_title": caller_title,
+                            "line": getattr(call_node, "lineno", 1),
+                        }
+                    )
+
+        def _record_assign(stmt: ast.Assign) -> None:
+            val = stmt.value
+            if isinstance(val, ast.Call):
+                fn_name = _get_dotted_name(val.func)
+                if fn_name == "xbot_visual.process.run":
+                    _check_target_call(val)
+                    inputs_node = _get_kwarg(val, "inputs")
+                    curr_key = _extract_const_str(_dict_val_node(inputs_node, ("当前流程",) + key_names))
+                    if curr_key:
+                        outputs_node = _get_kwarg(val, "outputs")
+                        out_names: List[str] = []
+                        if isinstance(outputs_node, (ast.List, ast.Tuple)):
+                            out_names = [
+                                e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else ""
+                                for e in outputs_node.elts
+                            ]
+                        for tgt in stmt.targets:
+                            if isinstance(tgt, ast.Name):
+                                var_flow_key[tgt.id] = (curr_key, stmt.lineno)
+                            elif isinstance(tgt, (ast.Tuple, ast.List)):
+                                matched_any = False
+                                if len(out_names) == len(tgt.elts):
+                                    for o_name, t_elt in zip(out_names, tgt.elts):
+                                        if isinstance(t_elt, ast.Name) and any(
+                                            tok in o_name.lower() for tok in ("key", "flow", "流程")
+                                        ):
+                                            var_flow_key[t_elt.id] = (curr_key, stmt.lineno)
+                                            matched_any = True
+                                if not matched_any:
+                                    for t_elt in tgt.elts:
+                                        if isinstance(t_elt, ast.Name):
+                                            var_flow_key[t_elt.id] = (curr_key, stmt.lineno)
+                    return
+                if fn_name == "xbot_visual.programing.variable":
+                    lit = _extract_const_str(_get_kwarg(val, "value"))
+                    if lit:
+                        for tgt in stmt.targets:
+                            if isinstance(tgt, ast.Name):
+                                var_flow_key[tgt.id] = (lit, stmt.lineno)
+                    return
+            lit_direct = _extract_const_str(val)
+            if lit_direct:
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        var_flow_key[tgt.id] = (lit_direct, stmt.lineno)
+
+        def _walk_ordered(stmts: List[ast.stmt]) -> None:
+            for st in stmts:
+                if isinstance(st, ast.Assign):
+                    _record_assign(st)
+                elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
+                    _check_target_call(st.value)
+                elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _walk_ordered(st.body)
+                elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+                    _walk_ordered(st.body)
+                    _walk_ordered(st.orelse)
+                elif isinstance(st, ast.If):
+                    _walk_ordered(st.body)
+                    _walk_ordered(st.orelse)
+                elif isinstance(st, ast.Try):
+                    _walk_ordered(st.body)
+                    for h in st.handlers:
+                        _walk_ordered(h.body)
+                    _walk_ordered(st.orelse)
+                    _walk_ordered(st.finalbody)
+                elif isinstance(st, (ast.With, ast.AsyncWith)):
+                    _walk_ordered(st.body)
+
+        _walk_ordered(tree.body)
+
+    return results
+
+
 def _parse_yingdao_flow(
     file_path: Path,
     robot_dir: Path,
@@ -2126,6 +2292,11 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
     lines.append(f"# 影刀子流程定点解包报告：{flow['flow_name']} (`{flow['filename']}`)")
     lines.append("")
     lines.append("## 1. 流程定位与元信息")
+    upstream_keys = report.get("upstream_flow_keys") or flow.get("upstream_flow_keys") or []
+    for uk in upstream_keys:
+        lines.append(
+            f"- **上游主控传入的真实流程 KEY（挂载 start_execute.py curr_process 首选）**：`{uk['flow_key']}`（来源：`{uk['caller_file']}:L{uk['line']}`「{uk['caller_title']}」）"
+        )
     lines.append(f"- **流程中文名**：`{flow['flow_name']}`")
     lines.append(f"- **所属分组**：`{flow['group_name'] or '未分组'}`")
     lines.append(f"- **源文件路径**：`{flow['file_path']}`（{flow['line_count']} 行，{flow['byte_size']:,} 字节）")
@@ -2689,6 +2860,14 @@ def main() -> int:
         )
         _annotate_subflow_counts_and_hints(flow_report, ext_resolver.ext_dir_exists)
 
+        flow_name_map = {
+            k: str(v.get("name") or k) for k, v in pkg_flows_by_filename.items()
+        }
+        upstream_flow_keys = _find_upstream_flow_keys(
+            robot_dir, target_py.stem, flow_name_map
+        )
+        flow_report["upstream_flow_keys"] = upstream_flow_keys
+
         all_selectors = set(flow_report["selectors_referenced"])
         selectors_detail = _extract_selectors_from_xml(
             robot_dir / "selectorsV2.xml", all_selectors
@@ -2700,6 +2879,7 @@ def main() -> int:
             "robot_dir": str(robot_dir),
             "xbot_extensions_dir_present": ext_resolver.ext_dir_exists,
             "dump_payloads_dir": str(dump_dir) if dump_dir else None,
+            "upstream_flow_keys": upstream_flow_keys,
             "target_flow": flow_report,
             "selectors": selectors_detail,
         }

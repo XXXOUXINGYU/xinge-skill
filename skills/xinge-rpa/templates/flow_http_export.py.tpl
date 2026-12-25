@@ -70,6 +70,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
             file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'
         )
         file_path = os.path.join(zd_directory, zd_file_name)
+        if os.path.exists(file_path):
+            os.remove(file_path)
 
         # 4. 发起导出任务并轮询下载（或使用 page.downlaod / page.httpsend 借浏览器同源会话直下）
         # [方式 A 示例] 同源 GET 直链下载（SDK 原生拼写固定为 downlaod；异步写盘需轮询 file_path 存在且大小 > 0）：
@@ -100,7 +102,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
         create_resp.raise_for_status()
         task_id = zbot.text.extract_content(create_resp.text, r'"task_id"\s*:\s*"?(\d+)"?')
         if not task_id:
-            raise ValueError(f'{execute_tag} 提交导出任务未获取到有效 task_id: {create_resp.text[:200]}')
+            raise ValueError(f'{execute_tag}，[提交导出] 未获取到有效 task_id：{create_resp.text[:200]}')
+        GLV_LOG.p().info(f'{execute_tag}，已提交导出任务：task_id={task_id}')
 
         down_url = ''
         # 注意：影刀 range_iterator(1, 30, 1) 为闭区间，对应 Python range(1, 30 + 1)
@@ -115,7 +118,9 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 if str(item.get('id', '')) != str(task_id):
                     continue
                 status = item.get('status', '')
-                GLV_LOG.p().info(f'第 {round_idx} 次轮询 task_id={task_id}，状态={status}')
+                # 轮询日志降噪（防 MT003 刷屏）：仅首轮、每 5 轮或完成时打印摘要，严禁打印完整响应报文
+                if round_idx == 1 or round_idx % 5 == 0 or status == '导出完成':
+                    GLV_LOG.p().info(f'{execute_tag}，第 {round_idx} 次轮询 task_id={task_id}，状态={status}')
                 if status == '导出完成' and item.get('url'):
                     down_url = zbot.text.replace_content(item['url'], r'\u0026', '&')
                     break
@@ -123,12 +128,18 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 break
 
         if not down_url:
-            raise TimeoutError(f'{execute_tag} 导出任务 task_id={task_id} 轮询超时未完成')
+            raise TimeoutError(f'{execute_tag}，[轮询导出] 任务 task_id={task_id} 轮询超时未完成')
 
         file_resp = requests.get(down_url, headers=req_headers, timeout=120)
         file_resp.raise_for_status()
         with open(file_path, 'wb') as f_out:
             f_out.write(file_resp.content)
+        if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+            raise ValueError(f'{execute_tag}，[下载落盘] 文件不存在或为空：{file_path}')
+        head_bytes = open(file_path, 'rb').read(64).lstrip()
+        if head_bytes.startswith((b'{', b'<')):
+            raise ValueError(f'{execute_tag}，[下载落盘] 响应疑似错误报文而非表格文件：{head_bytes[:64]}')
+        GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
 
         # 5. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
         add_col = {
@@ -158,6 +169,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             store='是',
             sign=execute_tag
         )
+        GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')
 
     return _zd_flow_result
 
@@ -165,7 +177,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
 ### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
 #import global_data
 #global_data.config(['main.py'])
-### 仅测下载落盘与补列可跳过下方 paramItal（并临时注释 data_storage/save_msg）；测完整入库/幂等时再启用：
+### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
+#GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#save_msg = lambda *a, **kw: True
+### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
 #from a8509353705923231744.param_module import paramItal
 #paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
 #_ok = start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-HTTP数据导出')

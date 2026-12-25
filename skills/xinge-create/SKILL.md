@@ -43,22 +43,28 @@ description: >-
    - **需新增额外独立文件**：目标目录为空白新应用（缺少 `global_data.py`/`start_execute.py`）且用户未事先说明是否一并初始化四层应用骨架；
    - **无法自动决断的歧义或显式先看方案**：页面存在多套互斥导出入口/口径分歧需拍板，或用户主动要求先出方案 / 宿主开启原生 `/plan` 模式。
 
-### 红线 3：接口抓取唯一锁定 `chrome-devtools` MCP（未开调试绝不死磕）& 无现成加签一律留空 `# TODO`
+### 红线 3：接口抓取唯一锁定 `chrome-devtools` MCP（严禁走偏降级）& 免签消融优先于 `# TODO`
 
-1. **抓取接口只能使用 `chrome-devtools` MCP 接管当前浏览器，严禁使用任何其他工具或死磕环境**：
-   - 严禁调用 Playwright/Selenium/内置其他浏览器工具/Python 爬虫脚本，严禁执行 `chrome.exe --remote-debugging-port=...` 另起空白浏览器，**严禁检索或反编译前端打包混淆 JS 源码（Webpack/Vite bundle）盲猜接口 URL 与参数**！
+1. **抓取接口唯一锁定 `chrome-devtools` MCP，点名封杀一切替代工具与擅自降级**：
+   - **除非用户在对话中明确要求改用其他工具**，否则严禁调用任何非 `chrome-devtools` 的浏览器或桌面感知工具——**显式点名禁止**：宿主内置 `browser`、`computer-use` / `cua` / `js`（含 `cua.getState`）、`agent-browser`、`playwright` / `playwright-cli`、`camoufox`、Selenium、Puppeteer、Python 爬虫脚本、另起 `chrome.exe --remote-debugging-port=...` 空白浏览器，以及检索/反编译前端打包混淆 `.js` 源码（Webpack/Vite bundle）盲猜参数！
    - 抓包必须在用户当前已登录的页面**真实操控 UI 控件**（选日期/筛选项 → 点查询 → 点导出），从 `list_network_requests` / `get_network_request` 提取真实发送的 Network 报文。
-   - **未安装 MCP 时主动询问代装，环境不满足时绝不死磕**：
-     - **未安装检测**：若当前会话可用工具列表中不存在 `chrome-devtools` MCP 工具（如无 `list_pages`），**主动询问用户是否需要帮你自动安装配置 `chrome-devtools` MCP（`--autoConnect` 模式）**；用户同意后按 `<CORE_DIR>/references/browser-capture-workflow.md` §1.1 增量写入当前客户端 MCP 配置（严禁覆盖用户原有其他 MCP）并提醒重载 MCP 生效。
-     - **未开启调试防死磕**：若 `chrome-devtools` MCP 已安装但调用 `list_pages` 连接失败、发现浏览器版本过低（需 **Chrome 144+**）、用户尚未在 Chrome 地址栏打开 **`chrome://inspect/#remote-debugging`** 勾选 **`Allow remote debugging for this browser instance`**、未在浏览器弹窗点击「**允许（Allow）**」，或页面遇验证码/无权限阻断，**必须立即停止重试与折腾**，直接清晰提示用户完成开启/点击允许后再继续！
-2. **涉及接口加签且企业包无现成方法时，严禁 AI 自行解决加签问题，直接留空 `# TODO` 专注搭好子流程主框架**：
-   - 先查看 `inspect_xinge_env.py` 扫描出的**当前工程已安装企业 `a*` 指令集**及**同目录既有本地模块**：若有现成匹配的加签函数，直接导入调用；
-   - **只要当前工程的企业 `a*` 包与本地模块中没有现成加签方法**：**严禁 AI 自行尝试解决、试错绕过、逆向或编造加签算法，也严禁擅自退化为脆弱的纯 UI 点击流**！直接将签名变量留空（如 `sign = ''`）并标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，把全部精力放在**将整个子流程从上至下的完整顺序代码框架（接管页面、建目录、日期循环、幂等判断、URL/Headers/Payload 拼装、轮询与下载、Excel 补列、入库与消息保存、底部单测块）100% 干净无误地搭起来**，在交付卡片提示开发者完善该 TODO 即可。
+   - **双重确定性检测 + 极简 1~2 句话卡点回报（严禁长篇大论，绝不强行交卷）**：
+     - 核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检`（`[MCP_MISSING]` / `[MCP_CONFIGURED]`）与当前会话可用工具表（有无 `chrome-devtools` 的 `list_pages` / `take_snapshot`）：
+     - **未安装时**：立即停在只读阶段（**0 代码写入、0 其他工具调用**），**只输出 1 句简洁询问**：
+       > `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`
+       用户同意后按当前宿主执行无损增量安装（`codebuddy` 用 `codebuddy mcp add-json -s user`，`codex` 一并写入 `default_tools_approval_mode = "approve"`，Windows 统一 `cmd /c npx ...`，见 `<CORE_DIR>/references/browser-capture-workflow.md` §1.1），完成后同样 1~2 句话简洁告知重载 MCP / 新开对话并在 Chrome `chrome://inspect/#remote-debugging` 勾选允许远程调试。
+     - **已安装但连不上 Chrome 或被宿主权限/审批拦截时**：立即停在只读阶段（**0 代码写入、0 替代工具探查、0 退化 UI 点击流**），**只用 1~2 句简洁大白话直指唯一卡点**：
+       - 连不上 Chrome：`未连上当前 Chrome：请确认 Chrome ≥ 144，在 chrome://inspect/#remote-debugging 勾选允许远程调试并点击浏览器「允许」弹窗后告诉我继续。`
+       - 被宿主工具审批拦截（如 `MCP tool call requires approval`）：`当前会话权限拦截了 chrome-devtools 工具调用，请放行该 MCP 工具权限后再继续（Codex 可在 ~/.codex/config.toml 的 [mcp_servers.chrome-devtools] 下添加 default_tools_approval_mode = "approve"）。`
+2. **既有加签入口优先复用 → 无现成实现先做 1 次同源 `fetch` 免签消融验证 → 确需签名才留空 `# TODO`**：
+   - 先查看 `inspect_xinge_env.py` 第 3 节列出的**同目录既有本地加签模块及 `[推荐加签入口]`**（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`）以及已装企业 `a*` 指令集：**只要检出匹配的 `[推荐加签入口]`，必须定点只读该入口函数定义区段（几十行）并直接 `import` 对接复用**；
+   - **当抓到的导出接口 URL 带有 `a_bogus` / `msToken` / `sign` 等疑似风控参数且当前工程企业 `a*` 包与同目录均无现成加签模块时**：先不要盲目躺平留 `# TODO`，在已接管的同源登录页用 1 次 `evaluate_script` 执行剥离疑似签名参数后的同源 `fetch` 消融测试（仅核验 HTTP 状态码与 `content-type` / 文件头，**严禁扒前端 `.js` 源码**）。若实测同源会话免签即可直返 HTTP 200 有效文件流（如电商罗盘 `video_list_download`），直接用 `page.httpsend(..., func='httpthissend', filename=file_path)`（`finally` 配对 `page.web_data.pop('data', None)`）或 `page.downlaod` 产出 **0 `# TODO` 可直接运行的成品**；
+   - **仅实测确需签名（返回 403/风控错误）且本地无现成实现时**：严禁逆向编造算法或退化为 UI 点击流，直接用顺序两行留空变量标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`（禁函数内嵌套 `def` 闭包、禁抛 `NotImplementedError`），在交付卡片标出行号即可。
 
 ### 红线 4：`start_execute.py` 只增不改安全接通、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
 
 1. **默认安全增量接通 `start_execute.py`（只增不改存量块）**：当目标目录已存在 `start_execute.py` 且用户未显式要求“暂不挂载 / 仅建临时文件”时，新模块通过 `--mode file` 自检后，定点读取 `start_execute.py` 顶部 `import` 区与末尾 1 个标准调度块，**100% 沿用该工程真实变量名、分隔线与调用实参**，仅在顶部追加 `import <正式模块名>`、在调度循环末尾追加新块（**严禁改动存量调度块**），并运行 `validate_xinge_flow.py --mode project` 验证联调通过。
-2. **严禁触碰 `a<19位数字>` 公共指令集目录**，严禁导入嵌套路径 `a<数字>.a<数字>.*`，**严禁擅自新建 `*_utils.py` 拆分逻辑**（目标工程已存在的本地工具模块则灵活导入调用），**严禁在信鸽应用目录内创建或新增 `tests/` 离线 mock 单元测试文件**（即便目录已有历史 `tests/` 也不跟风新增）。
+2. **严禁触碰 `a<19位数字>` 公共指令集目录**，严禁导入嵌套路径 `a<数字>.a<数字>.*`，**严禁擅自新建 `*_utils.py` 拆分逻辑**（目标工程已存在的本地工具模块则灵活导入调用），**严禁在信鸽应用目录内创建或新增 `tests/` 离线 mock 单元测试文件**（即便目录已有历史 `tests/` 也不跟风新增），**严禁在目标信鸽应用目录内创建或遗留 `tmp*` 临时测试文件夹**（离线语法/导入验证一律在系统临时目录进行并清理）。
 3. **正式模块生成 vs 全新空白应用骨架引导边界**：默认直接生成正式业务子流程 **`<前缀>_<英文语义>.py`** 并安全增量接通 `start_execute.py`（仅用户显式声明“暂不挂载 / 先出临时文件”时才加 `_create_temp.py` 后缀并跳过挂载）；当用户显式要求初始化应用框架，**或 `inspect_xinge_env.py` 探测到目标目录为全新空白应用（无既有业务子流程且缺少 `global_data.py` / `start_execute.py`）并经条件确认单用户同意一并初始化时**，才额外基于 `<CORE_DIR>/templates/app_scaffold/` 生成脱敏的 `_tools.json`、`main.py`、`global_data.py`、`start_execute.py`（绝不覆盖既有文件）。
 
 ---
@@ -99,23 +105,27 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
   1. 运行 `inspect_xinge_env.py --xinge "<目标信鸽路径>"`，动态获取既有模块前缀、`start_execute.py` 与兄弟流程的**实际入口参数签名**、**主流日志写法**（`GLV_LOG.p()` 或 `zbot.log`）、**当前工程已安装的企业 `a*` 指令包**以及**同目录已有的本地工具/加签模块**。
      - **【全新空白应用零参考防跑偏规则】**：若探查结果显示当前目录**无任何既有业务子流程（`is_blank_new_app: true`）**，**必须强制读取** `<CORE_DIR>/templates/flow_http_export.py.tpl`（或 UI 模板）并严格复刻下方内嵌的「**信鸽标准单函数黄金代码骨架**」（严禁跳过 `.tpl` 凭通用 Python 习惯自由发挥！）；若同时缺少 `global_data.py` / `start_execute.py` 或未检测到基础流程指令集 `a8509353705923231744`，触发 Step 3 条件确认单主动询问是否一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。
   2. 按实现依据采集技术契约：
-     - **分支 A（已登录浏览器页面/菜单路径 → 唯一通过 `chrome-devtools` MCP 接管抓包）**：读取 `<CORE_DIR>/references/browser-capture-workflow.md`；**若检测到当前客户端未安装 `chrome-devtools` MCP，先询问用户是否代为自动安装配置**；若已安装则调用 `list_pages` 校验连接（**若连接失败、浏览器版本低于 Chrome 144、未在 `chrome://inspect/#remote-debugging` 勾选开启或未点击允许，立即停下提示用户开启，严禁死磕或换用其他工具**）。接管成功后在已登录页面真实操作 UI 触发查询与导出，从 Network 请求提取一手接口报文与完整导出列 JSON（**严禁扒前端混淆 JS 猜参数**；涉及加签且企业包/本地无现成方法时直接规划留空 `# TODO` 搭完整框架）。
+     - **分支 A（已登录浏览器页面/菜单路径 → 唯一通过 `chrome-devtools` MCP 接管抓包）**：读取 `<CORE_DIR>/references/browser-capture-workflow.md`；核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检` 与当前会话可用工具表：**未安装时**立即停在只读阶段（0 写入、0 替代工具）仅用 1 句话询问 `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`；**已安装但连接失败或被审批拦截时**同样立即停在只读阶段用 1~2 句话直指唯一卡点，**严禁偷用 `browser`/`cua`/`js`/`agent-browser`/`playwright` 等替代工具或擅自降级为 UI 点击流**。接管成功后在已登录页面真实操作 UI 触发查询与导出，从 Network 提取一手报文（若 URL 含 `a_bogus`/`msToken`/`sign` 且本地无加签模块，先做 1 次同源 `fetch` 免签消融验证，仅实测确需签名才留空 `# TODO`）。
      - **分支 B（同目录参考流程 / 用户已直接提供的接口报文）**：只读阅读参考 `.py` 或解析给定报文，对齐入口参数、会话请求、本地工具复用与入库写法，剥离写死时间戳（`ts___`）与写死租户 ID。
-     - **分支 C（明确纯网页 UI 操作步骤）**：仅针对纯 UI 交互场景，规划 `zbot.zweb` (`PathType.XPATH` / `PathType.ZPATH`，跨 `iframe` 时将 `'zd-iframe-idx'` 置于 `iframe` 节点顶层键) 顺序交互与下载框接管逻辑。
+     - **分支 C（纯网页 UI 点击 + `handle_download_box` 另存为流 — 严格受限）**：**仅在「用户明确要求用纯网页 UI 点击方式实现」或页面客观上根本不存在后台导出接口且经用户确认时才允许使用！**当 `chrome-devtools` 未安装、连接失败、被审批拦截或尚未抓到导出请求时，**必须原地停下简短汇报卡点，绝对禁止为了“强行交卷”擅自降级进入分支 C 编写 `XPath + handle_download_box` UI 点击流**。
 - **Step 3 · 条件确认闸门（无歧义直接跳过进入 Step 4）**：确定正式落盘路径（未指定 `.py` 则定名为 `<前缀>_<英文语义>.py`；仅显式声明暂不挂载时加 `_create_temp.py`）。**若无红线 2 所列高风险/歧义情况，直接跳过本步进入 Step 4 落盘生成**；仅当目标指向已有正式 `.py` 文件、空白目录需询问是否初始化骨架、存在互斥口径分歧或用户显式要求先看方案时，按【模板 B】输出 1 次条件确认单并等待回复。
 - **Step 4 · 单函数顺序直写代码生成（v3.0 纵道原生风格 & 跨模型去口音硬锁）**：
   - 读取 `<CORE_DIR>/references/xinge-conventions.md`、`<CORE_DIR>/references/zbot-and-packs-api.md` 及对应模板，严守**跨模型统一代码风格铁律**（无论底层模型是 GPT/Codex、Claude、DeepSeek 还是 Gemini，必须产出同一种地道贵司原生手笔）：
-    1. **去模型口音硬禁区（AST 强拦截，违者打回重写）**：
-       - 严禁 `from __future__ import annotations`、`from typing import ...`、任何参数/返回/变量类型注解（`: str` / `-> bool`）以及冗余 `class` / `@dataclass`；
-       - 严禁过度防御体操：不堆密集 `isinstance(..., bool)` 类型链，严禁手写 `zipfile.ZipFile` 验 `.xlsx` 内部 XML，严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）；
-       - 坚持贵司原生**“子流程主干裸奔抛错，外层 `start_execute.py` 重试”**：不给普通业务步骤层层套 `try...except`（仅 `zbot.excel` / 临时页签用 `try...finally` 释放资源，或可选统计模块降级 warning），失败直抛 `raise ValueError(...)`，严禁裸 `except: pass` 静默吞错（`PY002`）；
-       - 模块顶层极简：仅保留中文 docstring、实际用到的 `import`（严禁为底部注释测试块多写顶层导入防 `MT002`）、`web = zweb()` 与可选的 `FLOW_NAME` 常量；常规流（`<250` 行）全部在单个入口函数内按 `# 1.`~`# 6.` 顺序直写（零单次 `_xxx()` 私有函数；仅 `>=250` 行超复杂流允许少量清晰阶段函数）；
-    2. **动态对齐入口签名、日志与既有工具复用**：严格对齐同目录 `start_execute.py` 与兄弟流程的入口参数签名（兼容自定义入口名）及日志写法（空白新目录默认标准 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):` + **`GLV_LOG.p().info/warning/error`**）；目标目录已有的 `dy_sign.py`、`xhs_sign.py`、`*_utils.py`、`*_http.py`、`*_stat_record.py` 等本地方法合适即灵活导入复用，严禁自行新建 `*_utils.py` 或 `tests/test_*.py`；
-    3. **正确使用 `zweb` 原生 API、公共包排雷与客户端 `v1.0.30` 门禁契约**：
-       - 浏览器原生直下拼写固定为 **`page.downlaod(url=..., path=..., file_name=...)`**（异步写盘须轮询文件存在且大小 `> 0`）；同源发包用 `page.httpsend(..., func='httpthissend')`（调后 `page.web_data.pop('data', None)` 防字典污染）；JS 返回值用 `page.executescriptV3(...)`；`wait_element` 等消失必传 **`waitType=1`**；动态 UA 用 **`page.get_user_agent()`**（禁硬编码 `Chrome/xxx` 防 `SC002`）；
-       - **`add_excel_col(...)` 严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必崩，须省略或传 `flow_key=''`）与 `end_excel=True`**；必须双解包 `zd_row_count, zd_gauge_data = add_excel_col(...)` 并透传 `data_storage(table_row_sum=zd_row_count, table_head_data=zd_gauge_data)`（`RP004-J/K`）；`get_file_name` 须含 `{flow_name}` 在前 `{shop_name}` 在后（`RP004-I`）；分日 `execute_tag` 严格按 `account-shop_name-flow_name-...` 顺序（`RP004-F`）；路径拼装用 `os.path.join`（防 `MT001`）；
-       - `page.goto(...)` 后保留 `time.sleep(3~5)`；**业务入口默认返回明确布尔值 `True` / `False`，严禁漏写 `return` 隐式返回 `None`**（仅目标 `start_execute.py` 存在 `is None` 三态分支时可按工程契约显式 `return None`）；
-    4. **资源保护、幂等补列入库与贵司原生紧贴 `#` 无空格测试块**：动态化时间戳 `int(time.time() * 1000)` 与租户标识；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 置于 `try...finally: page.close()`；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**（单日值）、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；**不写 `if __name__ == '__main__':`**，底部统一写**紧贴 `#` 无空格**的 `### 测试` 脱敏调试块（如 `#import global_data`，适配信鸽 IDE 取消注释仅删 `#` 防 `IndentationError`；标注 `paramItal` 仅测入库/幂等时启用，调试用 `import` 放注释块内防 `MT002`）。
+    1. **去模型口音硬禁区与「从抓包到编排的 3 条原生减法铁律」（AST 强拦截，违者打回重写）**：
+       - **减法铁律 ① 禁写网关式入参体检**：`start_date`/`end_date`/`account`/`shop_name`/`shop_id` 均由上游 `main.py` + `paramItal` 可信传入，严禁在入口开头编写 `.isoformat() !=` 格式反验、`first > last`、`not account`、`isinstance(..., bool)` 等冗余防御校验；
+       - **减法铁律 ② 按需精简请求链（禁硬塞页面顺带列表查询）**：页面点击查询再导出时 Network 会同时出现 `list` 和 `export` 请求；**只要导出接口本身不依赖前置查询返回参数即可导出，直接请求导出接口**（对齐原生 `xhs_order_management.py` / `sycm_goods_product_ranking_day.py`）；仅当导出依赖前置动态参数或用户明确要求查 `total == 0` 跳过时才加查询，且二态工程空数据跳过必须 `return True`（严禁在无 `is None` 分支的二态工程里擅自 `return None`）；
+       - **减法铁律 ③ 禁函数内嵌套 `def` 闭包 & 禁业务子流程写 `if __name__ == '__main__':`**：严禁在 `start()` 内套娃定义 `def sign_headers(...)` 等闭包函数，严禁写 `if __name__ == '__main__':`；同时严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、`zipfile.ZipFile` 验 `.xlsx`、`NamedTemporaryFile` 与密集 `isinstance(..., bool)`；
+       - **主干裸奔抛错 + 顶层极简**：不给普通业务步骤层层套 `try...except`（仅 `zbot.excel`/临时页签用 `try...finally` 清理），失败直抛带 `[阶段名]` 摘要与 `[:200]` 截断的 `ValueError`，严禁裸 `except: pass`（`PY002`）；模块顶层仅保留中文 docstring、实际用到的 `import`（防 `MT002`）、`web = zweb()` 与可选 `FLOW_NAME`；常规流（`<250` 行）全部在单个入口函数内按 `# 1.`~`# 6.` 顺序直写（零单次 `_xxx()` 函数）；
+    2. **「按天循环 vs 整段一次导出」明确判据 + 动态对齐签名/加签入口复用**：
+       - **整段一次导出（不拆天）**：明细报表自带精确日期/时间列（如订单/售后/资金流水/差评明细）或业务本身为区间汇总口径（如自定义区间搜索词），且同工程兄弟流程采用整段导出 → 直接传 `start_date ~ end_date` 一次导出，入口首行打 `开始执行` 日志，`execute_tag = f'{account}-{shop_name}-{flow_name}-{start_date}~{end_date}'`；
+       - **按天拆分循环**：导出表内无日期列（如商品排行日报，需靠补单日 `'RPA日期': "'" + tem_date` 区分日期）或平台限制单日查询 → 统一用信鸽原生 `zbot.date.opt_difference_date` + `opt_increment_datetime` 正序闭区间循环（满足 `RP004-C`），不手搓 `datetime.strptime` + `while` 循环，**严禁读取/遍历 `GLV_Z['_glv_日期对象']`**（防 `back` 补数漏首尾日/空列表 Bug）且严禁倒序循环；
+       - **入口/日志/加签入口复用**：严格对齐同目录 `start_execute.py` 与兄弟流程签名及日志（空白目录默认 5 参数 `start` + `GLV_LOG.p()`）；`inspect_xinge_env.py` 检出同目录 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`）时，定点只读几十行定义直接 `import` 对接复用，严禁擅建 `*_utils.py` 或 `tests/test_*.py`；
+    3. **5 锚点关键里程碑日志、SDK/公共包排雷与客户端 `v1.0.30` 门禁契约**：
+       - **5 锚点里程碑日志（兼顾可观测性与 `MT003` 瘦身）**：① 入口/分日开跑与幂等跳过；② 异步导出提交成功（含 `task_id`）；③ 轮询降噪（长轮询仅首轮/每 5 轮/完成时打印，**严禁在日志中直接打印未截断的 `resp.text`**）；④ **文件落盘确认**（紧接校验完成、`add_excel_col` 前打印 `文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）`）；⑤ **补列入库收尾**（`处理完成，共 {zd_row_count} 行`）；异常均带阶段名与 `[:200]` 截断；
+       - **下载前用 `if os.path.exists(file_path): os.remove(file_path)` 极简清理同名旧文件**（防 `page.downlaod` 异步轮询误判旧文件，严禁为此引入 `uuid4` 临时文件替换体操；若导出接口异常时可能以 HTTP 200 返回 JSON/HTML 错误包，落盘后可用 2 行原生字节头读取 `open(file_path, 'rb').read(64)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError` 防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操）；浏览器原生直下拼写固定为 **`page.downlaod(url=..., path=..., file_name=...)`**（异步写盘须轮询文件存在且大小 `> 0`）；同源发包用 `page.httpsend(..., func='httpthissend')`（**每次 `page.httpsend`，含 `filename=` 下载，均在 `finally` 中配对 `page.web_data.pop('data', None)`** 防污染）；JS 返回值用 `page.executescriptV3(...)`；`wait_element` 等消失必传 **`waitType=1`**；动态 UA 用 **`page.get_user_agent()`** 并**移除抓包残留的硬编码 `sec-ch-ua*` 请求头**（防 `SC002`）；
+       - **`add_excel_col(...)` 严禁无守卫传 `flow_key=flow_name` 与 `end_excel=True`**；必须双解包 `zd_row_count, zd_gauge_data = add_excel_col(...)` 并透传 `data_storage(table_row_sum=zd_row_count, table_head_data=zd_gauge_data)`（`RP004-J/K`）；`get_file_name` 须 `{flow_name}` 在前 `{shop_name}` 在后（`RP004-I`）；分日 `execute_tag` 严格 `account-shop_name-flow_name-...`（`RP004-F`）；路径拼装用 `os.path.join`（防 `MT001`）；
+       - `page.goto(...)` 后留 `time.sleep(3~5)`；**业务入口默认返回 `True`/`False`，严禁漏 `return` 隐式返回 `None`**（仅三态工程可显式 `return None`）；
+    4. **资源保护、幂等补列入库与「零改业务正文」双模式免 `param` 单测桩**：动态化时间戳 `int(time.time() * 1000)` 与租户标识（整段导出 `end_date` 带时分秒时统一用 `23:59:59`，勿照抄抓包偶发的 `00:00:00`）；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 置于 `try...finally: page.close()`；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`add_col` 严格对齐同工程兄弟流程既有审计列（如 `'RPA日期'`、`'店铺名'`、`'RPA账号'`/`'RPA店铺ID'`，严禁擅自把筛选条件如 `'发布时间筛选'` 加进 Excel 污染下游入库表结构；`'RPA日期'` 单日与区间值均须带前导英文单引号 `'`）**、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；**禁写 `if __name__ == '__main__':`**，底部统一写**紧贴 `#` 无空格**的 `### 测试` 双模式调试桩（模式 A 用 `GLV_Z.update(...)` + `save_msg = lambda ...` 免后台 `param` 零改正文直测下载与补列；模式 B 填 `BASE65:` 测完整幂等入库；测试桩店铺名/账号必须用 `'示例旗舰店'` 等脱敏占位词，**严禁写入浏览器抓包看到的真实客户店铺名**；提交前必须全部重新 `#` 注释防导入期误执行）。
 - **Step 5 · 单文件 AST 自检、安全增量接通 `start_execute.py` 与全工程联调校验**：
   1. 运行 `validate_xinge_flow.py --mode file --path "<生成的.py>" --json`；**只要输出含任何 `[ERROR]`、`MODEL_ACCENT_*`、`MT002_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*`，必须立刻就地返工重写并重跑直至清零**。
   2. 若目标目录存在 `start_execute.py` 且用户未显式要求“暂不挂载 / 仅建临时文件”：按 `inspect_xinge_env.py` 给出的参考行号定点读取 `start_execute.py` 顶部 `import` 区与末尾 1 个标准调度块，**只增不改存量块**地追加 `import <正式模块名>` 与末尾调度块（100% 沿用该工程真实变量名与实参签名，精确对齐 `curr_process` 流程中文 KEY）。
@@ -178,6 +188,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
             start_date=tem_date, end_date=tem_date, file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'
         )
         file_path = os.path.join(zd_directory, zd_file_name)
+        if os.path.exists(file_path):
+            os.remove(file_path)
         ts_ms = int(time.time() * 1000)
         # 若涉及加签且当前工程企业 a* 包与本地目录均无现成方法，直接留空并标注 TODO，严禁自行硬解加签：
         sign_val = ''  # TODO: 请开发者在此补充 sign 加签逻辑
@@ -189,7 +201,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 break
             time.sleep(1)
         if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
-            raise ValueError(f'{execute_tag}，下载文件不存在或为空：{file_path}')
+            raise ValueError(f'{execute_tag}，[下载落盘] 文件不存在或为空：{file_path}')
+        GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
 
         # 5. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
         add_col = {'RPA日期': "'" + tem_date, '店铺名': shop_name, 'RPA账号': account}
@@ -207,6 +220,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             table_head_data=zd_gauge_data,
         )
         save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)
+        GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')
 
     return _zd_flow_result
 
@@ -214,7 +228,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
 ### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
 #import global_data
 #global_data.config(['main.py'])
-### 仅测下载落盘与补列可跳过下方 paramItal（并临时注释 data_storage/save_msg）；测完整入库/幂等时再启用：
+### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
+#GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#save_msg = lambda *a, **kw: True
+### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
 #from a8509353705923231744.param_module import paramItal
 #paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
 #_ok = start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-报表中文名')
@@ -260,9 +277,12 @@ def start(start_date, end_date, account, shop_name, flow_name):
   *（注：若用户显式要求暂不挂载或目录尚无 `start_execute.py`，则在此改为标注“未改 `start_execute.py`”并按当前工程真实变量名提供待粘贴挂载片段。）*
 - **顺序化与自动加固摘要**：<1~2 行说明关键实现细节，例如：采用单 `start()` 从上至下顺序直写风格，已动态化请求时间戳与租户参数、补齐 `timeout=30` 及 `'RPA日期'` 前导英文单引号；若含待补加签 `# TODO` 请在此**加粗标出行号与参数位置**，提醒补齐加签后再于后台开启该流程 KEY。>
 
-### ② IDE 刷新与双模式调试提示
+### ② IDE 刷新、双模式免 `param` 单测与本机环境预检
 - **刷新 IDE 文件树**：请先在**信鸽客户端 IDE 刷新项目文件树**，确认新 `.py` 文件与 `start_execute.py` 变更已被加载（确保正常同步上传云端）。
-- **单文件调试**：模块底部已预置紧贴 `#` 无空格的 `### 测试` 脱敏调试块（适配信鸽 IDE 取消注释不报缩进错，不写 `if __name__ == '__main__':`）；仅测下载落盘与补列可直接跳过 `paramItal`（并临时注释 `data_storage`/`save_msg`），测完整入库/幂等时再填入后台调试参数运行。
+- **零改业务正文双模式单测**：模块底部已预置紧贴 `#` 无空格的 `### 测试` 双模式调试桩（禁写 `if __name__ == '__main__':`；测试完毕须重新全注释）：
+  - **模式 A（免后台 `param`）**：取消注释 `GLV_Z.update(...)` 与 `save_msg = lambda ...`，**无需注释业务正文里的 `data_storage`/`save_msg`** 即可直测下载落盘与 Excel 补列；
+  - **模式 B（完整联调）**：注释模式 A 两行并填入后台 `BASE65:` 调试参数，实测完整幂等与入库。
+- **本机单测环境预检**：<若 `inspect_xinge_env.py` 检出本机缺少 WPS COM（`ket.Application`）或 Node `>= v22` 与 `execjs` 加签 JS 冲突预警，直接在此转述；无预警则写“本机单测环境预检无异常”。>
 - **端到端联调**：在信鸽后台 `config.应用流程` 填入 `<流程中文KEY>` 后，即可直接从 `main.py` → `start_execute.py` 端到端跑通。
 
 ### ③ 信鸽后台与环境核对清单

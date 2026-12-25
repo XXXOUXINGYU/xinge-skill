@@ -70,15 +70,15 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
   1. **`start_execute.py` 调度挂载、动态入口反推与幂等闭环（项目级）**：
      - `[ERROR]` 顶部 `import` 的本地业务模块 `.py` 是否真实存在、是否误挂载 `_migration_temp` / `_create_temp` 临时模块；
      - `[ERROR]` **动态调用签名对齐**：从幂等块自动反推任意合法入口名（兼容自定义函数名、元组解包与 5/6/7/9/11 多参，自动豁免 `dy_sign.py`、`*_utils.py` 等工具模块），核查实参与形参精确绑定；
-     - `[ERROR]` 每个调度分支的幂等检查（`dete_exec_msg_sub` / `deter_exe_msg`）与执行成功后的 `save_msg(..., sign=...)`（含局部封装函数如 `save_completed_flow`）是否成对闭环；
-     - `[WARN]` 存量项目自动豁免 `if __name__ == '__main__':`、多函数历史习惯与纯 DB 运维脚本，只提示未清理的 `*_temp.py` / 未挂载业务流。
+     - `[ERROR]` 每个调度分支的幂等检查（`dete_exec_msg_sub` / `deter_exe_msg`）与执行成功后的 `save_msg(..., sign=...)`（含局部封装函数如 `save_completed_flow`）是否成对闭环；同层并列调度块是否存在重复静态流程 KEY（`DUPLICATE_CURR_PROCESS_KEY`，防后置模块命中幂等被静默跳过）；
+     - `[WARN]` 存量项目自动豁免 `if __name__ == '__main__':`、多函数历史习惯与纯 DB 运维脚本，只提示未清理的 `*_temp.py` / 未挂载业务流，以及应用根目录疑似临时测试残留目录 `LEFTOVER_TEMP_DIR`（`tmp*`/`temp_test*`/`pytest_cache`）。
   2. **信鸽客户端官方审查（`v1.0.30`）门禁前置与 SDK 必崩雷拦截**：
      - **`RP002` / `RP003`（项目级门禁预判）**：`main.py` 调 `global_data.config(pm)` + `paramItal(glv=GLV_Z)`、`global_data.py` 调 `zbot.log.init_log(pm)`、`start_execute.py` 定义必填参数与 **`shop_unique_tag`**（防止命名成 `shop_tag` 触发客户端一票否决）；
-     - **`RP004` / `PY001~008` / `SC002` / `MT001~002`**：分日 `execute_tag` 顺序（`account-shop_name-flow_name`）、`get_file_name` 顺序（`{flow_name}` 在前 `{shop_name}` 在后）、`add_excel_col` 双返解包 + `data_storage(table_row_sum, table_head_data)` 透传、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`PY001` 异常名拼错、`PY002` 静默吞错、`PY006` 裸比较语句、`PY008` 同名函数重定义、`SC002` 硬编码 Chrome UA、`MT001` 反斜杠路径拼接、`MT002` 顶层未使用导入（新文件强检）；
-     - **SDK / 公共包必崩雷**：`page.download` 拼写错误（原生 **`page.downlaod`**）、`add_excel_col(..., flow_key=非空无守卫)`、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、模块顶层未注释的执行调用。
+     - **`RP004` / `PY001~008` / `SC002` / `MT001~003`**：分日 `execute_tag` 顺序（`account-shop_name-flow_name`）、`get_file_name` 顺序（`{flow_name}` 在前 `{shop_name}` 在后）、`add_excel_col` 双返解包 + `data_storage(table_row_sum, table_head_data)` 透传、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`PY001` 异常名拼错、`PY002` 静默吞错、`PY006` 裸比较语句、`PY008` 同名函数重定义、`SC002` 硬编码 Chrome UA 与硬编码 `sec-ch-ua` 版本头（`SC002_HARDCODED_SEC_CH_UA`，新文件）、`MT001` 反斜杠路径拼接、`MT002` 顶层未使用导入（新文件强检）、`MT003_VERBOSE_RESPONSE_LOG` 日志直打未截断响应体 `.text` 预警（新文件）；
+     - **SDK / 公共包必崩雷、防静默丢数与顶层调试防呆**：`UNSAFE_GLV_DATE_OBJ_LOOP`（新文件 `[ERROR]`：禁读/遍历 `GLV_Z['_glv_日期对象']` 防 `back` 补数漏首尾日）、`END_DATE_MIDNIGHT_TRUNCATION`（新文件 `[ERROR]`：拦截右边界日期变量误拼 `00:00:00` 导致单日查询丢全天数据）、`DAILY_EXEC_TAG_MISSING_DATE`（新文件 `[ERROR]`：拦截分天循环内 `execute_tag` / `sign` 漏拼循环日期变量导致多天区间后续天被静默跳过）、`ADD_COL_SCHEMA_DRIFT`（`[WARN]`：单文件提醒页面筛选维度自创列或键数 `>= 5`，项目级比对同工程主流审计列提示额外自创列）、`HTTPSEND_MISSING_WEBDATA_POP`（新文件 `[WARN]`：`page.httpsend` 未配对 `page.web_data.pop('data', None)`）、`page.download` 拼写错误（原生 **`page.downlaod`**）、`add_excel_col(..., flow_key=非空无守卫)`、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、模块顶层未重新注释的调试调用或桩覆写（如 `global_data.config(...)`、`paramItal(...)`、`GLV_Z.update(...)`、`save_msg = lambda ...`、`start(...)`）。
   3. **跨模型去口音风格审计（仅 `--mode file` 及未转正 `*_temp.py` 强检，不误伤存量工程）**：
-     - `[ERROR]` `MODEL_ACCENT_TYPE_ANNOTATIONS`（拦截 `typing` / `from __future__ import annotations` / 参数与返回值类型注解）与 `MODEL_ACCENT_DEFENSIVE_BLOAT`（拦截 `zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、业务子流程建 `class`）；
-     - `[WARN]` `MODEL_ACCENT_OVER_TRY_EXCEPT`（过度 `try...except`）、`<250` 行流拆出 `>=2` 个单次 `_xxx()` 函数、`>=3` 个单次顶层常量（已豁免 `FLOW_NAME`）、二态工程显式 `return None`（已放行三态 `is None` 工程）。
+     - `[ERROR]` `MODEL_ACCENT_TYPE_ANNOTATIONS`（拦截 `typing` / `from __future__ import annotations` / 类型注解）、`MODEL_ACCENT_DEFENSIVE_BLOAT`（拦截 `zipfile.ZipFile` 拆包验 `.xlsx` 仅真实 `.zip` 路径/URL 字面量豁免、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、业务子流程建 `class`）、`MODEL_ACCENT_NESTED_DEF`（拦截业务主函数内套娃定义嵌套 `def` 闭包）与 `MODEL_ACCENT_MAIN_GUARD`（拦截业务子流程写 `if __name__ == '__main__':`）；
+     - `[WARN]` `MODEL_ACCENT_INPUT_VALIDATION`（拦截入口前 25 行网关式入参格式/非空校验体操）、`MODEL_ACCENT_OVER_TRY_EXCEPT`（过度 `try...except`）、`<250` 行流拆出 `>=2` 个单次 `_xxx()` 函数、`>=3` 个单次顶层常量（已豁免 `FLOW_NAME`）、二态工程显式 `return None`（已放行三态 `is None` 工程）；同时配合 `inspect_xinge_env.py` 可一键做本机单测环境预检（WPS COM 与 Node `>= v22` 兼容性）。
 
 ---
 

@@ -51,18 +51,11 @@ def main(args):
             GLV_LOG.p().info(f'{p_account} 当前周期已执行成功，跳过')
             continue
 
-        # 4. 执行平台登录（兼容各登录指令集函数的 dict、二元/三元 tuple 返回值）
+        # 4. 执行平台登录
         single_login = p_config.get('单个店铺', '否')
-        # TODO: 请将下方占位替换为当前工程已安装的平台登录函数调用，例如：
-        # raw_res = <platform_login_func>(account=p_account, password=p_password, single=single_login)
-        raw_res = {'zd_login_result': False, 'page': None}
-        if isinstance(raw_res, dict):
-            zd_login_result = bool(raw_res.get('zd_login_result', raw_res.get('login_status', False)))
-            login_page = raw_res.get('page', raw_res.get('web_page'))
-        elif isinstance(raw_res, tuple) and len(raw_res) >= 2:
-            zd_login_result, login_page = bool(raw_res[0]), raw_res[1]
-        else:
-            zd_login_result, login_page = bool(raw_res), None
+        # TODO: 按当前工程登录指令集函数签名直接解包（二元组或三元组），例如：
+        # zd_login_result, login_page = tb_login(account=p_account, password=p_password, single=single_login)
+        zd_login_result, login_page = False, None
 
         if not zd_login_result:
             err_msg = f'{p_account} 登录失败，请检查账号凭证或验证状态'

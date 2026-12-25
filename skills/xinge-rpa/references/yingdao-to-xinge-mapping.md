@@ -4,7 +4,9 @@
 
 > **v2.0 迁移总纲（1:1 顺序可读积木风格）**：
 > - 业务主干必须浓缩在**单个 `def start(...)`（或与目标工程对齐的入口函数）**内，用 `# 1. ...`、`# 2. ...` 步骤注释保持与影刀可视化积木一致的自上而下顺序阅读体验。
-> - **严禁抽离单次使用的模块级全局常量**（顶层除 `import` 外仅保留 `web = zweb()`），**严禁把顺序步骤拆成单次调用的 `_xxx()` 下划线私有函数**，**严禁擅自新建 `*_utils.py`**（但若目标信鸽工程已存在 `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等本地工具模块，应主动导入复用）。
+> - **优先采用上游主控反查出的真实流程 KEY**：优先使用 `locate_and_extract_yingdao.py` 反查出的 `upstream_flow_keys` 作为 `FLOW_NAME` 与 `start_execute.py` 的 `curr_process`（切勿盲目用带 `（分天）` 等后缀的子流程标题覆盖上游主控真实后台短 KEY）。
+> - **影刀 `glv['_glv_日期对象']` 分天循环必须转为正序闭区间循环**：严禁照搬 `GLV_Z['_glv_日期对象']`（公共包 `param_module` 在 `back` 补数模式下存在漏首尾日/空列表 Bug），统一基于入参 `start_date, end_date` 使用 `zbot.date.opt_difference_date` + `opt_increment_datetime` 正序闭区间循环（严禁倒序循环）。
+> - **严禁抽离单次使用的模块级全局常量**（顶层除 `import` 外仅保留 `web = zweb()` 与可选 `FLOW_NAME`），**严禁把顺序步骤拆成单次调用的 `_xxx()` 下划线私有函数**，**严禁擅自新建 `*_utils.py` 或在应用目录内遗留 `tmp*` 临时测试文件夹**（目标工程已存在的本地工具模块则主动导入复用）。
 
 ---
 
@@ -97,35 +99,46 @@ if "成功" in resp_text:
 
 #### 四种生产实证请求与下载形态对照
 1. **浏览器会话 GET 导出直链下载（生意参谋、电商罗盘、抖店账单首选）**：
-   - 当拿到 GET 下载 URL 且依赖当前浏览器登录态 Cookie 时，直接使用 `page.downlaod`：
+   - 下载前先用 `if os.path.exists(file_path): os.remove(file_path)` 极简清理同名旧文件（防 `page.downlaod` 异步轮询误判旧文件，严禁为此引入 `uuid4` 临时文件替换体操），再调用 `page.downlaod`：
    ```python
+   if os.path.exists(file_path):
+       os.remove(file_path)
    # ⚠️ 高危拼写红线：SDK 原生方法名即为 downlaod（l-a-o-d），严禁写成 download！
    page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)
    zbot.file.wait_file(file_path, timeout=20)
    ```
 2. **借用浏览器当前会话发 API 请求（`rest_request(..., send_by_web=True, browser=web_page, save_to_file=False)`）**：
-   - 推荐转换为 `page.httpsend(..., func='httpthissend')`（自动携带同源 Cookie 与浏览器指纹；也可使用 `a8509353705923231744.http_module` 的 `opt_send_get` / `opt_send_post`）：
+   - 推荐转换为 `page.httpsend(..., func='httpthissend')`（自动携带同源 Cookie 与浏览器指纹；移除抓包残留的硬编码 `sec-ch-ua*` 请求头，仅留动态 `page.get_user_agent()`；**每次调用均在 `finally` 中配对 `page.web_data.pop('data', None)`**）：
    ```python
-   raw_resp = page.httpsend(
-       method='POST',
-       func='httpthissend',
-       url=api_url,
-       header=headers,
-       body=json.dumps(payload, ensure_ascii=False),
-       timeout=30,
-   )
+   try:
+       raw_resp = page.httpsend(
+           method='POST',
+           func='httpthissend',
+           url=api_url,
+           header=headers,
+           body=json.dumps(payload, ensure_ascii=False),
+           timeout=30,
+       )
+   finally:
+       page.web_data.pop('data', None)
    resp_json = json.loads(raw_resp) if isinstance(raw_resp, str) else raw_resp
    ```
 3. **借用浏览器当前会话流式下载直落盘（`rest_request(..., send_by_web=True, save_to_file=True)`，需自定义请求头或 POST 导出流）**：
+   - 同样在下载前清理同名旧文件，并在 `finally` 中配对 `page.web_data.pop('data', None)`：
    ```python
-   page.httpsend(
-       method='GET',
-       func='httpthissend',
-       url=download_url,
-       header=headers,
-       filename=file_path,
-       timeout=60,
-   )
+   if os.path.exists(file_path):
+       os.remove(file_path)
+   try:
+       page.httpsend(
+           method='GET',
+           func='httpthissend',
+           url=download_url,
+           header=headers,
+           filename=file_path,
+           timeout=60,
+       )
+   finally:
+       page.web_data.pop('data', None)
    ```
 4. **独立 Python `requests` 请求 / 静态 CDN 下载（`send_by_web=False`）**：
    - 将影刀 `\r\n` 分隔的多行 `headers` 字符串解析为标准 Python `dict`，调用 `resp = requests.request(method, url, headers=headers, data=payload, timeout=30)` + `resp.raise_for_status()`（或静态文件用 `zbot.tools.download_file(url, zd_directory, zd_file_name, headers)`）。

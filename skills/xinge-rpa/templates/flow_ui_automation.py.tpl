@@ -76,7 +76,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             xpath_export_btn = '//button[normalize-space()="导出报表"]'
 
             if not work_page.exist_element(path=xpath_start_input, type=PathType.XPATH):
-                raise RuntimeError('未检测到报表筛选输入框，请检查登录态或页面加载状态')
+                raise RuntimeError(f'{execute_tag}，[筛选定位] 未检测到报表筛选输入框，请检查登录态或页面加载状态')
 
             work_page.get_element(path=xpath_start_input, type=PathType.XPATH).input(value=tem_date)
             work_page.get_element(path=xpath_end_input, type=PathType.XPATH).input(value=tem_date)
@@ -93,13 +93,15 @@ def start(start_date, end_date, account, shop_name, flow_name):
             ]
             if work_page.exist_element(path=zpath_confirm_btn, type=PathType.ZPATH):
                 work_page.get_element(path=zpath_confirm_btn, type=PathType.ZPATH).click(type=ClickType.Manual)
+            GLV_LOG.p().info(f'{execute_tag}，已触发页面导出，等待文件落盘')
 
             # 3.3 接管 Chrome 另存为对话框并等待文件落盘（若能拿直链也可用 work_page.downlaod(url=..., path=zd_directory, file_name=zd_file_name)）
             tools_chrome.handle_download_box(path=file_path, s='save', timeout=15, wait_time=120)
             if not os.path.exists(file_path):
                 zbot.file.wait_file(filepath=file_path, timeout=60)
-            if not os.path.exists(file_path):
-                raise FileNotFoundError(f'等待导出文件落盘超时: {file_path}')
+            if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+                raise FileNotFoundError(f'{execute_tag}，[下载落盘] 等待导出文件落盘超时或文件为空：{file_path}')
+            GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
         finally:
             if work_page is not None:
                 work_page.close()
@@ -132,6 +134,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             store='是',
             sign=execute_tag
         )
+        GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')
 
     return _zd_flow_result
 
@@ -139,7 +142,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
 ### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
 #import global_data
 #global_data.config(['main.py'])
-### 仅测下载落盘与补列可跳过下方 paramItal（并临时注释 data_storage/save_msg）；测完整入库/幂等时再启用：
+### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
+#GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#save_msg = lambda *a, **kw: True
+### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
 #from a8509353705923231744.param_module import paramItal
 #paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
 #_ok = start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-网页UI自动化导出')

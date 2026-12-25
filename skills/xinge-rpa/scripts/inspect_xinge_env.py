@@ -16,6 +16,8 @@ import collections
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import warnings
@@ -53,6 +55,347 @@ _SKIP_LOCAL_SUBDIRS = {
     "temp",
 }
 _FLOW_ENTRY_FUNC_NAMES = {"start", "collect"}
+_SIGN_SUBSTR_KWS = ("sign", "bogus", "encrypt", "token", "signature", "h5st")
+
+
+def _is_sign_symbol(name: str) -> bool:
+    """判断文件名、函数名或类名是否与接口加签/令牌加密相关。"""
+    low = name.lower()
+    if any(kw in low for kw in _SIGN_SUBSTR_KWS):
+        return True
+    # 将下划线与驼峰拆分后再匹配短词元 `xs`，避免误命中 extra / exists 等普通词
+    tokens = [t.lower() for t in re.findall(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+", name)]
+    return "xs" in tokens
+
+
+def _check_local_debug_preflight(app_dir: Path, inspected_modules: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """毫秒级非阻塞本机单测环境预检（WPS COM 注册状态 & Node >= v22 与 execjs 兼容性）。"""
+    alerts: List[Dict[str, str]] = []
+    # 1. Windows 下检查 WPS 表格 COM 组件（ket.Application）是否已注册
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            try:
+                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "ket.Application"):
+                    pass
+            except OSError:
+                alerts.append(
+                    {
+                        "code": "MISSING_WPS_COM",
+                        "summary": "本机未注册 WPS 表格 COM 组件（`ket.Application`），`zbot.excel` / `add_excel_col` 默认依赖 WPS COM，本机单测走到补列步会报 `(-2147221005, '无效的类字符串')`（安装/修复 WPS Office 即可）。",
+                    }
+                )
+        except Exception:
+            pass
+
+    # 2. 仅当工程顶层或 resources/ 存在 .js 文件，或本地模块导入了 execjs 时，检查默认 Node 版本兼容性
+    try:
+        has_js_or_execjs = any(m.get("uses_execjs") for m in inspected_modules)
+        if not has_js_or_execjs:
+            scan_dirs = [app_dir]
+            for sub_name in ("resources", "resource"):
+                sub_dir = app_dir / sub_name
+                if sub_dir.is_dir():
+                    scan_dirs.append(sub_dir)
+            for sdir in scan_dirs:
+                try:
+                    with os.scandir(sdir) as it:
+                        for ent in it:
+                            if ent.is_file() and ent.name.lower().endswith(".js"):
+                                has_js_or_execjs = True
+                                break
+                except Exception:
+                    pass
+                if has_js_or_execjs:
+                    break
+
+        if has_js_or_execjs:
+            node_exe = shutil.which("node")
+            if node_exe:
+                proc = subprocess.run(
+                    [node_exe, "-v"],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                )
+                ver_str = (proc.stdout or "").strip()
+                m_ver = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", ver_str)
+                if m_ver and int(m_ver.group(1)) >= 22:
+                    alerts.append(
+                        {
+                            "code": "NODE_VERSION_COMPAT",
+                            "summary": f"当前默认 Node 为 `{ver_str}`（`>= v22` 内置 `undici` 与部分删全局 `Buffer` 的加签 JS 如 `new_AB_SIGN.js` 冲突会报 `reading 'alloc'`，单测建议切换至 Node 18/20 LTS，如 `nvm use 20`）。",
+                        }
+                    )
+    except Exception:
+        pass
+
+    return alerts
+
+
+def _detect_current_mcp_host() -> str:
+    """毫秒级识别当前调用脚本的宿主客户端（优先匹配具体 CLI 子宿主，防止嵌套调用被父宿主环境变量遮蔽）。"""
+    env_keys = set(os.environ.keys())
+    if any(k.startswith("CODEX_") for k in env_keys):
+        return "codex"
+    if any(k.startswith("CODEBUDDY_") for k in env_keys):
+        return "codebuddy"
+    if any(k.startswith("WORKBUDDY_") for k in env_keys):
+        return "workbuddy"
+    if any(k.startswith("ZCODE_") for k in env_keys):
+        return "zcode"
+    if "CLAUDE_CODE" in env_keys or any(k.startswith("CLAUDE_") for k in env_keys):
+        return "claude"
+    if any(k.startswith("CURSOR_") for k in env_keys):
+        return "cursor"
+    if "GEMINI_CLI" in env_keys or any(k.startswith("ANTIGRAVITY_") for k in env_keys):
+        return "antigravity"
+    return "unknown"
+
+
+def _probe_json_mcp_file(path: Path, servers_key_path: Tuple[str, ...] = ("mcpServers",)) -> Tuple[bool, Optional[str]]:
+    """只读检查 JSON MCP 配置文件是否启用了 `chrome-devtools`。"""
+    if not path.is_file():
+        return False, None
+    try:
+        data = _read_json(path)
+    except Exception:
+        return False, str(path)
+    if not isinstance(data, dict):
+        return False, str(path)
+    disabled = data.get("disabledMcpServers")
+    if isinstance(disabled, list) and "chrome-devtools" in disabled:
+        return False, str(path)
+    curr: Any = data
+    for k in servers_key_path:
+        if isinstance(curr, dict) and k in curr:
+            curr = curr[k]
+        else:
+            curr = None
+            break
+    if isinstance(curr, dict) and "chrome-devtools" in curr:
+        srv = curr["chrome-devtools"]
+        if isinstance(srv, dict) and srv.get("disabled") is True:
+            return False, str(path)
+        if isinstance(srv, dict) and srv.get("enabled") is False:
+            return False, str(path)
+        return True, str(path)
+    return False, str(path)
+
+
+def _probe_codex_toml(path: Path) -> Dict[str, Any]:
+    """只读检查 `~/.codex/config.toml` 中 `chrome-devtools` MCP 配置与审批模式。"""
+    res: Dict[str, Any] = {
+        "configured": False,
+        "source": str(path) if path.is_file() else None,
+        "approval_mode_approved": False,
+    }
+    if not path.is_file():
+        return res
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return res
+
+    in_target_section = False
+    found_section = False
+    disabled = False
+    approved = False
+    sec_re = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+    for raw_ln in text.splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        m = sec_re.match(ln)
+        if m:
+            sec_name = m.group(1).strip()
+            norm = sec_name.replace('"', "").replace("'", "").strip()
+            if norm == "mcp_servers.chrome-devtools":
+                in_target_section = True
+                found_section = True
+            else:
+                in_target_section = False
+            continue
+        if in_target_section:
+            if re.match(r"^enabled\s*=\s*false\b", ln, flags=re.IGNORECASE):
+                disabled = True
+            if re.match(r'^default_tools_approval_mode\s*=\s*["\']approve["\']', ln):
+                approved = True
+
+    res["configured"] = found_section and not disabled
+    res["approval_mode_approved"] = approved
+    return res
+
+
+def _get_mcp_install_hint(host: str) -> str:
+    """生成对应宿主客户端的 `chrome-devtools` MCP 一键增量安装命令。"""
+    is_win = sys.platform == "win32"
+    if host == "codebuddy":
+        if is_win:
+            return (
+                'codebuddy mcp add-json -s user chrome-devtools '
+                '\'{"command":"cmd","args":["/c","npx","-y","chrome-devtools-mcp@latest","--autoConnect","--no-usage-statistics","--no-performance-crux"]}\''
+            )
+        return (
+            'codebuddy mcp add-json -s user chrome-devtools '
+            '\'{"command":"npx","args":["-y","chrome-devtools-mcp@latest","--autoConnect","--no-usage-statistics","--no-performance-crux"]}\''
+        )
+    if host == "codex":
+        cmd_part = (
+            "cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux"
+            if is_win
+            else "npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux"
+        )
+        return (
+            f"codex mcp add chrome-devtools -- {cmd_part}"
+            '（并在 ~/.codex/config.toml 的 [mcp_servers.chrome-devtools] 下补充 default_tools_approval_mode = "approve"）'
+        )
+    if host == "claude":
+        cmd_part = (
+            "cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux"
+            if is_win
+            else "npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux"
+        )
+        return f"claude mcp add -s user chrome-devtools -- {cmd_part}"
+    if is_win:
+        return (
+            '增量合并到当前客户端 MCP 配置的 mcpServers["chrome-devtools"]：'
+            '{"command":"cmd","args":["/c","npx","-y","chrome-devtools-mcp@latest","--autoConnect","--no-usage-statistics","--no-performance-crux"]}'
+        )
+    return (
+        '增量合并到当前客户端 MCP 配置的 mcpServers["chrome-devtools"]：'
+        '{"command":"npx","args":["-y","chrome-devtools-mcp@latest","--autoConnect","--no-usage-statistics","--no-performance-crux"]}'
+    )
+
+
+def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
+    """只读核查单个指定宿主的 `chrome-devtools` MCP 配置状态。"""
+    if host == "codex":
+        p = home / ".codex" / "config.toml"
+        r = _probe_codex_toml(p)
+        return {
+            "host": host,
+            "configured": r["configured"],
+            "source": r["source"],
+            "checked_paths": [str(p)],
+            "approval_mode_approved": r["approval_mode_approved"],
+        }
+    if host == "codebuddy":
+        paths = [home / ".codebuddy" / ".mcp.json", home / ".codebuddy" / "mcp.json"]
+        for p in paths:
+            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+            if ok:
+                return {"host": host, "configured": True, "source": src, "checked_paths": [str(x) for x in paths]}
+        return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
+    if host == "workbuddy":
+        paths = [home / ".workbuddy" / ".mcp.json", home / ".workbuddy" / "mcp.json"]
+        for p in paths:
+            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+            if ok:
+                return {"host": host, "configured": True, "source": src, "checked_paths": [str(x) for x in paths]}
+        return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
+    if host == "claude":
+        p = home / ".claude.json"
+        ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)]}
+    if host == "antigravity":
+        plug_dir = home / ".gemini" / "config" / "plugins" / "chrome-devtools-plugin"
+        paths = [
+            plug_dir,
+            home / ".gemini" / "config" / "mcp_config.json",
+            home / ".gemini" / "antigravity" / "mcp_config.json",
+        ]
+        if plug_dir.is_dir():
+            return {"host": host, "configured": True, "source": str(plug_dir), "checked_paths": [str(x) for x in paths]}
+        for p in paths[1:]:
+            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+            if ok:
+                return {"host": host, "configured": True, "source": src, "checked_paths": [str(x) for x in paths]}
+        return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
+    if host == "zcode":
+        p = home / ".zcode" / "cli" / "config.json"
+        ok, src = _probe_json_mcp_file(p, ("mcp", "servers"))
+        if not ok:
+            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)]}
+    if host == "cursor":
+        p = home / ".cursor" / "mcp.json"
+        ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)]}
+    return {"host": host, "configured": False, "source": None, "checked_paths": []}
+
+
+def _check_chrome_devtools_mcp_preflight() -> Dict[str, Any]:
+    """纯标准库毫秒级只读预检：识别当前宿主客户端、核查 `chrome-devtools` MCP 配置与本机 Chrome `DevToolsActivePort`。"""
+    home = Path.home()
+    detected_host = _detect_current_mcp_host()
+
+    # 只读检查本机 Chrome DevToolsActivePort 文件
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        dt_path = local_app / "Google" / "Chrome" / "User Data" / "DevToolsActivePort"
+    elif sys.platform == "darwin":
+        dt_path = home / "Library" / "Application Support" / "Google" / "Chrome" / "DevToolsActivePort"
+    else:
+        dt_path = home / ".config" / "google-chrome" / "DevToolsActivePort"
+
+    dt_exists = dt_path.is_file()
+    dt_port: Optional[str] = None
+    if dt_exists:
+        try:
+            first_ln = dt_path.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+            if first_ln.isdigit():
+                dt_port = first_ln
+        except Exception:
+            pass
+
+    devtools_port_info = {
+        "exists": dt_exists,
+        "port": dt_port,
+        "path": str(dt_path),
+    }
+
+    if detected_host != "unknown":
+        host_probe = _probe_single_host_mcp(detected_host, home)
+        configured = bool(host_probe["configured"])
+        return {
+            "detected_host": detected_host,
+            "status": "MCP_CONFIGURED" if configured else "MCP_MISSING",
+            "configured": configured,
+            "source": host_probe.get("source"),
+            "checked_paths": host_probe.get("checked_paths", []),
+            "approval_mode_approved": host_probe.get("approval_mode_approved"),
+            "install_command": None if configured else _get_mcp_install_hint(detected_host),
+            "devtools_active_port": devtools_port_info,
+        }
+
+    # 未能从环境变量唯一识别宿主时，汇总本机所有已存在客户端目录的配置状态
+    all_hosts_summary: List[Dict[str, Any]] = []
+    host_dir_markers = [
+        ("codex", home / ".codex"),
+        ("codebuddy", home / ".codebuddy"),
+        ("workbuddy", home / ".workbuddy"),
+        ("claude", home / ".claude.json"),
+        ("antigravity", home / ".gemini"),
+        ("zcode", home / ".zcode"),
+        ("cursor", home / ".cursor"),
+    ]
+    for h_name, marker in host_dir_markers:
+        if marker.exists():
+            all_hosts_summary.append(_probe_single_host_mcp(h_name, home))
+
+    return {
+        "detected_host": "unknown",
+        "status": "HOST_UNKNOWN",
+        "configured": None,
+        "source": None,
+        "checked_paths": [],
+        "approval_mode_approved": None,
+        "install_command": _get_mcp_install_hint("unknown"),
+        "all_hosts_summary": all_hosts_summary,
+        "devtools_active_port": devtools_port_info,
+    }
 
 _KNOWN_PUBLIC_PACK_NAMES: Dict[str, str] = {
     "a8499646584401379328": "纵道基础工具指令集",
@@ -174,6 +517,72 @@ def _format_func_signature(fn: ast.FunctionDef) -> str:
     return f"{fn.name}({', '.join(parts)})"
 
 
+def _extract_add_col_keys(tree: ast.AST) -> List[str]:
+    """静态提取业务子流程传给 `add_excel_col(...)` 的 `add_col` 字典静态字符串键列表（按原顺序）。"""
+    for fn in tree.body:
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        local_dicts: Dict[str, List[str]] = {}
+        for sub in ast.walk(fn):
+            if (
+                isinstance(sub, ast.Assign)
+                and len(sub.targets) == 1
+                and isinstance(sub.targets[0], ast.Name)
+                and isinstance(sub.value, ast.Dict)
+            ):
+                keys = [
+                    k.value
+                    for k in sub.value.keys
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                ]
+                if keys:
+                    local_dicts[sub.targets[0].id] = keys
+            elif (
+                isinstance(sub, ast.Assign)
+                and len(sub.targets) == 1
+                and isinstance(sub.targets[0], ast.Subscript)
+                and isinstance(sub.targets[0].value, ast.Name)
+            ):
+                var_n = sub.targets[0].value.id
+                slc = sub.targets[0].slice
+                if isinstance(slc, ast.Constant) and isinstance(slc.value, str) and var_n in local_dicts:
+                    if slc.value not in local_dicts[var_n]:
+                        local_dicts[var_n].append(slc.value)
+
+        for sub in ast.walk(fn):
+            if not isinstance(sub, ast.Call):
+                continue
+            fn_name = ""
+            if isinstance(sub.func, ast.Name):
+                fn_name = sub.func.id
+            elif isinstance(sub.func, ast.Attribute):
+                fn_name = sub.func.attr
+            if fn_name != "add_excel_col":
+                continue
+
+            arg_node: Optional[ast.AST] = None
+            for kw in sub.keywords:
+                if kw.arg == "add_col":
+                    arg_node = kw.value
+                    break
+            if arg_node is None and len(sub.args) >= 2:
+                arg_node = sub.args[1]
+            if arg_node is None:
+                continue
+
+            if isinstance(arg_node, ast.Dict):
+                keys = [
+                    k.value
+                    for k in arg_node.keys
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                ]
+                if keys:
+                    return keys
+            elif isinstance(arg_node, ast.Name) and arg_node.id in local_dicts:
+                return list(local_dicts[arg_node.id])
+    return []
+
+
 def _inspect_python_module(
     py_path: Path,
     module_import: str,
@@ -198,6 +607,8 @@ def _inspect_python_module(
         "public_functions": [],
         "exported_constants": {},
         "pack_imports": [],
+        "add_col_keys": [],
+        "uses_execjs": False,
         "syntax_ok": True,
     }
     try:
@@ -213,6 +624,8 @@ def _inspect_python_module(
     info["docstring_title"] = _first_doc_line(ast.get_docstring(tree))
 
     pack_imps: Set[str] = set()
+    top_pub_funcs: List[Dict[str, Any]] = []
+    top_pub_classes: List[Dict[str, Any]] = []
     prev_top_str: str = ""
     for idx, node in enumerate(tree.body):
         if (
@@ -234,19 +647,35 @@ def _inspect_python_module(
                 if node.name == "start":
                     info["has_standard_start"] = True
             if not node.name.startswith("_"):
-                info["public_functions"].append({"name": node.name, "signature": sig, "doc": fn_doc})
+                top_pub_funcs.append(
+                    {
+                        "name": node.name,
+                        "signature": sig,
+                        "doc": fn_doc,
+                        "kind": "function",
+                        "is_sign_entry": _is_sign_symbol(node.name),
+                    }
+                )
             continue
 
         if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
             cls_doc = _first_doc_line(ast.get_docstring(node) or prev_top_str)
             prev_top_str = ""
-            methods = [
-                f"{node.name}.{_format_func_signature(m)}"
-                for m in node.body
-                if isinstance(m, ast.FunctionDef) and not m.name.startswith("_")
-            ]
+            pub_methods = [m for m in node.body if isinstance(m, ast.FunctionDef) and not m.name.startswith("_")]
+            methods = [f"{node.name}.{_format_func_signature(m)}" for m in pub_methods]
             sig_repr = ", ".join(methods[:5]) if methods else f"class {node.name}"
-            info["public_functions"].append({"name": node.name, "signature": sig_repr, "doc": cls_doc})
+            sign_score = (2 if _is_sign_symbol(node.name) else 0) + sum(
+                1 for m in pub_methods if _is_sign_symbol(m.name)
+            )
+            top_pub_classes.append(
+                {
+                    "name": node.name,
+                    "signature": sig_repr,
+                    "doc": cls_doc,
+                    "kind": "class",
+                    "sign_score": sign_score,
+                }
+            )
             continue
 
         prev_top_str = ""
@@ -256,14 +685,41 @@ def _inspect_python_module(
                 info["exported_constants"][cname] = node.value.value
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if _RE_PACK_DIR.match(alias.name.split(".")[0]):
+                root_m = alias.name.split(".")[0]
+                if root_m == "execjs":
+                    info["uses_execjs"] = True
+                if _RE_PACK_DIR.match(root_m):
                     pack_imps.add(alias.name)
         elif isinstance(node, ast.ImportFrom) and node.module:
-            if _RE_PACK_DIR.match(node.module.split(".")[0]):
+            root_m = node.module.split(".")[0]
+            if root_m == "execjs":
+                info["uses_execjs"] = True
+            if _RE_PACK_DIR.match(root_m):
                 for alias in node.names:
                     pack_imps.add(f"{node.module}.{alias.name}")
 
+    # 若函数体内延迟 import execjs（如 dy_sign._require_execjs），也一并识别
+    if not info["uses_execjs"]:
+        for sub in ast.walk(tree):
+            if isinstance(sub, ast.Import) and any(a.name.split(".")[0] == "execjs" for a in sub.names):
+                info["uses_execjs"] = True
+                break
+            if isinstance(sub, ast.ImportFrom) and sub.module and sub.module.split(".")[0] == "execjs":
+                info["uses_execjs"] = True
+                break
+
+    # 若文件名本身含加签关键词但所有顶层函数名均未显式含加签词，则将全部顶层公开函数标记为加签入口
+    if _is_sign_symbol(stem) and top_pub_funcs and not any(f["is_sign_entry"] for f in top_pub_funcs):
+        for f in top_pub_funcs:
+            f["is_sign_entry"] = True
+
+    # 顶层公开函数（加签入口置顶）全部排在所有 class 之前，class 按签名相关度降序
+    top_pub_funcs.sort(key=lambda item: (0 if item.get("is_sign_entry") else 1))
+    top_pub_classes.sort(key=lambda item: -item.get("sign_score", 0))
+    info["public_functions"] = top_pub_funcs + top_pub_classes
     info["pack_imports"] = sorted(pack_imps)
+    if not is_temp:
+        info["add_col_keys"] = _extract_add_col_keys(tree)
     return info
 
 
@@ -827,6 +1283,7 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
     scratch_test_scripts: List[str] = []
     temp_files: List[str] = []
     prefix_counter: collections.Counter = collections.Counter()
+    add_col_counter: collections.Counter = collections.Counter()
 
     for m_info in inspected_top_modules:
         stem = m_info["stem"]
@@ -858,6 +1315,8 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
             m = _RE_PREFIX.match(clean_stem)
             if m:
                 prefix_counter[m.group(1)] += 1
+            if not m_info["is_temp"] and m_info.get("add_col_keys"):
+                add_col_counter[tuple(m_info["add_col_keys"])] += 1
             business_flows.append(m_info)
         else:
             reusable_tool_modules.append(
@@ -972,8 +1431,11 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
 
     inferred_prefixes = [k for k, _ in prefix_counter.most_common()]
     recommended_prefix = inferred_prefixes[0] if inferred_prefixes else "flow_"
+    dominant_add_col_keys = list(add_col_counter.most_common(1)[0][0]) if add_col_counter else []
     is_blank_new_app = len(business_flows) == 0
     has_base_flow_pack = any(p["pack_id"] == "a8509353705923231744" for p in packs_report)
+    local_debug_preflight = _check_local_debug_preflight(app_dir, inspected_top_modules + inspected_pkg_modules)
+    mcp_preflight = _check_chrome_devtools_mcp_preflight()
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     return {
@@ -989,6 +1451,11 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
             f in framework_files_present for f in ("main.py", "global_data.py", "start_execute.py")
         ),
         "logging_convention": logging_convention,
+        "conventions": {
+            "dominant_add_col_keys": dominant_add_col_keys,
+        },
+        "local_debug_preflight": local_debug_preflight,
+        "mcp_preflight": mcp_preflight,
         "naming_convention": {
             "prefix_counts": dict(prefix_counter),
             "inferred_prefixes": inferred_prefixes,
@@ -1029,6 +1496,51 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             f"- **已显式跳过的嵌套冗余包副本 (`a*/a*`)**：共 **{len(data['skipped_nested_pack_dirs'])}** 个"
             f"（{', '.join(f'`{d}`' for d in data['skipped_nested_pack_dirs'])}）"
         )
+    for pf in data.get("local_debug_preflight") or []:
+        lines.append(f"- **[本机单测环境预警]** {pf['summary']}")
+
+    mp = data.get("mcp_preflight") or {}
+    if mp:
+        lines.append("")
+        lines.append("### `chrome-devtools` MCP 状态预检")
+        dt = mp.get("devtools_active_port") or {}
+        dt_str = (
+            f"已检测到 `DevToolsActivePort`（端口 `{dt['port']}`）"
+            if dt.get("exists") and dt.get("port")
+            else ("已检测到 `DevToolsActivePort`" if dt.get("exists") else "未检测到本机 Chrome `DevToolsActivePort`（需在 `chrome://inspect/#remote-debugging` 勾选允许远程调试）")
+        )
+        host = mp.get("detected_host", "unknown")
+        status = mp.get("status")
+        if status == "MCP_MISSING":
+            lines.append(
+                f"- **[MCP_MISSING]** 当前客户端 (`{host}`) 未配置 `chrome-devtools` MCP"
+                f"（已核查：`{', '.join(mp.get('checked_paths') or [])}`）"
+            )
+            if mp.get("install_command"):
+                lines.append(f"- **一键增量安装命令**：`{mp['install_command']}`")
+            lines.append(
+                "- **硬指令**：若新建流程需浏览器抓包且用户未明确指定其他工具，**必须立即停在只读阶段，仅用 1 句话简洁询问用户是否代为安装配置，严禁改用任何其他浏览器工具或退化编写 UI 点击流！**"
+            )
+        elif status == "MCP_CONFIGURED":
+            lines.append(
+                f"- **[MCP_CONFIGURED]** 当前客户端 (`{host}`) 已配置 `chrome-devtools` MCP"
+                f"（配置源：`{mp.get('source')}`）| Chrome 调试状态：{dt_str}"
+            )
+            if host == "codex" and not mp.get("approval_mode_approved"):
+                lines.append(
+                    '- **[Codex 审批提示]** 当前 `[mcp_servers.chrome-devtools]` 未设置 `default_tools_approval_mode = "approve"`；'
+                    '若无头/自动会话报 `MCP tool call requires approval`，请立即停在只读阶段提示用户在 `~/.codex/config.toml` 的 `[mcp_servers.chrome-devtools]` 下添加 `default_tools_approval_mode = "approve"`，严禁改用其他工具或退化 UI 点击流。'
+                )
+        else:
+            summary_items = mp.get("all_hosts_summary") or []
+            if summary_items:
+                parts = [
+                    f"`{it['host']}`: {'已配置' if it['configured'] else '未配置'}"
+                    for it in summary_items
+                ]
+                lines.append(f"- **未唯一识别当前宿主 (`unknown`)，本机各客户端 `chrome-devtools` 配置汇总**：{', '.join(parts)} | Chrome 调试状态：{dt_str}")
+            else:
+                lines.append(f"- **未唯一识别当前宿主 (`unknown`)** | Chrome 调试状态：{dt_str}")
     lines.append("")
 
     nc = data["naming_convention"]
@@ -1049,6 +1561,12 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             f"- **当前工程子流程入口契约（动态适配，切勿盲目写死 5 参数）**：主流入口函数 `{ec['dominant_entry_function']}`，"
             f"传参方式 `{ec['call_style']}`，主流实参数 `{ec['dominant_arg_count']}` 个（分布: `{ec['arg_count_distribution']}`），"
             f"调度示例：`{ec['sample_dispatch_call']}`"
+        )
+    dom_add_col = (data.get("conventions") or {}).get("dominant_add_col_keys") or []
+    if dom_add_col:
+        lines.append(
+            f"- **主流 Excel 审计列键集 (`add_col`)**：`{dom_add_col}`"
+            "（新增流程须保持同构，严禁擅自把页面筛选条件塞进 `add_col` 污染下游表结构）"
         )
     if data["existing_temp_files"]:
         lines.append(
@@ -1102,10 +1620,27 @@ def _render_markdown(data: Dict[str, Any]) -> str:
         for tm in data["reusable_tool_modules"]:
             title_str = f" —— {tm['docstring_title']}" if tm["docstring_title"] else ""
             lines.append(f"- **`import {tm['module_import']}`** (`{tm['filename']}`){title_str}")
-            if tm["public_functions"]:
-                for fn_item in tm["public_functions"]:
+            pub_items = tm.get("public_functions") or []
+            if pub_items:
+                fn_items = [it for it in pub_items if it.get("kind", "function") == "function"]
+                cls_items = [it for it in pub_items if it.get("kind") == "class"]
+                for fn_item in fn_items:
+                    sign_tag = " **[推荐加签入口]**" if fn_item.get("is_sign_entry") else ""
                     doc_part = f" — {fn_item['doc']}" if fn_item["doc"] else ""
-                    lines.append(f"  - `{fn_item['signature']}`{doc_part}")
+                    lines.append(f"  - `{fn_item['signature']}`{sign_tag}{doc_part}")
+                if len(cls_items) > 3:
+                    shown_cls = cls_items[:2]
+                    collapsed_cnt = len(cls_items) - len(shown_cls)
+                    for cls_item in shown_cls:
+                        doc_part = f" — {cls_item['doc']}" if cls_item["doc"] else ""
+                        lines.append(f"  - `{cls_item['signature']}`{doc_part}")
+                    lines.append(
+                        f"  - （另有 {collapsed_cnt} 个内部算法辅助类已折叠，请优先直接复用上方顶层公开函数）"
+                    )
+                else:
+                    for cls_item in cls_items:
+                        doc_part = f" — {cls_item['doc']}" if cls_item["doc"] else ""
+                        lines.append(f"  - `{cls_item['signature']}`{doc_part}")
             else:
                 lines.append("  - （常量/内部封装模块，无顶层公开函数）")
     lines.append("")

@@ -3,49 +3,34 @@
 本手册指导 AI 在执行 `/xinge-create` 开发全新信鸽业务子流程时，如何唯一通过 **`chrome-devtools` MCP** 直接接管开发者当前已登录的 Chrome 浏览器，通过真实页面 UI 交互抓取一手 `Network` 接口报文，并按 **单函数 `def start(...)` 从上至下顺序可读积木风格**搭建完整子流程代码框架。
 
 > **三条不可违背的浏览器抓包铁律**：
-> 1. **抓取接口唯一锁定 `chrome-devtools` MCP 接管当前浏览器**：严禁使用 Playwright、Selenium、Puppeteer、内置其他浏览器工具或 Python 爬虫脚本抓包；**严禁执行 `chrome.exe --remote-debugging-port=... --user-data-dir=...` 另起空白浏览器实例**（开发者登录态与插件均在当前正在运行的日常 Chrome 中，必须通过 `--autoConnect` 直接接管）。
-> 2. **未安装 MCP 时主动询问代装；版本不符或未开调试开关时立即提示用户，绝不死磕**：
->    - 若当前会话工具列表中**未检测到 `chrome-devtools` MCP 工具**（未安装/未启用），**先礼貌询问用户是否需要帮你一键安装配置**（严禁未经同意私自改配置，也严禁换其他工具硬抓）；
->    - 若 MCP 已安装但首次调用 `list_pages` 连接失败、报 `Could not find DevToolsActivePort`、超时，或检测到用户 Chrome 版本低于 **Chrome 144**、尚未开启远程调试开关、尚未点击授权弹窗「允许」，**必须立即停止一切重试、重启浏览器或绕行折腾**，直接按第 1 节标准话术提示用户完成后再继续！
+> 1. **抓取接口唯一锁定 `chrome-devtools` MCP 接管当前浏览器，点名封杀一切替代工具与擅自降级**：**除非用户在对话中明确要求改用其他工具**，否则严禁调用任何非 `chrome-devtools` 的浏览器或桌面感知工具——显式点名禁止宿主内置 `browser`、`computer-use` / `cua` / `js`（`cua.getState`）、`agent-browser`、`playwright` / `playwright-cli`、`camoufox`、Selenium、Puppeteer、Python 爬虫脚本；**严禁执行 `chrome.exe --remote-debugging-port=... --user-data-dir=...` 另起空白浏览器实例**；当抓包受阻时，**严禁为了“强行交卷”擅自降级编写 `XPath + handle_download_box` 纯 UI 点击流**！
+> 2. **双重确定性预检 + 极简 1~2 句话卡点回报（0 写入、0 折腾）**：
+>    - 核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检`（`[MCP_MISSING]` / `[MCP_CONFIGURED]`）与当前会话可用工具表（有无 `list_pages` / `take_snapshot`）：
+>    - 若未配置 `chrome-devtools` MCP，立即停在只读阶段（0 代码写入、0 替代工具调用），**只输出 1 句简洁询问**是否代为自动配置；
+>    - 若已安装但连不上 Chrome、Chrome `< 144`、未勾选远程调试、未点授权「允许」或被宿主审批拦截（如 `MCP tool call requires approval`），**立即停在只读阶段，仅用 1~2 句简洁大白话直指唯一卡点**，严禁重试折腾或换工具绕行！
 > 3. **严禁扒前端混淆 `.js` 源码盲猜参数**：严禁搜索、下载、反编译或正则硬扒前端打包混淆的 `.js` 静态资源（Webpack / Vite bundle）盲猜接口 URL、参数名或枚举值！一切接口契约必须 100% 来自真实点击页面控件触发的 `Network` 请求；遇无导出权限、弹窗遮挡或任何验证码（CAPTCHA）时同样立即停下汇报用户，绝不硬猜。
 
 ---
 
-## 1. MCP 安装自检、代装流程与「绝不死磕」用户指引
+## 1. MCP 双重确定性预检、代装流程与极简卡点话术
 
-### 1.1 检测到未安装 `chrome-devtools` MCP 时 —— 主动询问并协助一键配置
-当发现当前客户端工具列表中没有 `chrome-devtools` MCP（例如无 `list_pages` / `list_network_requests` 工具）时：
-1. **先询问确认**：暂停抓包并直接询问用户：
-   > “检测到当前 AI 客户端尚未安装或启用 `chrome-devtools` MCP，是否需要我现在帮你自动配置（采用 `--autoConnect` 直接接管当前 Chrome 模式）？”
-2. **用户同意后执行无损增量配置**（先确认本机 `npx -v` 可用；若无 Node.js 则提示用户先装 Node.js LTS；**修改任何 JSON/TOML 配置文件时必须先读取原文件做增量合并，严禁覆盖用户原有的其他 `mcpServers`！**）：
-   - **Antigravity**：优先引导启用插件市场的官方 **Chrome DevTools** 插件，或增量合并写入 `~/.gemini/config/mcp_config.json` 的 `mcpServers["chrome-devtools"]`；
-   - **Claude Code**：执行 `claude mcp add chrome-devtools -s user -- npx -y chrome-devtools-mcp@latest --autoConnect`（Windows 下若报 `npx` 启动失败则用 `cmd /c npx -y chrome-devtools-mcp@latest --autoConnect`）；
-   - **Codex**：执行 `codex mcp add chrome-devtools -- npx -y chrome-devtools-mcp@latest --autoConnect`（或增量写入 `~/.codex/config.toml` 的 `[mcp_servers.chrome-devtools]`）；
-   - **WorkBuddy / CodeBuddy / 其他标准 MCP 客户端**：定位客户端全局 MCP 配置文件（如 `~/.workbuddy/mcp.json`、`~/.codebuddy/mcp.json` 或客户端设置目录中的 MCP 配置文件），在 `mcpServers` 下增量添加：
-     ```json
-     "chrome-devtools": {
-       "command": "npx",
-       "args": ["-y", "chrome-devtools-mcp@latest", "--autoConnect"]
-     }
-     ```
-     *（注：Windows 客户端若直接调 `npx` 找不到可执行文件，可将 `"command"` 设为 `"cmd"`，`"args"` 设为 `["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--autoConnect"]`。）*
-3. **配置完成后的收尾提示**：告知用户配置文件已写入，请**在客户端刷新/重载 MCP 服务（或重开当前对话）**使工具挂载生效，同时顺手完成下方 1.2 的 Chrome 远程调试勾选即可开始抓包。
+### 1.1 检测到未安装 `chrome-devtools` MCP 时 —— 极简一句话询问 + 无损增量代装
+核对 `inspect_xinge_env.py` 输出的 `[MCP_MISSING]` 标记与当前会话工具表（无 `chrome-devtools` 的 `list_pages` / `take_snapshot`）时：
+1. **立即停在只读阶段，只输出 1 句简洁询问**（0 代码写入、0 其他浏览器工具调用，不要长篇大论）：
+   > `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`
+2. **用户同意后执行无损增量配置**（先确认本机 `npx -v` 可用；若无 Node.js 则提示先装 Node.js LTS；**修改 JSON/TOML 配置必须增量合并，严禁覆盖用户原有其他 MCP**；Windows 统一用 `cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux`）：
+   - **CodeBuddy**：执行 `codebuddy mcp add-json -s user chrome-devtools '{"command":"cmd","args":["/c","npx","-y","chrome-devtools-mcp@latest","--autoConnect","--no-usage-statistics","--no-performance-crux"]}'`（非 Windows 用 `"npx"`）；
+   - **Codex**：执行 `codex mcp add chrome-devtools -- cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux`，并同步在 `~/.codex/config.toml` 的 `[mcp_servers.chrome-devtools]` 下写入 `default_tools_approval_mode = "approve"`；
+   - **Claude Code**：执行 `claude mcp add -s user chrome-devtools -- cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux`；
+   - **Antigravity / WorkBuddy / Cursor / ZCode**：增量合并到对应全局 MCP 配置的 `mcpServers["chrome-devtools"]`（Antigravity 优先引导启用官方 Chrome DevTools 插件）。
+3. **配置完成后的收尾提示（同样 1~2 句话）**：告知已配置完成，请重载 MCP / 新开对话，并在 Chrome `chrome://inspect/#remote-debugging` 勾选允许远程调试后继续。
 
-### 1.2 标准接管前置条件（无需命令行，不新开浏览器）
-`chrome-devtools` MCP（`--autoConnect` 模式）接管当前 Chrome 需满足：
-1. 本机正在运行的 Chrome 版本为 **Chrome 144 及以上**；
-2. 用户已在当前 Chrome 地址栏打开 **`chrome://inspect/#remote-debugging`**，并勾选 **`Allow remote debugging for this browser instance`**；
-3. AI 首次调用 `list_pages` 发起连接时，用户在 Chrome 弹出的授权提示框中点击 **「允许（Allow）」**。
-
-### 1.3 MCP 已安装但连接失败时的标准提示话术（立即停止，绝不死磕）
-当调用 `list_pages` 失败（如 `Could not find DevToolsActivePort`、连接被拒绝、返回空空白配置实例或超时）时，**严禁连续重试或执行终端命令干预用户浏览器**，直接向用户输出以下提示并等待用户回复：
-
-```markdown
-当前无法通过 `chrome-devtools` MCP 接管你的 Chrome 浏览器，请按以下 3 步检查完成后告知我继续（无需重启或新开空白浏览器）：
-1. **确认 Chrome 版本**：需为 **Chrome 144+**（可在 `chrome://settings/help` 查看）；
-2. **开启远程调试按钮**：在当前已登录业务后台的 Chrome 地址栏输入 `chrome://inspect/#remote-debugging`，勾选 **`Allow remote debugging for this browser instance`**；
-3. **点击允许授权**：客户端 MCP 配置使用 `chrome-devtools-mcp@latest --autoConnect`，首次连接时请在 Chrome 弹出的提示框中点击 **「允许（Allow）」**。
-```
+### 1.2 MCP 已安装但连不上 Chrome 或被宿主权限拦截时的极简话术（0 写入、0 替代工具）
+必须立即停在只读阶段，**只用 1~2 句简洁大白话直指唯一卡点**（严禁长篇大论、严禁连续重试、严禁偷用 `cua`/`playwright` 或降级写 UI 点击流）：
+- **连不上 Chrome**（`list_pages` 失败、`Could not find DevToolsActivePort`、超时或版本 `< 144`）：
+  > `未连上当前 Chrome：请确认 Chrome ≥ 144，在 chrome://inspect/#remote-debugging 勾选允许远程调试并点击浏览器「允许」弹窗后告诉我继续。`
+- **被宿主工具审批/权限拦截**（如 `MCP tool call requires approval`）：
+  > `当前会话权限拦截了 chrome-devtools 工具调用，请放行该 MCP 工具权限后再继续（Codex 可在 ~/.codex/config.toml 的 [mcp_servers.chrome-devtools] 下添加 default_tools_approval_mode = "approve"）。`
 
 ---
 
@@ -66,43 +51,55 @@
 
 ### Step 3：最小范围真实点击触发一次查询与导出
 1. **最小业务负载原则**：使用 `click` / `fill` 将日期设为**最小单日范围**（如昨天单日），点击「查询」按钮等待列表刷新。
-2. 点击「导出」按钮（若弹出导出确认框则点击确认；若「导出」按钮置灰提示无权限，立即停止并如实告知用户）。
+2. 点击「导出」按钮（**注意区分同页面多个同名「下载明细」按钮的作用域**，确认点击的是目标模块/表格区域的导出按钮；若弹出导出确认框则点击确认；若「导出」按钮置灰提示无权限，立即停止并如实告知用户）。
 3. 若平台采用异步下载中心（如「导出记录」抽屉或下载任务列表），点击打开下载列表等待该条任务就绪；若下载动作为动态接口请求而非静态直链，点击一次「下载」以捕获最终下载请求。
 
+> **MCP 实操避坑微提示**：
+> - 调用 `take_snapshot` 时**勿传目录外 `filePath`**，直接读取内存返回快照，避免触发 `Access denied`；
+> - 页面网络请求较多时，用 `list_network_requests(pageIdx=...)` 翻至尾页定位最新点击触发的导出请求。
+
 ### Step 4：从 `Network` 提取一手请求契约
-调用 `list_network_requests`（仅筛选 `xhr`、`fetch`、`document` 类型，**忽略 `.js` / `.css` / 图片资源**），对刚才点击触发的查询、创建导出、轮询列表、文件下载请求逐一调用 `get_network_request`，提取并清洗以下要素：
+调用 `list_network_requests`（仅筛选 `xhr`、`fetch`、`document` 类型，**忽略 `.js` / `.css` / 图片资源**；请求多时传 `pageIdx` 翻尾页），对刚才点击触发的查询、创建导出、轮询列表、文件下载请求逐一调用 `get_network_request`，提取并清洗以下要素：
 
 | 提取要素 | 核查与动态化清洗规则（直接就近写入 `def start(...)` 对应步骤） |
 | :--- | :--- |
 | **1. 页面同源上下文与多域归属** | 记录报表页 URL：信鸽代码中先 `page = web.get_current_page()` + `page.goto(report_url)` 激活同源上下文；若跨子域需临时 `temp_page = web.open(sub_url)`，**必须包裹 `try...finally: temp_page.close()`**（主登录页 `get_current_page()` 严禁关闭）。 |
-| **2. 会话凭证与页面隐藏令牌** | 严禁把抓包中的真实 `Cookie` 字符串硬编码进 `.py` 文件！运行期统一用 `page.downlaod`、`page.httpsend(..., func='httpthissend')` 或 `ck = page.get_cookies()`（`ck.str` / `ck.dic`）动态携带；若请求携带 `__VIEWSTATE`、CSRF Token 或 `localStorage` 令牌，在 `start()` 内按前置步骤实时动态提取。 |
-| **3. 瞬态时间戳与写死租户 ID 清洗** | • 13 位毫秒时间戳（`ts___` / `_t`）→ `int(time.time() * 1000)`；<br/>• 10 位秒级业务起止时间戳 → `int(datetime.strptime(f"{tem_date} 00:00:00", "%Y-%m-%d %H:%M:%S").timestamp())`（日末用 `23:59:59`）；<br/>• URL/Body 中写死的租户/公司/店铺 ID → 改为从 `ck.dic` 或前置用户信息接口动态获取；<br/>• 写死的查询日期 → 绑定 `start(...)` 入参或分天循环变量 `tem_date`。 |
-| **4. 完整导出列配置与精确 `task_id`** | 导出请求若携带列配置 JSON（如百列 `rpt_config` / `fields`），**必须 100% 原样完整保留，严禁删减或重排**；异步导出轮询必须按本次提交返回的精确 `task_id` 匹配，**严禁无条件取列表首项 `list[0]`**。 |
-| **5. 接口加签参数判定** | 检查 Query / Header / Body 是否存在加密加签参数（如 `sign`、`a_bogus`、`X-Bogus`、`h5st`、`X-s`、`anti_content` 等），严格按第 3 节规则处理。 |
+| **2. 会话凭证与页面隐藏令牌** | 严禁把抓包中的真实 `Cookie` 字符串或真实客户店铺名硬编码进 `.py` 文件（含底部 `### 测试` 桩，必须用 `'示例旗舰店'` 等脱敏占位词）！运行期统一用 `page.downlaod`、`page.httpsend(..., func='httpthissend')` 或 `ck = page.get_cookies()`（`ck.str` / `ck.dic`）动态携带；若请求携带 `__VIEWSTATE`、CSRF Token 或 `localStorage` 令牌，在 `start()` 内按前置步骤实时动态提取。 |
+| **3. 瞬态时间戳与写死租户 ID 清洗** | • 13 位毫秒时间戳（`ts___` / `_t`）→ `int(time.time() * 1000)`；<br/>• 10 位秒级业务起止时间戳 → 起始用 `00:00:00`，**整段导出 `end_date` 带时分秒时统一用 `23:59:59`（勿照抄抓包偶发的 `00:00:00`）**：`int(datetime.strptime(f"{end_date} 23:59:59", "%Y-%m-%d %H:%M:%S").timestamp())`；<br/>• URL/Body 中写死的租户/公司/店铺 ID → 改为从 `ck.dic` 或前置用户信息接口动态获取；<br/>• 写死的查询日期 → 绑定 `start(...)` 入参或分天循环变量 `tem_date`。 |
+| **4. 完整导出列配置与精确 `task_id`** | 导出请求若携带列配置 JSON（如百列 `rpt_config` / `fields`），**必须 100% 原样完整保留，严禁删减或重排**；异步导出轮询必须按本次提交返回的精确 `task_id` 匹配，**严禁无条件取列表首项 `list[0]`**；`add_col` 严格对齐同工程兄弟流程既有审计列（如 `RPA日期`、`店铺名`、`RPA账号`/`RPA店铺ID`），**严禁擅自把筛选条件（如 `'发布时间筛选'`）加进 Excel 污染下游入库表结构**。 |
+| **5. 接口加签参数判定与免签消融验证** | 检查 Query / Header / Body 是否存在疑似加密加签参数（如 `sign`、`a_bogus`、`msToken`、`X-Bogus`、`h5st`、`X-s`、`anti_content` 等），严格按第 3 节规则（先查本地复用 → 否则 1 次同源 `fetch` 消融测试 → 确需签名才留空 `# TODO`）处理。 |
 
-### Step 5：无歧义直出正式模块并接通 `start_execute.py`（条件确认机制）
+### Step 5：从抓包到业务编排的 3 条原生减法铁律 & 粒度判据
+将抓包报文翻译成信鸽代码前，先做“原生减法”与粒度定型，避免写出一身学院派模型口音：
+1. **减法铁律 ① 禁写网关式入参体检**：`start_date`/`end_date`/`account`/`shop_name`/`shop_id` 由上游 `main.py` + `paramItal` 可信传入，严禁在入口开头编写 `.isoformat() !=` 格式反验、`first > last`、`not account`、`isinstance(..., bool)` 等冗余校验；
+2. **减法铁律 ② 按需精简请求链（禁硬塞页面顺带列表查询）**：点击查询再导出时 Network 会同时记录 `list` 和 `export`；**只要导出接口不依赖前置查询返回参数即可导出，直接请求导出接口**（对齐原生 `xhs_order_management.py` / `sycm_goods_product_ranking_day.py`）；仅当导出依赖前置动态参数或用户明确要求查 `total == 0` 跳过时才加查询，且二态工程空数据跳过必须 `return True`（严禁在无 `is None` 分支的二态工程里擅自 `return None`）；
+3. **减法铁律 ③ 禁嵌套 `def` 闭包 & 禁写 `if __name__ == '__main__':`**：严禁在 `start()` 内套娃定义 `def sign_headers(...)` 等闭包函数，严禁写 `if __name__ == '__main__':`；
+4. **按天循环 vs 整段区间一次导出判据**：
+   - **整段一次导出（不拆天）**：明细表自带精确日期/时间列（订单/售后/资金流水/差评明细）或区间汇总口径（自定义区间搜索词），且同工程兄弟流程采用整段导出 → 直接传 `start_date ~ end_date` 一次导出，`execute_tag = f'{account}-{shop_name}-{flow_name}-{start_date}~{end_date}'`；
+   - **按天拆分循环**：导出表无日期列（如商品排行日报，靠补单日 `'RPA日期': "'" + tem_date` 区分）或平台限单日查询 → 统一用 `zbot.date.opt_difference_date` + `opt_increment_datetime`（满足 `RP004-C`），不手搓 `datetime.strptime` + `while`。
+
 抓包分析完毕后，若目标正式模块尚不存在且无导出入口/业务口径歧义，**直接进入代码生成、单文件自检、安全增量接通 `start_execute.py`（只增不改存量块）与全工程联调校验，不中途暂停等确认**；仅当目标指向已有正式 `.py` 文件、空白目录需询问是否初始化骨架、存在互斥业务口径分歧或用户显式要求先看方案时，才先输出 1 次条件确认单等待用户拍板。
 
 ---
 
 ## 3. 接口请求选型与加签参数处理边界（核心铁律）
 
-> **加签处理总原则**：**如果涉及加签，且当前工程的企业 `a*` 包与本地既有模块中没有现成加签方法，绝对不要让 AI 自行去解决、试错绕过或编写加签逻辑！直接留空标注 `# TODO` 让开发者完善，AI 的核心任务是把整个子流程从上到下的完整顺序代码框架无 Bug 地搭起来。**
+> **加签处理总原则**：**同目录既有 `[推荐加签入口]` 优先果断对接复用；无现成加签模块时，先做 1 次同源 `fetch` 免签消融验证（实测免签可直下即产出 0 `# TODO` 成品）；仅实测确需签名且本地无现成实现时，才直接留空标注 `# TODO` 交回开发者完善，严禁 AI 自行逆向前端 JS、套娃写嵌套 `def`、抛 `NotImplementedError` 或退化为脆弱 UI 点击流。**
 
 | 接口类型 | 标准信鸽实现方式（全部在单个 `def start(...)` 内从上至下顺序直写） |
 | :--- | :--- |
-| **1. 常规无加签接口**<br/>（普通 Cookie / 同源会话鉴权） | • **同源 GET 直链文件下载**：先 `page.goto(report_url)`，再调 **`page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)`**（**注意 SDK 原生方法名拼写就是 `downlaod`，严禁写成 `download`！**）；<br/>• **同源 API 请求或带自定义头流式落盘**：调 **`page.httpsend(method='GET'\|'POST', func='httpthissend', url=api_url, header=headers, body=payload, filename=..., timeout=30)`**（或显式带 `timeout=30` 的 `requests.*`）。 |
-| **2. 带加签接口 —— 当前工程已有现成方法**<br/>（`inspect_xinge_env.py` 查到已装 `a*` 企业包或同目录本地模块已提供对应加签函数） | 直接 `import` 现成的企业 `a*` 指令包函数或同目录既有加签模块方法（**严禁擅自新建 `*_utils.py`**），与同工程兄弟流程保持一致。 |
-| **3. 带加签接口 —— 企业包与当前工程无现成方法**<br/>（需平台专属签名，但本地无现成封装） | 1. **严禁 AI 自行解决加签问题**：不尝试不带签名的试错绕过、不逆向前端混淆 JS、不编造假加密函数、**绝不擅自退化为脆弱的页面 UI 元素点击流**；<br/>2. **100% 搭好完整子流程顺序代码框架**：将对齐目标工程的入口签名、网页接管、`page.get_user_agent()`、目录与文件名创建、按日/按段循环、`deter_exe_msg` 幂等判断、真实抓包清洗后的 URL / Headers / Payload 拼装、响应解析与异步任务轮询、下载落盘、`add_excel_col`（不传 `flow_key`，解包 `zd_row_count, zd_gauge_data`）、`data_storage`、`save_msg` 以及底部全注释调试块全部写完整；<br/>3. **签名变量直接留空并标明 `# TODO`**：<br/>`# TODO: 请开发者在此补充 <签名字段名> 加签逻辑`<br/>`sign_val = ''`<br/>（注：若抓包中观察到页面挂载了现成全局签名函数或动态鉴权头，可在交付卡片建议开发者后续用 `page.executescriptV3` / `page.start_listen_request` 复用，但 AI 绝不擅自逆向混淆 JS）<br/>4. 在**三段式交付卡片**中明确指出 `# TODO` 所在行号与字段名，交由开发者补充加签后直接联调。 |
+| **1. 常规无加签接口**<br/>（普通 Cookie / 同源会话鉴权） | • **同源 GET 直链文件下载**：先 `page.goto(report_url)`，再调 **`page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)`**（**注意 SDK 原生方法名拼写就是 `downlaod`，严禁写成 `download`！**）；<br/>• **同源 API 请求或带自定义头流式落盘**：调 **`page.httpsend(method='GET'\|'POST', func='httpthissend', url=api_url, header=headers, body=payload, filename=..., timeout=30)`**（`finally` 配对 `page.web_data.pop('data', None)`；或显式带 `timeout=30` 的 `requests.*`）。 |
+| **2. 带加签接口 —— 当前工程已有现成方法**<br/>（`inspect_xinge_env.py` 查到已装 `a*` 企业包或同目录带 `[推荐加签入口]` 的本地加签模块） | **必须定点只读该 `[推荐加签入口]` 函数定义区段（几十行）并直接 `import` 对接复用**（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post` / `sign_headers_get`，**严禁盲目躺平留 `# TODO`，严禁擅自新建 `*_utils.py`**），与同工程兄弟流程保持一致。 |
+| **3. 疑似带加签参数 —— 企业包与同目录均无现成方法**<br/>（URL/Header 含 `a_bogus` / `msToken` / `sign` 等） | 1. **先做 1 次同源 `fetch` 免签消融验证**：在已接管的同源登录页用 1 次 `evaluate_script` 发起剥离疑似签名参数后的同源 `fetch`（仅核验 HTTP 状态码与 `content-type` / 文件头，**严禁扒前端 `.js` 源码**）。若实测同源会话免签即可直返 HTTP 200 有效文件流（如电商罗盘 `video_list_download`），直接用 `page.httpsend(..., func='httpthissend', filename=file_path)`（`finally` 配对 `page.web_data.pop('data', None)`）或 `page.downlaod` 产出 **0 `# TODO` 可直接运行的成品**；<br/>2. **仅实测确需签名（返回 403/风控错误）时留空 `# TODO`**：严禁逆向前端混淆 JS、编造假加密函数或退化为 UI 点击流；100% 搭好完整子流程顺序框架，签名变量顺序留空并标明 `# TODO`（禁嵌套 `def`、禁抛 `NotImplementedError`）：<br/>`# TODO: 请开发者在此补充 <签名字段名> 加签逻辑`<br/>`sign_val = ''`<br/>3. 在**三段式交付卡片**中明确指出 `# TODO` 所在行号与字段名，交由开发者补充加签后直接联调。 |
 
 ---
 
 ## 4. 新建子流程代码交付自检核对单（v3.0 跨模型硬锁）
 
 落盘正式业务模块 `.py` 后，必须运行 `validate_xinge_flow.py --mode file --json`，只要命中任一 `ERROR`、`MODEL_ACCENT_*`、`MT002_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` 必须当场重写清零（随后安全增量接通 `start_execute.py` 并跑 `--mode project` 联调校验）：
-1. **零模型口音**：严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、`zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)` 与过度 `try...except`；顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`），常规流（`<250` 行）单函数顺写；
-2. **动态对齐入口签名与日志**：入口与日志严格跟随既有工程；空白新工程默认 5 参数 `start` + `GLV_LOG.p().info/warning/error`；
-3. **幂等、文件名与归档标准（`RP004`）**：前置 `deter_exe_msg`（分日 `execute_tag` 顺序 `account-shop_name-flow_name`）+ `folder_create` + `get_file_name`（`{flow_name}` 在前 `{shop_name}` 在后）；
-4. **SDK 原生拼写与避坑**：浏览器直下严格 `page.downlaod(...)`（轮询文件大小 `> 0`），`page.httpsend` 用单数 `header=` 并在 `finally` 清理 `page.web_data.pop('data', None)`，动态 UA 用 `page.get_user_agent()`（禁硬编码 `Chrome/xxx`）；
-5. **补列入库排雷**：`add_excel_col` 严禁无守卫传 `flow_key=flow_name` 与 `end_excel=True`，单日 `'RPA日期'` 加前导 `"'"`，解包 `zd_row_count, zd_gauge_data` 透传 `data_storage(table_row_sum=..., table_head_data=...)`；
-6. **返回契约与无 `if __name__ == '__main__':`**：严禁漏写 `return` 隐式返回 `None`；底部统一写**紧贴 `#` 无空格**的 `### 测试` 调试块（如 `#import global_data`，适配信鸽 IDE 取消注释防 `IndentationError`，测试 `import` 放注释块内防 `MT002`）。
+1. **零模型口音与原生减法**：严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、函数内嵌套 `def` 闭包、业务子流程写 `if __name__ == '__main__':`、开头网关式入参体检、`zipfile.ZipFile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)` 与过度 `try...except`；顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`），常规流（`<250` 行）单函数顺写；
+2. **动态对齐入口签名、日志与 5 锚点里程碑**：入口与日志跟随既有工程（空白目录默认 5 参数 `start` + `GLV_LOG.p()`）；覆盖开跑/幂等跳过、异步提交含 `task_id`、轮询降噪（**禁日志直打未截断 `resp.text`** 防 `MT003`）、文件落盘含字节数、补列入库含总行数，异常带阶段名与 `[:200]` 截断；
+3. **幂等、文件名与归档标准（`RP004`）**：前置 `deter_exe_msg`（`execute_tag` 顺序 `account-shop_name-flow_name`）+ `folder_create` + `get_file_name`（`{flow_name}` 在前 `{shop_name}` 在后）；
+4. **SDK 原生拼写与避坑**：浏览器直下严格 `page.downlaod(...)`（轮询文件大小 `> 0`；若导出接口异常时可能以 HTTP 200 返回 JSON/HTML 错误包，落盘后可用 2 行原生字节头读取 `open(file_path, 'rb').read(64)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError` 防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操），`page.httpsend` 用单数 `header=` 并在 `finally` 清理 `page.web_data.pop('data', None)`，动态 UA 用 `page.get_user_agent()`（禁硬编码 `Chrome/xxx`）；
+5. **补列入库排雷**：`add_excel_col` 严禁无守卫传 `flow_key=flow_name` 与 `end_excel=True`，`add_col` 严格对齐兄弟流程审计列（禁擅自编造筛选条件列污染表结构），`'RPA日期'` 单日与区间值均加前导 `"'"`，解包 `zd_row_count, zd_gauge_data` 透传 `data_storage(table_row_sum=..., table_head_data=...)`；
+6. **返回契约与双模式免 `param` 单测桩**：严禁漏写 `return` 隐式返回 `None`；底部统一写**紧贴 `#` 无空格**的 `### 测试` 双模式免 `param` 调试桩（模式 A `GLV_Z.update(...)` + `save_msg = lambda ...` 零改正文直测下载补列；模式 B 填 `BASE65:` 测完整入库；店铺名/账号必须用 `'示例旗舰店'` 等脱敏占位词，严禁写入真实客户店铺名；测试 `import` 放注释块内防 `MT002`，提交前必须全部重新 `#` 注释）。
