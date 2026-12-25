@@ -53,10 +53,10 @@ python main.py "<param_json>" "<executeId>"
 | 抖音电商罗盘 | `p_compass_` / `compass_` | `p_compass_product_dwn.py` |
 | 京东京准通 | `jzt_` | `jzt_finance.py`、`jzt_trade_summary.py` |
 
-### 2.3 临时文件后缀与 `start_execute.py` 禁改红线
-1. **已指定具体目标 `.py` 路径**：直接写入该文件。
-2. **仅提供目标信鸽应用目录**：在顶层新建 `<应用前缀>_<英文语义>_migration_temp.py`（影刀迁移）或 `<应用前缀>_<英文语义>_create_temp.py`（全新开发），首行三引号 docstring 写明原中文流程名（流程 KEY）。
-3. **严禁自动修改 `start_execute.py`**：由开发者独立单测通过、手动去掉 `_migration_temp` / `_create_temp` 后缀后，按交付卡片第二段代码片段自行挂载至 `start_execute.py`，再用 `/xinge-check` 验收。
+### 2.3 正式模块命名与 `start_execute.py` 安全增量接通规约
+1. **已指定具体目标 `.py` 路径**：直接写入该文件（若该正式文件已存在则先经条件确认单确认）。
+2. **仅提供目标信鸽应用目录**：默认直接新建正式模块 **`<应用前缀>_<英文语义>.py`**（首行三引号 docstring 写明原中文流程名 / 流程 KEY）；仅当用户显式声明“先建临时测试文件 / 暂不挂载”时才加 `_migration_temp.py` / `_create_temp.py` 后缀。
+3. **`start_execute.py` 安全增量接通（只增不改存量块）**：当目标目录已存在 `start_execute.py`（且用户未显式要求暂不挂载）时，定点读取其顶部 `import` 与末尾 1 个标准调度块，**100% 沿用该工程真实的局部变量名、分隔线与调用实参**，只在顶部追加 `import <正式模块名>`、在调度循环末尾追加新块（严禁改动存量块），并立即运行 `validate_xinge_flow.py --mode project` 校验全链路签名与幂等闭环。信鸽 `dete_exec_msg_sub` 后台白名单天然隔离，未在后台 `config.应用流程` 启用该 KEY 时不会误触发。
 
 ### 2.4 本地既有工具 / 加签模块灵活复用（严禁擅自新建 `*_utils.py`）
 - **有则灵活复用**：当 `inspect_xinge_env.py` 识别出目标目录已存在现成的辅助或加签模块时（例如抖店工程的 `dy_sign.py`、`douyin_utils.py`，京准通的 `jzt_http.py`、`jzt_export.py`，淘宝商家后台的 `taobao_utils/`，小红书的 `xhs_utils.py` 等），若其中已有契合当前业务的会话请求、动态签名（如 `get_a_bogus` / `get_x_bogus` / `mtop_request`）、CSRF 提取或补列入库封装，**应直接 `import` 灵活调用**，保持同工程实现口径一致。

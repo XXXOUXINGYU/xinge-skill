@@ -43,13 +43,13 @@ user-invocable: false
 > 2. **单应用内严格限读**：拿到 `locate_and_extract_yingdao.py` / `inspect_xinge_env.py` 摘要后，**严禁在应用目录内做全目录 `grep`/`glob` 或通读多个兄弟 `.py`**；同目录参考兄弟流程**硬上限最多只读 1 个**；
 > 3. **禁翻 `a<19位数字>` 公共包内部源码**：已装公共包的公开函数签名已由 `inspect_xinge_env.py` 自动提取，严禁顺手通读 `a*` 目录源码（仅当脚本提示某陌生企业包未识别出目标函数签名时，才允许定点读取那 1 个 `.py` 的对应函数）。
 
-### 红线 2：无歧义直出，仅高风险/歧义时条件确认（零废话停顿）
+### 红线 2：无歧义直出并接通，仅高风险/歧义时条件确认（零废话停顿）
 
 对于 **`/xinge-migration`** 与 **`/xinge-create`**：
-1. **默认零停顿直出**：由于默认落盘至隔离的 `*_migration_temp.py` / `*_create_temp.py`（或新建 `.py`）且严禁修改 `start_execute.py` 与已有正式文件，**只要最小必填入参齐备且无歧义，完成只读探测/解包/抓包后直接生成代码 → AST 自检返工清零 → 输出三段式交付卡片**，不中途暂停等回复确认。
+1. **默认零停顿直出并安全增量接通**：只要最小必填入参齐备、目标正式 `.py` 文件尚未存在且无业务歧义，完成只读探测/解包/抓包后，**直接生成正式业务模块 `.py` → 单文件 AST 自检清零 → 安全增量接通 `start_execute.py`（只增不改存量块，100% 沿用当前工程真实变量名与实参签名） → 全工程 AST 联调校验通过 → 输出三段式交付卡片**，不中途暂停等回复确认。（信鸽 `dete_exec_msg_sub` 后台白名单天然隔离，未在后台 `config.应用流程` 启用该 KEY 时绝不影响存量老流程。）
 2. **仅以下 3 类场景停留在只读阶段，输出【第五节 · 模板 B：条件确认单】向用户确认 1 次**：
-   - **覆写已有正式文件**：目标路径指向已存在的正式 `.py` 文件；
-   - **需新增额外文件**：全新空白目录需额外初始化四层应用骨架，或影刀迁移需独立迁出百行以上共享加签算法模块；
+   - **覆写已有正式文件**：目标落盘路径指向已存在的正式 `.py` 文件；
+   - **需新增额外独立文件**：全新空白目录需额外初始化四层应用骨架，或影刀迁移需独立迁出百行以上共享加签算法模块；
    - **无法自动决断的歧义或显式先看方案**：中文流程名模糊命中多候选、发现原流程明显口径错漏、或用户主动要求先出方案 / 宿主开启原生 `/plan` 模式。
 
 ### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP（未开调试绝不死磕）& 无现成加签留空 `# TODO`
@@ -57,10 +57,11 @@ user-invocable: false
 1. **抓取接口唯一使用 `chrome-devtools` MCP 接管当前浏览器（未装主动问代装，未开调试绝不死磕）**：严禁使用其他浏览器工具/爬虫脚本，严禁执行命令行另起空白浏览器，**严禁检索或反编译前端打包混淆 JS 源码（Webpack/Vite bundle）猜测接口参数**！若检测到当前客户端未安装 `chrome-devtools` MCP，主动询问用户是否代为安装配置 `--autoConnect` 模式（详见 `references/browser-capture-workflow.md`）；若已安装但连接失败、浏览器版本低于 **Chrome 144**、未在 **`chrome://inspect/#remote-debugging`** 勾选开启或未点击「**允许（Allow）**」，**立即停止重试并清晰提示用户完成操作**，绝不死磕。
 2. **涉及加签且企业包无现成方法时，严禁 AI 自行解决加签问题**：先查 `inspect_xinge_env.py` 扫描出的当前工程已装企业 `a*` 指令包或同目录既有模块，有现成加签方法直接调用；**若均无现成方法，严禁 AI 自行尝试解决、绕过或编写加签代码（更严禁退化为点页面 UI 元素）**，直接将签名变量留空并标注 `# TODO: 请开发者在此补充加签逻辑`，专注把整个子流程单函数从上至下的完整顺序代码框架 100% 搭好交付。
 
-### 红线 4：禁改 `start_execute.py`、禁碰 `a<19位数字>` 企业包、禁擅建 `*_utils.py`
+### 红线 4：`start_execute.py` 只增不改安全接通、禁碰 `a<19位数字>` 企业包、禁擅建 `*_utils.py`
 
-1. **严禁自动修改 `start_execute.py`**（仅在交付卡片输出待粘贴挂载片段）；**严禁修改或嵌套拷贝任何 `a<19位数字>` 企业公共指令集目录**，严禁导入 `a<数字>.a<数字>.*`；**严禁擅自新建 `*_utils.py`** 拆分逻辑，**严禁在信鸽应用内创建或新增 `tests/` 离线 mock 单元测试文件**（目标工程已有的本地工具模块则灵活导入复用；影刀迁移遇到百行以上独立加签算法模块经条件确认后可独立迁出复用）。
-2. **目标落盘命名规范**：用户指定了具体 `.py` 则写入该文件；仅提供目标信鸽目录时，自动跟随既有模块前缀新建 `<应用前缀>_<英文语义>_migration_temp.py` 或 `<应用前缀>_<英文语义>_create_temp.py`。
+1. **`start_execute.py` 安全增量接通铁律**：当目标目录已存在 `start_execute.py`（且用户未显式要求“暂不挂载 / 仅建临时文件”）时，**默认直接安全增量接通 `start_execute.py`**——先定点读顶部 `import` 与末尾 1 个标准调度块，**100% 沿用该工程真实变量名、分隔线与调用实参**，仅在顶部追加 `import <正式模块名>`、在调度循环末尾追加新块，**严禁改动/删除/重排任何存量调度块**，接通后强制追加 `validate_xinge_flow.py --mode project` 联调校验。
+2. **禁碰企业包与禁建冗余文件**：**严禁修改或嵌套拷贝任何 `a<19位数字>` 企业公共指令集目录**，严禁导入 `a<数字>.a<数字>.*`；**严禁擅自新建 `*_utils.py`** 拆分逻辑，**严禁在信鸽应用内创建或新增 `tests/` 离线 mock 单元测试文件**（目标工程已有的本地工具模块则灵活导入复用；影刀迁移遇到百行以上独立加签算法模块经条件确认后可独立迁出复用）。
+3. **目标落盘命名规范**：用户指定了具体 `.py` 则写入该文件；仅提供目标信鸽目录时，默认自动跟随既有模块前缀直接新建正式模块 **`<应用前缀>_<英文语义>.py`**（如 `dy_fund_flow_detail.py`）；仅当用户显式声明“先出临时测试文件 / 暂不挂载”时才加 `_migration_temp.py` / `_create_temp.py` 后缀并跳过挂载。
 
 ---
 
@@ -117,8 +118,8 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
    - 公共包必崩雷：**`add_excel_col(...)` 严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必抛 `AttributeError`，须省略或传 `flow_key=''`）与 `end_excel=True`（必抛 `TypeError`）**；必须解包 `zd_row_count, zd_gauge_data = add_excel_col(...)` 并透传 `data_storage(table_row_sum=zd_row_count, table_head_data=zd_gauge_data)`（`RP004-J/K`）；`get_file_name` 须含 `{flow_name}` 在前、`{shop_name}` 在后（`RP004-I`）；分日 `execute_tag` 须按 `account-shop_name-flow_name-...` 顺序（`RP004-F`）；路径拼接用 `os.path.join`（防 `MT001`）。
 4. **返回契约、底部全注释测试块与强制返工闭环**：
    - `page.goto(...)` 后保留 `time.sleep(3~5)`；临时 `web.open` 放 `try...finally: page.close()`；**业务入口默认返回明确布尔值 `True`/`False`，严禁漏写 `return` 隐式返回 `None`**（仅目标 `start_execute.py` 已具备 `is None` 三态分支时可按契约显式 `return None`）；
-   - **遵循贵司原生习惯：不写 `if __name__ == '__main__':`**，底部统一写全 `#` 注释的 `### 测试` 调试块（所有测试用 `import` 放注释块内）；
-   - 交付前强制运行 `validate_xinge_flow.py --mode file --json`，凡命中任何 `ERROR`、`MODEL_ACCENT_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` **必须当场返工重写直至清零**。
+   - **遵循贵司原生习惯：不写 `if __name__ == '__main__':`**，底部统一写全 `#` 注释的 `### 测试` 调试块（所有测试用 `import` 放注释块内，严禁在顶层留未使用 `import` 踩 `MT002`）；
+   - 交付前强制运行 `validate_xinge_flow.py --mode file --json`，凡命中任何 `ERROR`、`MODEL_ACCENT_*`、`MT002_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` **必须当场返工重写直至清零**；安全增量接通 `start_execute.py` 后紧接着运行 `validate_xinge_flow.py --mode project --xinge "<目标目录>" --json` 验证挂载联调零新增问题。
 
 ### 2. `/xinge-check` 投产前全链路审计与客户端门禁预判要点
 纯只读运行 `validate_xinge_flow.py --mode project --xinge "<信鸽应用目录>"`（或 `--mode file`），采用 **“新严老宽”双档分级**：动态反推任意合法入口名与局部 `save_msg` 包装函数、零误报豁免存量历史习惯，同时前置输出 **「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（含 `RP002`、`RP003` `shop_unique_tag`、`RP004`、`PY001/002/006/008`、`SC002` 与 SDK 必崩雷）。
@@ -142,39 +143,25 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 - **待确认事项**：<1~2 行明确列出需用户拍板的点，例如：是否覆写已有正式文件 / 是否一并初始化应用骨架或独立迁出加签模块 / 多候选流程择一>
 - **拟执行概要**：<2~3 行单 `start()` 顺序直写步骤概要>
 
-回复**确认**（或告知你的选择）后我将立即生成代码并完成静态合规自检（不会修改 `start_execute.py`）。
+回复**确认**（或告知你的选择）后我将立即生成代码、安全增量接通 `start_execute.py` 并完成双模静态合规自检。
 ```
 
-### 模板 C：紧凑三段式交付卡片模板（自检 `0 ERROR, 0 WARN` 后输出）
+### 模板 C：紧凑三段式交付卡片模板（单文件自检 + 全工程挂载校验通过后输出）
 
 ````markdown
-### ① 落盘路径与单测提示
-- **已生成文件**：`<目标落盘完整路径>`（已对齐目标工程入口签名并通过 `validate_xinge_flow.py --mode file` 静态合规自检）
-- **单文件调试**：底部已预置全 `#` 注释的 `### 测试` 脱敏调试块（遵循贵司不写 `if __name__ == '__main__':` 风格）；单测前请先在**信鸽客户端 IDE 刷新项目文件树**确认新文件已加载，取消注释填入后台调试参数即可独立运行。
-- **顺序化与自动加固摘要**：<1~2 行说明单 `start()` 顺序拍平、动态替换抓包时间戳/租户 ID、`timeout` 与 `'RPA日期'` 单引号加固；若含待补加签 `# TODO` 明确指出行号与联调入口。>
+### ① 落盘路径与 `start_execute.py` 接通摘要
+- **已生成正式模块**：`<目标正式模块完整路径>`（已对齐目标工程入口签名并通过 `validate_xinge_flow.py --mode file` 静态合规自检，`0 ERROR, 0 WARN`）
+- **已安全增量接通 `start_execute.py`**：已在顶部新增 `import <正式模块名>`，并在 `start_execute.py` 第 `L<起>~L<止>` 末尾追加调度块（精确挂载流程 KEY：`curr_process='<流程中文KEY>'`，存量调度块零改动，已通过 `--mode project` 联调校验）
+  *（注：若用户显式要求暂不挂载或目标为空白无 `start_execute.py` 目录，则在此改为标注“未改 `start_execute.py`”并按当前工程真实变量名给出挂载片段。）*
+- **实现与自动加固摘要**：<1~2 行说明复用本地工具/顺序拍平、动态替换抓包时间戳与租户 ID、轮询与下载加固；若含待补加签 `# TODO` 请在此**加粗标出行号**，提醒补齐加签后再于后台开启该流程 KEY。>
 
-### ② 待粘贴的 `start_execute.py` 挂载代码片段
-单测通过后去掉 `_migration_temp` / `_create_temp` 后缀，将以下对齐当前工程调用签名的片段手动粘贴至 `start_execute.py`，随后运行 `/xinge-check <信鸽应用目录>` 投产验收：
-
-```python
-import <正式模块名>
-
-#=================================<流程中文KEY>==============================================
-result = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='<流程中文KEY>')
-zd_opt_key = result['zd_opt_key']
-if result['zd_opt_result'] == False:
-    GLV_LOG.p().info(f'{account}-开始执行-{zd_opt_key}')
-    result = <正式模块名>.start(<对齐当前工程start_execute的实际实参列表>)
-    if result == True:
-        save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
-    else:
-        _zd_result = False
-else:
-    GLV_LOG.p().info(f'{account}-未配置或已执行-{zd_opt_key}，当前跳过')
-```
+### ② IDE 刷新与双模式调试提示
+- **刷新 IDE 文件树**：请先在**信鸽客户端 IDE 刷新项目文件树**，确认新 `.py` 模块与 `start_execute.py` 变更均已被识别（确保同步上传云端）。
+- **单文件调试**：模块底部已预置全 `#` 注释的 `### 测试` 脱敏调试块（遵循贵司不写 `if __name__ == '__main__':` 风格），取消注释填入后台调试参数即可独立单测。
+- **端到端联调**：在信鸽后台 `config.应用流程` 填入 `<流程中文KEY>` 后，即可直接通过 `main.py` → `start_execute.py` 完整跑通。
 
 ### ③ 信鸽后台与环境核对清单
-- **账号流程开关（`config.应用流程`）**：确认已添加 `<流程中文KEY>`。
+- **账号流程开关（`config.应用流程`）**：确认已添加 `<流程中文KEY>`（与 `start_execute.py` 中 `curr_process` 100% 一致；未配置前后台白名单默认跳过，不影响存量流程）。
 - **入库与观远 BI 配置（`info.otherData`）**：核对 `<流程中文KEY>` 表配置与 `<流程中文KEY>_unique` 观远 24 位 `dsId`。
 - **依赖与联调核对**：<注明无额外 `pip` 依赖，或列出新增第三方包及待开发者补充加签 `# TODO` 联调项>。
 ````

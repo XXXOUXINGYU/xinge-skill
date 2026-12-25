@@ -992,6 +992,7 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
         "naming_convention": {
             "prefix_counts": dict(prefix_counter),
             "inferred_prefixes": inferred_prefixes,
+            "recommended_formal_filename": f"{recommended_prefix}<english_semantic>.py",
             "recommended_migration_temp": f"{recommended_prefix}<english_semantic>_migration_temp.py",
             "recommended_create_temp": f"{recommended_prefix}<english_semantic>_create_temp.py",
         },
@@ -1039,7 +1040,8 @@ def _render_markdown(data: Dict[str, Any]) -> str:
     else:
         lines.append("- **既有业务子流程前缀统计**：暂无既有业务子流程前缀，建议按平台/业务模块语义命名（如 `r_`、`p_`、`dy_`、`taobao_`、`sycm_`、`jzt_`）")
     lines.append(
-        f"- **未指定文件名时的默认落盘建议**：迁移用 `{nc['recommended_migration_temp']}`，新建用 `{nc['recommended_create_temp']}`"
+        f"- **未指定文件名时的默认落盘建议**：直接生成正式模块 `{nc['recommended_formal_filename']}` 并安全增量接通 `start_execute.py`"
+        f"（仅用户显式要求“先出临时文件/暂不挂载”时用 `{nc['recommended_migration_temp']}` / `{nc['recommended_create_temp']}`）"
     )
     ec = se.get("entry_convention") or {}
     if ec:
@@ -1108,7 +1110,7 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                 lines.append("  - （常量/内部封装模块，无顶层公开函数）")
     lines.append("")
 
-    lines.append("## 4. `start_execute.py` 调度挂载现状（只读参考，严禁自动修改）")
+    lines.append("## 4. `start_execute.py` 调度挂载现状（默认增量接通目标，只增不改存量块）")
     if not se["exists"]:
         lines.append("- 当前目录不存在 `start_execute.py`。")
     elif se.get("parse_error"):
@@ -1122,7 +1124,7 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                 f"- **`start_execute.py` 引用的本地辅助工具模块**：{', '.join(f'`{m}`' for m in se['helper_imported_modules'])}"
             )
         if se["mounted_processes"]:
-            lines.append("- **已注册流程中文 KEY 清单（注意防重名）**：")
+            lines.append("- **已注册流程中文 KEY 清单（注意命名规律对齐与防重名）**：")
             for mp in se["mounted_processes"]:
                 if len(mp["expanded_keys"]) > 1 or mp["expanded_keys"][0] != mp["key"]:
                     exp_str = ", ".join(f"`{k}`" for k in mp["expanded_keys"])
@@ -1136,6 +1138,13 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             lines.append("- **业务子流程调度签名**：")
             for fc in se["flow_calls"]:
                 lines.append(f"  - [L{fc['line']}] `{fc['call_signature']}`（共 {fc['arg_count']} 个实参）")
+            last_line = max(fc["line"] for fc in se["flow_calls"])
+            ref_start = max(1, last_line - 10)
+            ref_end = last_line + 14
+            lines.append(
+                f"- **安全增量挂载锚点提示**：接通 `start_execute.py` 前，只需定点读取顶部 `import` 区（L1~L25）与末尾调度块（`L{ref_start}~L{ref_end}`），"
+                "100% 沿用该工程真实的局部变量名、分隔线与实参写法在末尾追加新块，严禁改动存量调度块。"
+            )
     lines.append("")
 
     lines.append("## 5. 已安装的公共指令集 (`_tools.json` & 顶层 `a*`)")

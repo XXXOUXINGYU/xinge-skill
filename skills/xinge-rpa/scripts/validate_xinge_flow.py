@@ -5,7 +5,7 @@
 仅使用 Python 3.8+ 标准库，坚持“新严老宽”双档分级：
 - `--mode file`（AI 新生成/迁移的 `*_temp.py` 强门禁）：
   1. 跨模型去口音硬锁（`MODEL_ACCENT_*`）：拦截类型注解/`typing`/`from __future__ import annotations`、`zipfile` 验 `.xlsx`/`NamedTemporaryFile`/密集 `isinstance(..., bool)`/冗余 `class`、过度 `try...except`、以及 `<250` 行流拆碎 `_xxx` 函数与顶层常量堆砌；
-  2. 客户端官方审查（`v1.0.30`）`critical`/`major` 规则前置：`RP004`（`execute_tag` 顺序、`get_file_name` 顺序、`add_excel_col` + `data_storage` 双返透传）、`PY001/002/006/008`、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`SC002` 硬编码 Chrome UA、`MT001` 单反斜杠路径拼接；
+  2. 客户端官方审查（`v1.0.30`）`critical`/`major` 规则前置：`RP004`（`execute_tag` 顺序、`get_file_name` 顺序、`add_excel_col` + `data_storage` 双返透传）、`PY001/002/006/008`、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`SC002` 硬编码 Chrome UA、`MT001` 单反斜杠路径拼接、`MT002` 顶层未使用导入；
   3. 公共包与 `zbot` SDK 必崩地雷拦截：`page.download` 拼写错、`add_excel_col(flow_key=非空无守卫)`、`add_excel_col(end_excel=True)`、`wait_element(wait=1)` 漏传 `waitType=1`；
   4. 遵循贵司原生习惯：不强制要求写 `if __name__ == '__main__':`（保持底部全 `#` 注释块），但严禁模块顶层未注释的执行调用。
 - `--mode project`（投产前全链路审计）：
@@ -1656,8 +1656,46 @@ def validate_single_flow_file(
                             )
                             break
 
+    # 5d-2) MT002（仅新代码严格档）：顶层未使用的 import（常见于为底部注释测试块多写的 GLV_Z / global_data / paramItal）
+    if strict_new_flow and role == "flow":
+        top_imported_bindings: List[Tuple[str, int, str]] = []  # (local_name, lineno, import_desc)
+        for st in tree.body:
+            if isinstance(st, ast.Import):
+                for al in st.names:
+                    if al.name == "*":
+                        continue
+                    local_name = al.asname or al.name.split(".")[0]
+                    top_imported_bindings.append((local_name, st.lineno, f"import {al.name}" + (f" as {al.asname}" if al.asname else "")))
+            elif isinstance(st, ast.ImportFrom):
+                if st.module == "__future__":
+                    continue
+                for al in st.names:
+                    if al.name == "*":
+                        continue
+                    local_name = al.asname or al.name
+                    top_imported_bindings.append((local_name, st.lineno, f"from {st.module or ''} import {al.name}" + (f" as {al.asname}" if al.asname else "")))
+        if top_imported_bindings:
+            used_names: Set[str] = set()
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                    used_names.add(n.id)
+            seen_unused: Set[Tuple[str, int]] = set()
+            for local_name, lineno, imp_desc in top_imported_bindings:
+                if local_name not in used_names and (local_name, lineno) not in seen_unused:
+                    seen_unused.add((local_name, lineno))
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "MT002_UNUSED_TOP_IMPORT",
+                            f_label,
+                            lineno,
+                            f"[客户端 MT002] 顶层导入 `{local_name}`（`{imp_desc}`）在正文未被使用；若仅用于底部注释调试块，请移入注释块内",
+                        )
+                    )
+
+    for node in ast.walk(tree):
         # 5e) 字符串常量敏感词、硬编码 Chrome UA（SC002）与抓包硬编码检查
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
             sval = node.value
             lineno = getattr(node, "lineno", 1)
             if "PRIVATE KEY" in sval:

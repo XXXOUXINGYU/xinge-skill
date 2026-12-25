@@ -1,6 +1,6 @@
 '''
 信鸽 RPA 子流程统一调度与异常重试入口
-注意：AI 生成 *_temp.py 子流程阶段严禁自动修改本文件；请开发者单测通过并去掉 _temp 后缀后手动挂载。
+注意：新增业务子流程时采用安全增量挂载（只在顶部追加 import、在调度循环末尾追加新块，严禁改动存量调度块），并运行 validate_xinge_flow.py --mode project 联调校验。
 '''
 from zbot.by import GLV_Z, GLV_LOG
 from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg

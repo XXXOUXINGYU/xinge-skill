@@ -80,8 +80,8 @@
 | **4. 完整导出列配置与精确 `task_id`** | 导出请求若携带列配置 JSON（如百列 `rpt_config` / `fields`），**必须 100% 原样完整保留，严禁删减或重排**；异步导出轮询必须按本次提交返回的精确 `task_id` 匹配，**严禁无条件取列表首项 `list[0]`**。 |
 | **5. 接口加签参数判定** | 检查 Query / Header / Body 是否存在加密加签参数（如 `sign`、`a_bogus`、`X-Bogus`、`h5st`、`X-s`、`anti_content` 等），严格按第 3 节规则处理。 |
 
-### Step 5：无歧义直出 `*_create_temp.py`（条件确认机制）
-抓包分析完毕后，若落盘目标为新建隔离临时文件（`*_create_temp.py`）且无导出入口/业务口径歧义，**直接进入代码生成与 AST 静态自检，不中途暂停等确认**；仅当目标指向已有正式 `.py` 文件、空白目录需询问是否初始化骨架、存在互斥业务口径分歧或用户显式要求先看方案时，才先输出 1 次条件确认单等待用户拍板。
+### Step 5：无歧义直出正式模块并接通 `start_execute.py`（条件确认机制）
+抓包分析完毕后，若目标正式模块尚不存在且无导出入口/业务口径歧义，**直接进入代码生成、单文件自检、安全增量接通 `start_execute.py`（只增不改存量块）与全工程联调校验，不中途暂停等确认**；仅当目标指向已有正式 `.py` 文件、空白目录需询问是否初始化骨架、存在互斥业务口径分歧或用户显式要求先看方案时，才先输出 1 次条件确认单等待用户拍板。
 
 ---
 
@@ -99,7 +99,7 @@
 
 ## 4. 新建子流程代码交付自检核对单（v3.0 跨模型硬锁）
 
-落盘 `*_create_temp.py` 后，必须运行 `validate_xinge_flow.py --mode file --json`，只要命中任一 `ERROR`、`MODEL_ACCENT_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` 必须当场重写清零：
+落盘正式业务模块 `.py` 后，必须运行 `validate_xinge_flow.py --mode file --json`，只要命中任一 `ERROR`、`MODEL_ACCENT_*`、`MT002_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` 必须当场重写清零（随后安全增量接通 `start_execute.py` 并跑 `--mode project` 联调校验）：
 1. **零模型口音**：严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、`zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)` 与过度 `try...except`；顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`），常规流（`<250` 行）单函数顺写；
 2. **动态对齐入口签名与日志**：入口与日志严格跟随既有工程；空白新工程默认 5 参数 `start` + `GLV_LOG.p().info/warning/error`；
 3. **幂等、文件名与归档标准（`RP004`）**：前置 `deter_exe_msg`（分日 `execute_tag` 顺序 `account-shop_name-flow_name`）+ `folder_create` + `get_file_name`（`{flow_name}` 在前 `{shop_name}` 在后）；

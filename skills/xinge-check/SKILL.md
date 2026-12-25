@@ -7,7 +7,7 @@ description: >-
 
 # `/xinge-check` — 信鸽 RPA 投产前全链路合规 & 客户端官方审查门禁前置验收规约（v3.0）
 
-当开发者完成子流程单文件实测、去掉 `_migration_temp` / `_create_temp` 后缀并将调度片段粘贴进 `start_execute.py` 后，本命令用于一键执行投产前全链路静态合规与防呆检查。
+当子流程完成开发/迁移并接通 `start_execute.py` 后，本命令用于一键执行投产前全链路静态合规、客户端官方审查门禁预判与防呆检查。
 
 ---
 
@@ -74,7 +74,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode file --path "<待检�
      - `[WARN]` 存量项目自动豁免 `if __name__ == '__main__':`、多函数历史习惯与纯 DB 运维脚本，只提示未清理的 `*_temp.py` / 未挂载业务流。
   2. **信鸽客户端官方审查（`v1.0.30`）门禁前置与 SDK 必崩雷拦截**：
      - **`RP002` / `RP003`（项目级门禁预判）**：`main.py` 调 `global_data.config(pm)` + `paramItal(glv=GLV_Z)`、`global_data.py` 调 `zbot.log.init_log(pm)`、`start_execute.py` 定义必填参数与 **`shop_unique_tag`**（防止命名成 `shop_tag` 触发客户端一票否决）；
-     - **`RP004` / `PY001~008` / `SC002` / `MT001`**：分日 `execute_tag` 顺序（`account-shop_name-flow_name`）、`get_file_name` 顺序（`{flow_name}` 在前 `{shop_name}` 在后）、`add_excel_col` 双返解包 + `data_storage(table_row_sum, table_head_data)` 透传、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`PY001` 异常名拼错、`PY002` 静默吞错、`PY006` 裸比较语句、`PY008` 同名函数重定义、`SC002` 硬编码 Chrome UA、`MT001` 反斜杠路径拼接；
+     - **`RP004` / `PY001~008` / `SC002` / `MT001~002`**：分日 `execute_tag` 顺序（`account-shop_name-flow_name`）、`get_file_name` 顺序（`{flow_name}` 在前 `{shop_name}` 在后）、`add_excel_col` 双返解包 + `data_storage(table_row_sum, table_head_data)` 透传、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`PY001` 异常名拼错、`PY002` 静默吞错、`PY006` 裸比较语句、`PY008` 同名函数重定义、`SC002` 硬编码 Chrome UA、`MT001` 反斜杠路径拼接、`MT002` 顶层未使用导入（新文件强检）；
      - **SDK / 公共包必崩雷**：`page.download` 拼写错误（原生 **`page.downlaod`**）、`add_excel_col(..., flow_key=非空无守卫)`、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、模块顶层未注释的执行调用。
   3. **跨模型去口音风格审计（仅 `--mode file` 及未转正 `*_temp.py` 强检，不误伤存量工程）**：
      - `[ERROR]` `MODEL_ACCENT_TYPE_ANNOTATIONS`（拦截 `typing` / `from __future__ import annotations` / 参数与返回值类型注解）与 `MODEL_ACCENT_DEFENSIVE_BLOAT`（拦截 `zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、业务子流程建 `class`）；

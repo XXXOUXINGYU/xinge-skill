@@ -238,3 +238,6 @@ if "成功" in resp_text:
    - 若源流程调用了任意平台的签名/加密扩展，且 `inspect_xinge_env.py` 探测确认目标信鸽工程的企业 `a*` 包与同目录本地模块中均无现成对应方法时：
    - **严禁 AI 自行尝试解决、试错绕过或编写加签算法，更严禁擅自把接口流程退化为脆弱的 UI 元素点击流**！
    - 必须把除签名计算外的 **100% 子流程顺序代码框架**（入口签名、日期循环、幂等判断、真实请求 URL/Headers/Payload、响应解析与轮询、`page.downlaod`/`httpsend` 落盘、`'RPA日期': "'" + ...` 增列、`data_storage`、`save_msg`、底部注释测试块）完整搭好，仅将签名变量留空并标记 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，在交付卡片提示开发者完善该 TODO 即可。
+5. **异步导出历史轮询与 OSS/CDN 外部直链下载避坑（来自实测案例）**：
+   - **轮询列表必须先匹配 `download_id` 再判状态**：部分老影刀流程在遍历 `downloadItemList` 时误将 `if item['status'] != 'SUCCESS': break` 写在 `download_id` 比对之前，一旦列表第 0 条是他人刚触发的进行中任务就会提前 `break` 导致死等超时；迁移时必须优化为**先 `if item.get('download_id') != down_id: continue` 锁定本任务，再判 `FAIL` 立即抛错、`SUCCESS` 退出**（若同目录工具已有健壮封装如 `douyin_utils.download_export_task` 则优先直接复用）。
+   - **OSS/CDN 临时签名直链优先走 `page.downlaod`**：源影刀通过 `downloadFileFromId` 等接口换取临时直链并用浏览器另存为落盘时，若直链为第三方 OSS/CDN 域名，优先采用 **`page.downlaod(url=down_url, path=zd_directory, file_name=zd_file_name)` + 文件落盘轮询 + CSV/xlsx 标准化**（由浏览器按域自动隔离 Cookie），**避免直接把带平台主域 `Cookie` 的 `requests.get` 封装（如仅针对同域接口的 `download_excel_with_session`）拿来下外部 OSS 链接**。
