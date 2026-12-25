@@ -90,7 +90,7 @@ python main.py "<param_json>" "<executeId>"
      - 默认采用二态布尔返回 **`True` / `False`**；
      - 仅当目标工程 `start_execute.py` 明确存在 `elif result is None:` / `elif result is not None:` 三态分支时，方可在“非执行日（如非每月 1 号）/ 空数据暂缓”路径显式 `return None`（并加注释说明）。
    - **空表 / 0 数据 3 类标准语义**：① 正常空数据 → 跳过上传、回写 `save_msg` 并 `return True`；② 当日未产出/待重跑 → 跳过上传、不写 `save_msg` 并 `return False`；③ 非执行日暂缓 → 仅三态工程显式 `return None`（注：影刀迁移严禁擅自添加源流程没有的空表拦截）。
-   - **底部调试块遵循贵司原生习惯**：**不写 `if __name__ == '__main__':`**，底部统一用全 `#` 注释的 `### 测试` 调试块（所有测试用 `import` 一并注释在块内）。
+   - **底部调试块遵循贵司原生习惯与信鸽 IDE 适配**：**不写 `if __name__ == '__main__':`**，底部统一用全 `#` 注释的 `### 测试` 调试块，且**必须紧贴 `#` 不留空格**（如 `#import global_data`、`#global_data.config(['main.py'])`——信鸽客户端 IDE 取消注释仅删 `#` 不删空格，带空格会触发 `IndentationError`）；同时将 `paramItal` 标注为“仅测入库/幂等时启用，仅测下载落盘可跳过”，所有测试用 `import` 一并注释在块内防 `MT002`。
 
 ### 3.2 动态入口签名与日志风格对齐
 
@@ -205,13 +205,14 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试（本地调试时取消注释，提交前保持全注释，不写 if __name__ == '__main__'）
-# import global_data
-# from a8509353705923231744.param_module import paramItal
-# global_data.config(['main.py'])
-# paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
-# _ok = start('2026-01-01', '2026-01-01', 'demo_account', '示例旗舰店', '新版_商品排行_日')
-# GLV_LOG.p().info(f'单文件调试结果: {_ok}')
+### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
+#import global_data
+#global_data.config(['main.py'])
+### 仅测下载落盘与补列可跳过下方 paramItal（并临时注释 data_storage/save_msg）；测完整入库/幂等时再启用：
+#from a8509353705923231744.param_module import paramItal
+#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+#_ok = start('2026-01-01', '2026-01-01', 'demo_account', '示例旗舰店', '新版_商品排行_日')
+#GLV_LOG.p().info(f'单文件调试结果: {_ok}')
 ```
 
 ### 3.4 信鸽客户端官方审查（`v1.0.30`）零踩雷速查清单
@@ -286,13 +287,13 @@ def start(start_date, end_date, account, shop_name, flow_name):
 2. **显式 HTTP `timeout`**：凡使用 `requests.get/post/request/head`，必须显式传入 `timeout=30`（大文件下载 `timeout=120`）。
 3. **临时 `web.open(...)` 强制 `try...finally: temp_page.close()`**：子流程内临时新开的标签页必须在 `finally` 中关闭；而 `web.get_current_page()` 主登录页归 `main.py` 托管，子流程内严禁关闭。
 4. **异步导出精确 `task_id` 匹配 & 清除抓包硬编码**：严禁盲取导出列表首项 `datas[0]`；彻底清除抓包残留的写死 10~13 位时间戳（`ts___` / `_t` → `int(time.time() * 1000)`）和写死客户公司/店铺 ID（如 `owner_co_id=10000001` → 从 `ck.dic` 动态读取）。
-5. **末尾固定全注释脱敏单测块**：每个子流程底部固定附带 `### 测试` + `if __name__ == '__main__':` 全注释调试入口 + `pass`，账号、店铺名与 `BASE65:` 一律使用安全脱敏占位符。
+5. **末尾固定全注释脱敏单测块（紧贴 `#` 无空格）**：每个子流程底部固定附带全 `#` 注释的 `### 测试` 调试块（不写 `if __name__ == '__main__':`，紧贴 `#` 不留空格以适配信鸽 IDE 取消注释；标注 `paramItal` 仅测入库/幂等时启用），账号、店铺名与 `BASE65:` 一律使用安全脱敏占位符。
 
 ---
 
 ## 6. `start_execute.py` 标准挂载代码片段（自适应签名）
 
-开发者单测通过并将 `*_temp.py` 重命名为正式模块 `<module>.py` 后，在 `start_execute.py` 顶部 `import <module>`，并在重试循环内粘贴与当前工程 `start_execute.py` 实参一致的调度块（以下以标准 5 参数 / 抖店 7 参数为例）：
+生成正式模块 `<module>.py` 后，按当前工程 `start_execute.py` 真实上下文变量与调用实参安全增量挂载（顶部追加 `import <module>`，末尾追加调度块，以下以标准 5 参数 / 抖店 7 参数为例）：
 
 ```python
             # ================================= <序号>、<流程中文KEY> =================================

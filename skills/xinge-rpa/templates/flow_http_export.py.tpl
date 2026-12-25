@@ -162,17 +162,11 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试（本地独立调试时取消下方注释并填入信鸽后台调试参数，提交前保持全注释）
-# import global_data
-# from a8509353705923231744.param_module import paramItal
-# global_data.config(['main.py'])
-# _debug_param = 'BASE65:<替换为信鸽后台调试参数>'
-# paramItal(glv=GLV_Z, param=_debug_param)
-# _ok = start(
-#     start_date='2026-03-01',
-#     end_date='2026-03-01',
-#     account='demo_account',
-#     shop_name='示例旗舰店',
-#     flow_name='示例平台-报表模块-HTTP数据导出'
-# )
-# GLV_LOG.p().info(f'单文件调试执行结果: {_ok}')
+### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
+#import global_data
+#global_data.config(['main.py'])
+### 仅测下载落盘与补列可跳过下方 paramItal（并临时注释 data_storage/save_msg）；测完整入库/幂等时再启用：
+#from a8509353705923231744.param_module import paramItal
+#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+#_ok = start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-HTTP数据导出')
+#GLV_LOG.p().info(f'单文件调试结果: {_ok}')

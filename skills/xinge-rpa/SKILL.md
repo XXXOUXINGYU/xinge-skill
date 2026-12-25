@@ -118,7 +118,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
    - 公共包必崩雷：**`add_excel_col(...)` 严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必抛 `AttributeError`，须省略或传 `flow_key=''`）与 `end_excel=True`（必抛 `TypeError`）**；必须解包 `zd_row_count, zd_gauge_data = add_excel_col(...)` 并透传 `data_storage(table_row_sum=zd_row_count, table_head_data=zd_gauge_data)`（`RP004-J/K`）；`get_file_name` 须含 `{flow_name}` 在前、`{shop_name}` 在后（`RP004-I`）；分日 `execute_tag` 须按 `account-shop_name-flow_name-...` 顺序（`RP004-F`）；路径拼接用 `os.path.join`（防 `MT001`）。
 4. **返回契约、底部全注释测试块与强制返工闭环**：
    - `page.goto(...)` 后保留 `time.sleep(3~5)`；临时 `web.open` 放 `try...finally: page.close()`；**业务入口默认返回明确布尔值 `True`/`False`，严禁漏写 `return` 隐式返回 `None`**（仅目标 `start_execute.py` 已具备 `is None` 三态分支时可按契约显式 `return None`）；
-   - **遵循贵司原生习惯：不写 `if __name__ == '__main__':`**，底部统一写全 `#` 注释的 `### 测试` 调试块（所有测试用 `import` 放注释块内，严禁在顶层留未使用 `import` 踩 `MT002`）；
+   - **遵循贵司原生习惯：不写 `if __name__ == '__main__':`**，底部统一写全 `#` 注释且**紧贴 `#` 无空格**的 `### 测试` 调试块（如 `#import global_data`，适配信鸽 IDE 取消注释不留前导空格防 `IndentationError`；标注 `paramItal` 仅测入库/幂等时启用，测试用 `import` 全放注释块内防 `MT002`）；
    - 交付前强制运行 `validate_xinge_flow.py --mode file --json`，凡命中任何 `ERROR`、`MODEL_ACCENT_*`、`MT002_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` **必须当场返工重写直至清零**；安全增量接通 `start_execute.py` 后紧接着运行 `validate_xinge_flow.py --mode project --xinge "<目标目录>" --json` 验证挂载联调零新增问题。
 
 ### 2. `/xinge-check` 投产前全链路审计与客户端门禁预判要点
@@ -157,7 +157,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 
 ### ② IDE 刷新与双模式调试提示
 - **刷新 IDE 文件树**：请先在**信鸽客户端 IDE 刷新项目文件树**，确认新 `.py` 模块与 `start_execute.py` 变更均已被识别（确保同步上传云端）。
-- **单文件调试**：模块底部已预置全 `#` 注释的 `### 测试` 脱敏调试块（遵循贵司不写 `if __name__ == '__main__':` 风格），取消注释填入后台调试参数即可独立单测。
+- **单文件调试**：模块底部已预置紧贴 `#` 无空格的 `### 测试` 脱敏调试块（适配信鸽 IDE 取消注释不报缩进错，不写 `if __name__ == '__main__':`）；仅测下载落盘与补列可直接跳过 `paramItal`（并临时注释 `data_storage`/`save_msg`），测完整入库/幂等时再填入后台调试参数运行。
 - **端到端联调**：在信鸽后台 `config.应用流程` 填入 `<流程中文KEY>` 后，即可直接通过 `main.py` → `start_execute.py` 完整跑通。
 
 ### ③ 信鸽后台与环境核对清单

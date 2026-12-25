@@ -105,4 +105,4 @@
 3. **幂等、文件名与归档标准（`RP004`）**：前置 `deter_exe_msg`（分日 `execute_tag` 顺序 `account-shop_name-flow_name`）+ `folder_create` + `get_file_name`（`{flow_name}` 在前 `{shop_name}` 在后）；
 4. **SDK 原生拼写与避坑**：浏览器直下严格 `page.downlaod(...)`（轮询文件大小 `> 0`），`page.httpsend` 用单数 `header=` 并在 `finally` 清理 `page.web_data.pop('data', None)`，动态 UA 用 `page.get_user_agent()`（禁硬编码 `Chrome/xxx`）；
 5. **补列入库排雷**：`add_excel_col` 严禁无守卫传 `flow_key=flow_name` 与 `end_excel=True`，单日 `'RPA日期'` 加前导 `"'"`，解包 `zd_row_count, zd_gauge_data` 透传 `data_storage(table_row_sum=..., table_head_data=...)`；
-6. **返回契约与无 `if __name__ == '__main__':`**：严禁漏写 `return` 隐式返回 `None`；底部统一写全 `#` 注释的 `### 测试` 调试块（测试 `import` 放注释块内防 `MT002`）。
+6. **返回契约与无 `if __name__ == '__main__':`**：严禁漏写 `return` 隐式返回 `None`；底部统一写**紧贴 `#` 无空格**的 `### 测试` 调试块（如 `#import global_data`，适配信鸽 IDE 取消注释防 `IndentationError`，测试 `import` 放注释块内防 `MT002`）。

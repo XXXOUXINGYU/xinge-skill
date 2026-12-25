@@ -115,7 +115,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
        - 浏览器原生直下拼写固定为 **`page.downlaod(url=..., path=..., file_name=...)`**（异步写盘须轮询文件存在且大小 `> 0`）；同源发包用 `page.httpsend(..., func='httpthissend')`（调后 `page.web_data.pop('data', None)` 防字典污染）；JS 返回值用 `page.executescriptV3(...)`；`wait_element` 等消失必传 **`waitType=1`**；动态 UA 用 **`page.get_user_agent()`**（禁硬编码 `Chrome/xxx` 防 `SC002`）；
        - **`add_excel_col(...)` 严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必崩，须省略或传 `flow_key=''`）与 `end_excel=True`**；必须双解包 `zd_row_count, zd_gauge_data = add_excel_col(...)` 并透传 `data_storage(table_row_sum=zd_row_count, table_head_data=zd_gauge_data)`（`RP004-J/K`）；`get_file_name` 须含 `{flow_name}` 在前 `{shop_name}` 在后（`RP004-I`）；分日 `execute_tag` 严格按 `account-shop_name-flow_name-...` 顺序（`RP004-F`）；路径拼装用 `os.path.join`（防 `MT001`）；
        - `page.goto(...)` 后保留 `time.sleep(3~5)`；**业务入口默认返回明确布尔值 `True` / `False`，严禁漏写 `return` 隐式返回 `None`**（仅目标 `start_execute.py` 存在 `is None` 三态分支时可按工程契约显式 `return None`）；
-    4. **资源保护、幂等补列入库与贵司原生全注释测试块**：动态化时间戳 `int(time.time() * 1000)` 与租户标识；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 置于 `try...finally: page.close()`；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**（单日值）、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；**不写 `if __name__ == '__main__':`**，底部统一写全 `#` 注释且变量名自洽的 `### 测试` 脱敏调试块（调试用 `import` 放注释块内）。
+    4. **资源保护、幂等补列入库与贵司原生紧贴 `#` 无空格测试块**：动态化时间戳 `int(time.time() * 1000)` 与租户标识；`requests.*` 显式传 `timeout=30`/`120`；临时 `web.open(...)` 置于 `try...finally: page.close()`；严守 `deter_exe_msg == True` 跳过、`folder_create`、`get_file_name`、**`'RPA日期': "'" + target_date` 前导英文单引号**（单日值）、`data_storage(..., file_ident=f'{flow_name}_unique')`、`save_msg`；**不写 `if __name__ == '__main__':`**，底部统一写**紧贴 `#` 无空格**的 `### 测试` 脱敏调试块（如 `#import global_data`，适配信鸽 IDE 取消注释仅删 `#` 防 `IndentationError`；标注 `paramItal` 仅测入库/幂等时启用，调试用 `import` 放注释块内防 `MT002`）。
 - **Step 5 · 单文件 AST 自检、安全增量接通 `start_execute.py` 与全工程联调校验**：
   1. 运行 `validate_xinge_flow.py --mode file --path "<生成的.py>" --json`；**只要输出含任何 `[ERROR]`、`MODEL_ACCENT_*`、`MT002_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*`，必须立刻就地返工重写并重跑直至清零**。
   2. 若目标目录存在 `start_execute.py` 且用户未显式要求“暂不挂载 / 仅建临时文件”：按 `inspect_xinge_env.py` 给出的参考行号定点读取 `start_execute.py` 顶部 `import` 区与末尾 1 个标准调度块，**只增不改存量块**地追加 `import <正式模块名>` 与末尾调度块（100% 沿用该工程真实变量名与实参签名，精确对齐 `curr_process` 流程中文 KEY）。
@@ -211,13 +211,14 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试（本地独立调试时取消注释，提交前保持全注释，不写 if __name__ == '__main__'）
-# import global_data
-# from a8509353705923231744.param_module import paramItal
-# global_data.config(['main.py'])
-# paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
-# _ok = start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-报表中文名')
-# GLV_LOG.p().info(f'单文件调试结果: {_ok}')
+### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
+#import global_data
+#global_data.config(['main.py'])
+### 仅测下载落盘与补列可跳过下方 paramItal（并临时注释 data_storage/save_msg）；测完整入库/幂等时再启用：
+#from a8509353705923231744.param_module import paramItal
+#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+#_ok = start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-报表中文名')
+#GLV_LOG.p().info(f'单文件调试结果: {_ok}')
 ```
 
 ---
@@ -261,7 +262,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 ### ② IDE 刷新与双模式调试提示
 - **刷新 IDE 文件树**：请先在**信鸽客户端 IDE 刷新项目文件树**，确认新 `.py` 文件与 `start_execute.py` 变更已被加载（确保正常同步上传云端）。
-- **单文件调试**：模块底部已预置全 `#` 注释的 `### 测试` 脱敏调试块（遵循贵司不写 `if __name__ == '__main__':` 风格），取消注释填入后台调试参数即可独立运行。
+- **单文件调试**：模块底部已预置紧贴 `#` 无空格的 `### 测试` 脱敏调试块（适配信鸽 IDE 取消注释不报缩进错，不写 `if __name__ == '__main__':`）；仅测下载落盘与补列可直接跳过 `paramItal`（并临时注释 `data_storage`/`save_msg`），测完整入库/幂等时再填入后台调试参数运行。
 - **端到端联调**：在信鸽后台 `config.应用流程` 填入 `<流程中文KEY>` 后，即可直接从 `main.py` → `start_execute.py` 端到端跑通。
 
 ### ③ 信鸽后台与环境核对清单
