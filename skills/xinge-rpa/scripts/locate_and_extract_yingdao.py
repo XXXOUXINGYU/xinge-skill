@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""影刀 RPA 子流程定点定位与无损 AST 解包工具（v2.0）。
+"""影刀 RPA 子流程定点定位与无损 AST 解包工具（v3.0）。
 
 仅使用 Python 3.8+ 标准库，面向单子流程定点提取：
 1. 支持 `--file <processN.py>` 或 `--project <影刀目录> --name "<中文子流程名>"` 定点切入，绝不全盘盲扫无关流程；
-2. 深度解析 Python AST，提取出入参契约、全局变量读写、紧凑业务步骤摘要、语义陷阱与信鸽 v2.0 迁移映射提示；
+2. 深度解析 Python AST，提取出入参契约、全局变量读写、紧凑业务步骤摘要、语义陷阱与信鸽 v3.0 迁移映射提示；
 3. 自动递归追踪同应用辅助子流程（`xbot_visual.process.run(process="processM")`，带防环保护与调用频次统计：单次调用提示按选项A直接拍平内联）；
 4. 自动追踪同应用自定义 Python 模块与魔法指令（`invoke_module(module="moduleN" | "magic_activities.xxx", function=...)`），提取目标函数签名、注释与核心源码；
 5. 定点反解 `xbot_extensions` 扩展指令（兼容缺失 `xbot_extensions/` 目录的导出工程，自动回退提取 `_block` 中文积木名并附带信鸽指令映射提示）；
@@ -66,19 +66,32 @@ _KNOWN_EXTENSION_PACKAGES: Dict[str, str] = {
 }
 
 
-def _infer_xinge_extension_hint(activity_code: str, instruction_name: str, sub_target: str) -> str:
+def _infer_xinge_extension_hint(
+    activity_code: str,
+    instruction_name: str,
+    sub_target: str,
+    has_local_source: bool = False,
+) -> str:
     """根据扩展包代码与中文积木名推断信鸽侧等价指令集或标准写法提示。"""
     label = f"{instruction_name} {sub_target}".lower()
     if activity_code == "activity_1fb702bb" or "h5st" in label:
-        return "信鸽等价映射：`a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)`（纵道京东流程指令集，依赖浏览器态 `window.PSign.sign`）"
+        return (
+            "平台加签指令（H5ST）：1) 先查目标信鸽工程（已装 `a8787762173989027840` 时直接复用 `a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)` 或同目录既有 `*_sign.py`），有则直接复用绝不重复搬运；"
+            "2) 仅目标工程缺失时首次无损迁出源影刀实现（`.js` 资源直接用文件命令原样拷贝至 `resources/`，严禁读取或改写 `.js` 内容）；3) 仅源端缺源码时留空 `# TODO`"
+        )
     if "anti_content" in label or "anti_info" in label:
         return "信鸽等价映射：`a8744590730164502528.get_anti_info.{anti_info, anti_info_v3, anti_info_yx_v3}`（拼多多流程指令集）"
     if activity_code == "activity_4d679685" or any(
         k in label for k in ("a-bogus", "a_bogus", "x-bogus", "x_bogus", "_token", "_lid", "ttwid", "加签")
     ):
+        if has_local_source:
+            return (
+                "平台加签/令牌指令（源影刀含完整实现）：1) 先查目标信鸽工程顶层 `a*` 包或同目录本地模块（如 `generate_auth_lid`/`dy_sign.py`），**有则直接 `import` 复用，严禁重复搬运**；"
+                "2) 仅当目标工程无现成封装时，首次按源影刀模块与资源（见 `source_file` 与 `local_assets`）无损迁出 1 份供全应用共享：Python 包装统一落为 `dy_sign.py`（其余平台 `<平台前缀>_sign.py`，函数内延迟 `import execjs` 并设 `execjs.get()._tempfile = True`），**`.js` 资源必须直接用系统文件复制命令原样拷贝至 `resources/<原文件名>`（严禁读取全文或改写 `.js` 内任何代码）**，绝不倒退为 `# TODO`！"
+            )
         return (
-            "平台加签/令牌指令：1) 用 `inspect_xinge_env.py` 检查目标工程已装企业 `a*` 包或同目录本地模块是否有现成方法，有则直接复用；"
-            "2) 若无现成加签方法，严禁 AI 自行尝试解决加签或退化为 UI 点击，直接留空变量标注 `# TODO: 请开发者补充加签逻辑` 并搭齐完整顺序子流程框架"
+            "平台加签/令牌指令：1) 先查目标信鸽工程顶层 `a*` 包或同目录本地模块是否有现成封装，有则直接复用；"
+            "2) 若源影刀未附带 `xbot_extensions/` 源码且目标工程也无现成实现，严禁 AI 盲猜编造算法或退化为 UI 点击，留空变量标注 `# TODO: 请开发者补充加签逻辑` 并搭齐完整顺序框架"
         )
     if "cookie" in label:
         return "信鸽等价映射：`ck = page.get_cookies()`（取 `ck.str` 字符串或 `ck.dic` 字典）"
@@ -726,10 +739,18 @@ class ExtensionMetadataResolver:
 
         cache_key = (activity_code, sub_target)
         if cache_key not in self._flow_io_cache:
-            self._flow_io_cache[cache_key] = self._inspect_ext_source(pkg_dir / f"{sub_target}.py")
+            self._flow_io_cache[cache_key] = self._inspect_ext_source(pkg_dir / f"{sub_target}.py", pkg_dir)
 
         io_meta = self._flow_io_cache[cache_key]
-        migration_hint = _infer_xinge_extension_hint(activity_code, flow_cn_name, sub_target)
+        src_file = str(pkg_dir / f"{sub_target}.py") if (pkg_dir / f"{sub_target}.py").is_file() else None
+        local_assets = {
+            "invoked_modules": io_meta.get("invoked_modules", []),
+            "resource_files": io_meta.get("resource_files", []),
+        }
+        has_local_source = bool(src_file or local_assets["invoked_modules"] or local_assets["resource_files"])
+        migration_hint = _infer_xinge_extension_hint(
+            activity_code, flow_cn_name, sub_target, has_local_source=has_local_source
+        )
         return {
             "activity_code": activity_code,
             "package_name": pkg_cn_name,
@@ -738,7 +759,8 @@ class ExtensionMetadataResolver:
             "instruction_name": flow_cn_name,
             "kind": flow_kind,
             "metadata_source": "xbot_extensions/package.json" if has_pkg_json else "_block_fallback",
-            "source_file": str(pkg_dir / f"{sub_target}.py") if (pkg_dir / f"{sub_target}.py").is_file() else None,
+            "source_file": src_file,
+            "local_assets": local_assets,
             "declared_inputs": io_meta.get("inputs", []),
             "declared_outputs": io_meta.get("outputs", []),
             "external_dependencies": ext_deps,
@@ -746,31 +768,77 @@ class ExtensionMetadataResolver:
         }
 
     @staticmethod
-    def _inspect_ext_source(py_path: Path) -> Dict[str, Any]:
-        """定点解析单个扩展子流程源码的 `args.get(...)` 入参与 `args[...] = ...` 出参。"""
+    def _inspect_ext_source(py_path: Path, pkg_dir: Optional[Path] = None) -> Dict[str, Any]:
+        """定点解析单个扩展子流程源码的出入参，以及内部引用的同包 Python 模块与 resources 资源文件。"""
         if not py_path.is_file():
-            return {"inputs": [], "outputs": []}
+            return {"inputs": [], "outputs": [], "invoked_modules": [], "resource_files": []}
         try:
             tree = _parse_ast_quiet(py_path.read_text(encoding="utf-8-sig"), filename=str(py_path))
         except Exception:
-            return {"inputs": [], "outputs": []}
+            return {"inputs": [], "outputs": [], "invoked_modules": [], "resource_files": []}
 
+        base_dir = pkg_dir or py_path.parent
         inputs: List[str] = []
         outputs: List[str] = []
+        invoked_modules: List[Dict[str, str]] = []
+        resource_files: List[Dict[str, Any]] = []
+        seen_mods: Set[Tuple[str, str]] = set()
+        seen_res: Set[str] = set()
+
         for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "args"
-                and node.func.attr == "get"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-            ):
-                k = node.args[0].value
-                if k not in inputs:
-                    inputs.append(k)
+            if isinstance(node, ast.Call):
+                call_name = _get_dotted_name(node.func)
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "args"
+                    and node.func.attr == "get"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                ):
+                    k = node.args[0].value
+                    if k not in inputs:
+                        inputs.append(k)
+                elif call_name == "xbot_visual.process.invoke_module":
+                    kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+                    mod_node = kw_map.get("module")
+                    fn_node = kw_map.get("function")
+                    mod_name = mod_node.value if isinstance(mod_node, ast.Constant) and isinstance(mod_node.value, str) else ""
+                    fn_name = fn_node.value if isinstance(fn_node, ast.Constant) and isinstance(fn_node.value, str) else ""
+                    if mod_name and (mod_name, fn_name) not in seen_mods:
+                        seen_mods.add((mod_name, fn_name))
+                        rel_parts = [p for p in mod_name.strip().lstrip(".").split(".") if p]
+                        cand = base_dir.joinpath(*rel_parts).with_suffix(".py")
+                        if not cand.is_file():
+                            cand_init = base_dir.joinpath(*rel_parts, "__init__.py")
+                            if cand_init.is_file():
+                                cand = cand_init
+                        invoked_modules.append(
+                            {
+                                "module": mod_name,
+                                "function": fn_name,
+                                "file_path": str(cand) if cand.is_file() else "",
+                            }
+                        )
+                elif call_name == "xbot_visual.resourcesfile.get_resourcesfile_path":
+                    kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+                    fn_arg = kw_map.get("file_name") or (node.args[0] if node.args else None)
+                    res_name = fn_arg.value if isinstance(fn_arg, ast.Constant) and isinstance(fn_arg.value, str) else ""
+                    if res_name and res_name not in seen_res:
+                        seen_res.add(res_name)
+                        cand_res = base_dir / "resources" / res_name
+                        if not cand_res.is_file():
+                            cand_alt = base_dir / res_name
+                            if cand_alt.is_file():
+                                cand_res = cand_alt
+                        resource_files.append(
+                            {
+                                "file_name": res_name,
+                                "file_path": str(cand_res) if cand_res.is_file() else "",
+                                "byte_size": cand_res.stat().st_size if cand_res.is_file() else 0,
+                            }
+                        )
             elif (
                 isinstance(node, ast.Assign)
                 and any(
@@ -786,7 +854,12 @@ class ExtensionMetadataResolver:
                         if isinstance(slc, ast.Constant) and isinstance(slc.value, str):
                             if slc.value not in outputs:
                                 outputs.append(slc.value)
-        return {"inputs": inputs, "outputs": outputs}
+        return {
+            "inputs": inputs,
+            "outputs": outputs,
+            "invoked_modules": invoked_modules,
+            "resource_files": resource_files,
+        }
 
 
 def _format_py_func_signature(fn: ast.FunctionDef) -> str:
@@ -1652,6 +1725,7 @@ def _parse_yingdao_flow(
                     "declared_outputs": ext_info["declared_outputs"],
                     "external_dependencies": ext_info["external_dependencies"],
                     "source_file": ext_info["source_file"],
+                    "local_assets": ext_info.get("local_assets", {}),
                 }
                 extension_calls.append(ext_record)
                 for tv in target_vars:
@@ -1754,6 +1828,7 @@ def _parse_yingdao_flow(
                     "declared_outputs": ext_info["declared_outputs"],
                     "external_dependencies": ext_info["external_dependencies"],
                     "source_file": ext_info["source_file"],
+                    "local_assets": ext_info.get("local_assets", {}),
                 }
             )
             _record_step(
@@ -2033,6 +2108,8 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
     antibot_signals: List[str] = []
     custom_mod_labels: List[str] = []
 
+    antibot_source_assets: List[str] = []
+
     def _collect(flow_obj: Dict[str, Any], active_names: Set[str]) -> None:
         nonlocal has_send_by_web, has_save_to_file_web, has_js_exec, has_fallback_ext
         if flow_obj.get("js_executions"):
@@ -2056,6 +2133,16 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
                 sig_lbl = f"{ec['activity_code']}.{ec['target']}({ec['instruction_name']})"
                 if sig_lbl not in antibot_signals:
                     antibot_signals.append(sig_lbl)
+                la = ec.get("local_assets") or {}
+                for im in la.get("invoked_modules") or []:
+                    fp = im.get("file_path") or im.get("module")
+                    desc = f"{fp}:{im.get('function')}" if im.get("function") else str(fp)
+                    if desc and desc not in antibot_source_assets:
+                        antibot_source_assets.append(desc)
+                for rf in la.get("resource_files") or []:
+                    rp = rf.get("file_path") or rf.get("file_name")
+                    if rp and rp not in antibot_source_assets:
+                        antibot_source_assets.append(str(rp))
         for cm in flow_obj.get("custom_module_calls", []):
             lbl = f"{cm['module']}.{cm['function']}"
             if lbl not in custom_mod_labels:
@@ -2076,7 +2163,7 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
             sc["total_call_count"] = cnt
             if cnt == 1:
                 sc["inline_strategy"] = (
-                    "[v2.0 选项A] 全流程仅调用 1 次：迁移时请按执行顺序将该子流程逻辑直接拍平内联至 `start()` 对应步骤，"
+                    "[v3.0 选项A] 全流程仅调用 1 次：迁移时请按执行顺序将该子流程逻辑直接拍平内联至 `start()` 对应步骤，"
                     "切勿拆分为单次调用的独立 `_私有函数`"
                 )
             else:
@@ -2095,10 +2182,16 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
             "扩展包目录缺省降级：当前影刀导出目录未包含 `xbot_extensions/`，工具已自动从调用点 `_block` 提取中文积木名及完整出入参映射。"
         )
     if antibot_signals:
+        asset_note = (
+            f"（已定位源影刀加签实现/资源：{', '.join(f'`{a}`' for a in antibot_source_assets[:6])}）"
+            if antibot_source_assets
+            else ""
+        )
         hints.append(
-            f"检测到接口加签特征（{', '.join(f'`{s}`' for s in antibot_signals[:5])}）："
-            "1) 用 `inspect_xinge_env.py` 检查目标信鸽工程顶层已装企业 `a*` 包及同目录本地模块是否有现成加签方法，有则直接导入调用；"
-            "2) 若无现成加签方法，严禁 AI 自行解决或试错绕过加签（更严禁退化为 UI 点击导出），直接留空签名参数标注 `# TODO` 交给开发者完善，专注搭好完整单函数顺序子流程框架！"
+            f"检测到接口加签特征（{', '.join(f'`{s}`' for s in antibot_signals[:5])}）{asset_note}："
+            "1) **先查信鸽目标工程**：优先用 `inspect_xinge_env.py` 复用目标工程顶层企业 `a*` 包或同目录本地模块（如 `dy_sign.py`），**已有则直接 `import` 复用，严禁重复搬运**；"
+            "2) **仅目标工程确实缺失时首次无损迁出 1 份**（见上方路径或 `extension_calls[].local_assets` / `custom_module_calls`）：Python 包装统一落为 `<平台前缀>_sign.py`（抖店/罗盘用 `dy_sign.py`，延迟 `import execjs` 且设 `execjs.get()._tempfile = True`，仅清理 Python 包装内调试样例），**`.js` 资源文件必须直接用文件拷贝命令原样复制到 `resources/<原文件名>`（严禁读取或改写大体积/混淆 `.js` 内容）**，确保原影刀能跑通的加签迁移后继续可运行，严禁倒退为 `# TODO`；"
+            "3) 仅当目标工程无封装且源影刀缺失源码/资源或闭源不可得时，才严禁盲猜编造或退化 UI，留空签名参数标注 `# TODO` 并搭齐 100% 顺序框架！"
         )
     if has_send_by_web:
         dl_extra = "；其中 `save_to_file=True` 的浏览器上下文文件下载可映射为 `page.httpsend(..., filename=file_path)` 或 `page.downlaod(...)`（拼写为 `downlaod`，异步写盘需轮询文件大小 > 0）" if has_save_to_file_web else ""
@@ -2112,7 +2205,7 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
     single_subs = [p for p, c in proc_counts.items() if c == 1]
     if single_subs:
         hints.append(
-            f"单次辅助子流程拍平（{', '.join(f'`{p}`' for p in single_subs)} 均仅调用 1 次）：遵循信鸽 v2.0 单函数顺序式规范，按业务步骤直接拍平内联进 `def start(...)`，勿拆多个单次 `_xxx` 私有函数。"
+            f"单次辅助子流程拍平（{', '.join(f'`{p}`' for p in single_subs)} 均仅调用 1 次）：遵循信鸽 v3.0 单函数顺序式规范，按业务步骤直接拍平内联进 `def start(...)`，勿拆多个单次 `_xxx` 私有函数。"
         )
     if custom_mod_labels:
         hints.append(
@@ -2431,6 +2524,21 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
             )
             lines.append(f"  - 调用入参：`{json.dumps(ec['call_inputs'], ensure_ascii=False)}`")
             lines.append(f"  - 调用出参：`{ec['call_outputs']}` → `{ec['assigned_vars']}`")
+            if ec.get("source_file"):
+                lines.append(f"  - 扩展子流程源码：`{ec['source_file']}`")
+            la = ec.get("local_assets") or {}
+            if la.get("invoked_modules"):
+                mod_parts = [
+                    f"`{m['file_path'] or m['module']}` (`{m['function']}`)"
+                    for m in la["invoked_modules"]
+                ]
+                lines.append(f"  - 扩展内部调用模块：{', '.join(mod_parts)}")
+            if la.get("resource_files"):
+                res_parts = [
+                    f"`{r['file_path'] or r['file_name']}` ({r.get('byte_size', 0):,} bytes)"
+                    for r in la["resource_files"]
+                ]
+                lines.append(f"  - 扩展同包资源文件：{', '.join(res_parts)}（仅目标工程缺失时直接用文件命令原样复制到 `resources/`，严禁读取或改写 `.js` 内容）")
             if ec.get("xinge_migration_hint"):
                 lines.append(f"  - 信鸽映射指引：{ec['xinge_migration_hint']}")
             if ec["external_dependencies"]:

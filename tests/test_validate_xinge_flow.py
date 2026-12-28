@@ -1,0 +1,514 @@
+# -*- coding: utf-8 -*-
+"""`validate_xinge_flow.py` 单文件与项目级规则正反例 + R6/R5 零误报 + CLI 烟雾测试。"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "skills" / "xinge-rpa" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import validate_xinge_flow as vf  # noqa: E402
+
+
+VALID_BASE_FLOW = '''"""
+示例平台-报表-单测基准流程
+"""
+import os
+import time
+import zbot.date
+from zbot.zweb import zweb
+from zbot.by import GLV_Z, GLV_LOG, DateOptType, DateOptMode
+from a8509353705923231744.tool.Tools import get_file_name
+from a8509353705923231744.create_folder import folder_create
+from a8509353705923231744.excel_module import add_excel_col
+from a8509353705923231744.data_module import data_storage
+from a8509353705923231744.message_module import deter_exe_msg, save_msg
+
+web = zweb()
+
+
+def start(start_date, end_date, account, shop_name, flow_name):
+    _zd_flow_result = True
+    page = web.get_current_page()
+    page.goto('https://example.com/report')
+    time.sleep(3)
+    zd_directory = folder_create(
+        directory=GLV_Z['_glv_directory'], date=end_date, data_platform='示例平台', data_module='报表'
+    )
+    days = zbot.date.opt_difference_date(start_date, end_date)
+    for lp_day in range(days + 1):
+        tem_date = zbot.date.opt_increment_datetime(
+            date_str=start_date, duration=lp_day, type=DateOptType.ADD, mode=DateOptMode.DAY
+        )
+        execute_tag = f'{account}-{shop_name}-{flow_name}-{tem_date}'
+        if deter_exe_msg(glv=GLV_Z, sign=execute_tag, uni_ident='是') == True:
+            continue
+        zd_file_name = get_file_name(
+            start_date=tem_date, end_date=tem_date, file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'
+        )
+        file_path = os.path.join(zd_directory, zd_file_name)
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)
+        add_col = {'RPA日期': "'" + tem_date, '店铺名': shop_name, 'RPA账号': account}
+        zd_row_count, zd_gauge_data = add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z)
+        data_storage(
+            glv=GLV_Z,
+            file_path=file_path,
+            file_ident=f'{flow_name}_unique',
+            table_row_sum=zd_row_count,
+            table_head_data=zd_gauge_data,
+        )
+        save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)
+        GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')
+    return _zd_flow_result
+'''
+
+
+VALID_MAIN_PY = '''"""主入口"""
+import sys
+import global_data
+import start_execute
+from zbot.by import GLV_Z
+from a8509353705923231744.param_module import paramItal
+
+
+def main(args):
+    paramItal(glv=GLV_Z, param=args)
+    start_execute.start('acc', '示例旗舰店', '全部', '示例报表')
+
+
+if __name__ == '__main__':
+    pm = sys.argv
+    global_data.config(pm)
+    main(pm[1])
+'''
+
+VALID_GLOBAL_DATA_PY = '''"""全局配置"""
+import zbot.log
+from zbot.by import GLV_Z
+
+
+def config(pm=None):
+    zbot.log.init_log(pm if pm is not None else [])
+    GLV_Z.setdefault('_glv_directory', r'C:\\RPA下载')
+'''
+
+
+def _codes(diags, level=None):
+    return {d.code for d in diags if level is None or d.level == level}
+
+
+class TestValidateSingleFlowFile(unittest.TestCase):
+    """单文件 AST 规则正反例与 R6/R5 零误报测试。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_and_validate(self, name, code):
+        p = self.tmp_dir / name
+        p.write_text(code, encoding="utf-8")
+        return vf.validate_single_flow_file(p)
+
+    def test_valid_base_flow_zero_error_zero_warn(self):
+        diags = self._write_and_validate("p_base_ok.py", VALID_BASE_FLOW)
+        self.assertEqual(diags, [], f"期望零问题，实际：{diags}")
+
+    def test_model_accent_type_annotations_pos_neg(self):
+        bad = VALID_BASE_FLOW.replace(
+            "def start(start_date, end_date, account, shop_name, flow_name):",
+            "def start(start_date: str, end_date: str, account: str, shop_name: str, flow_name: str) -> bool:",
+        )
+        self.assertIn("MODEL_ACCENT_TYPE_ANNOTATIONS", _codes(self._write_and_validate("p_type_bad.py", bad), "ERROR"))
+        self.assertNotIn("MODEL_ACCENT_TYPE_ANNOTATIONS", _codes(self._write_and_validate("p_type_ok.py", VALID_BASE_FLOW)))
+
+    def test_model_accent_defensive_bloat_zipfile_xlsx_vs_real_zip(self):
+        bad_xlsx = VALID_BASE_FLOW.replace(
+            "import os\n",
+            "import os\nimport zipfile\n",
+        ).replace(
+            "add_col = ",
+            "with zipfile.ZipFile(file_path, 'r') as zf:\n            _ = zf.namelist()\n        add_col = ",
+        )
+        self.assertIn("MODEL_ACCENT_DEFENSIVE_BLOAT", _codes(self._write_and_validate("p_zip_xlsx.py", bad_xlsx), "ERROR"))
+
+        ok_zip = VALID_BASE_FLOW.replace(
+            "import os\n",
+            "import os\nimport zipfile\n",
+        ).replace(
+            "file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'",
+            "file_name=f'示例平台-{flow_name}-{shop_name}.zip'",
+        ).replace(
+            "add_col = ",
+            "with zipfile.ZipFile(file_path, 'r') as zf:\n            zf.extractall(zd_directory)\n        add_col = ",
+        )
+        self.assertNotIn("MODEL_ACCENT_DEFENSIVE_BLOAT", _codes(self._write_and_validate("p_real_zip.py", ok_zip)))
+
+    def test_model_accent_nested_def_and_main_guard_and_input_validation(self):
+        nested = VALID_BASE_FLOW.replace(
+            "_zd_flow_result = True",
+            "_zd_flow_result = True\n    def _inner():\n        return 1\n    _ = _inner()",
+        )
+        self.assertIn("MODEL_ACCENT_NESTED_DEF", _codes(self._write_and_validate("p_nested.py", nested), "ERROR"))
+
+        main_guard = VALID_BASE_FLOW + "\nif __name__ == '__main__':\n    start('2026-01-01', '2026-01-01', 'a', 'b', 'c')\n"
+        self.assertIn("MODEL_ACCENT_MAIN_GUARD", _codes(self._write_and_validate("p_main.py", main_guard), "ERROR"))
+
+        input_val = VALID_BASE_FLOW.replace(
+            "_zd_flow_result = True",
+            "_zd_flow_result = True\n    if not account or not shop_name:\n        raise ValueError('bad input')",
+        )
+        self.assertIn("MODEL_ACCENT_INPUT_VALIDATION", _codes(self._write_and_validate("p_input_val.py", input_val), "WARN"))
+
+    def test_mt002_unused_import_and_mt003_verbose_log_and_sc002_sec_ch_ua(self):
+        unused = "import json\n" + VALID_BASE_FLOW
+        self.assertIn("MT002_UNUSED_TOP_IMPORT", _codes(self._write_and_validate("p_mt002.py", unused), "ERROR"))
+
+        verbose = VALID_BASE_FLOW.replace(
+            "import os\n",
+            "import os\nimport requests\n",
+        ).replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            "resp = requests.get(f'https://example.com/export?d={tem_date}', timeout=30)\n        GLV_LOG.p().info(f'resp={resp.text}')",
+        )
+        self.assertIn("MT003_VERBOSE_RESPONSE_LOG", _codes(self._write_and_validate("p_mt003_bad.py", verbose), "WARN"))
+
+        sliced = verbose.replace("resp.text", "resp.text[:200]")
+        self.assertNotIn("MT003_VERBOSE_RESPONSE_LOG", _codes(self._write_and_validate("p_mt003_ok.py", sliced)))
+
+        sec_ch = VALID_BASE_FLOW.replace(
+            "_zd_flow_result = True",
+            "_zd_flow_result = True\n    _hdr = {'sec-ch-ua': '\"Chromium\";v=\"124\"'}\n    _ = _hdr",
+        )
+        self.assertIn("SC002_HARDCODED_SEC_CH_UA", _codes(self._write_and_validate("p_sc002.py", sec_ch), "WARN"))
+
+    def test_silent_data_loss_rules_pos_neg(self):
+        # UNSAFE_GLV_DATE_OBJ_LOOP
+        glv_loop = VALID_BASE_FLOW.replace(
+            "days = zbot.date.opt_difference_date(start_date, end_date)\n    for lp_day in range(days + 1):\n        tem_date = zbot.date.opt_increment_datetime(\n            date_str=start_date, duration=lp_day, type=DateOptType.ADD, mode=DateOptMode.DAY\n        )",
+            "for d_item in GLV_Z['_glv_日期对象']:\n        tem_date = d_item[0]",
+        ).replace("import zbot.date\n", "").replace(", DateOptType, DateOptMode", "")
+        self.assertIn("UNSAFE_GLV_DATE_OBJ_LOOP", _codes(self._write_and_validate("p_glv_loop.py", glv_loop), "ERROR"))
+
+        # END_DATE_MIDNIGHT_TRUNCATION
+        midnight_bad = VALID_BASE_FLOW.replace(
+            "_zd_flow_result = True",
+            "_zd_flow_result = True\n    end_ts_str = f'{end_date} 00:00:00'\n    _ = end_ts_str",
+        )
+        self.assertIn("END_DATE_MIDNIGHT_TRUNCATION", _codes(self._write_and_validate("p_mid_bad.py", midnight_bad), "ERROR"))
+        midnight_ok = midnight_bad.replace("00:00:00", "23:59:59")
+        self.assertNotIn("END_DATE_MIDNIGHT_TRUNCATION", _codes(self._write_and_validate("p_mid_ok.py", midnight_ok)))
+
+        # DAILY_EXEC_TAG_MISSING_DATE
+        tag_bad = VALID_BASE_FLOW.replace(
+            "execute_tag = f'{account}-{shop_name}-{flow_name}-{tem_date}'",
+            "execute_tag = f'{account}-{shop_name}-{flow_name}'",
+        )
+        self.assertIn("DAILY_EXEC_TAG_MISSING_DATE", _codes(self._write_and_validate("p_tag_bad.py", tag_bad), "ERROR"))
+
+        # ADD_COL_SCHEMA_DRIFT (单文件筛选维度列)
+        drift_bad = VALID_BASE_FLOW.replace(
+            "add_col = {'RPA日期': \"'\" + tem_date, '店铺名': shop_name, 'RPA账号': account}",
+            "add_col = {'RPA日期': \"'\" + tem_date, '店铺名': shop_name, 'RPA账号': account, '发布时间筛选': start_date}",
+        )
+        self.assertIn("ADD_COL_SCHEMA_DRIFT", _codes(self._write_and_validate("p_drift_bad.py", drift_bad), "WARN"))
+
+        # HTTPSEND_MISSING_WEBDATA_POP
+        httpsend_bad = VALID_BASE_FLOW.replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            "page.httpsend(method='GET', func='httpthissend', url=f'https://example.com/export?d={tem_date}', filename=file_path, timeout=60)",
+        )
+        self.assertIn("HTTPSEND_MISSING_WEBDATA_POP", _codes(self._write_and_validate("p_httpsend_bad.py", httpsend_bad), "WARN"))
+
+    def test_sdk_landmines_and_implicit_none_and_toplevel_call(self):
+        typo = VALID_BASE_FLOW.replace("page.downlaod(", "page.download(")
+        self.assertIn("ZWEB_DOWNLOAD_TYPO", _codes(self._write_and_validate("p_typo.py", typo), "ERROR"))
+
+        flow_key_bad = VALID_BASE_FLOW.replace(
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z)",
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z, flow_key=flow_name)",
+        )
+        self.assertIn("ADD_EXCEL_COL_FLOW_KEY_RISK", _codes(self._write_and_validate("p_fk.py", flow_key_bad), "ERROR"))
+
+        end_excel_bad = VALID_BASE_FLOW.replace(
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z)",
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z, end_excel=True)",
+        )
+        self.assertIn("ADD_EXCEL_COL_END_EXCEL_BUG", _codes(self._write_and_validate("p_ee.py", end_excel_bad), "ERROR"))
+
+        no_ret = VALID_BASE_FLOW.replace("    return _zd_flow_result\n", "")
+        self.assertIn("FLOW_IMPLICIT_NONE_RETURN", _codes(self._write_and_validate("p_noret.py", no_ret), "ERROR"))
+
+        top_call = VALID_BASE_FLOW + "\nstart('2026-01-01', '2026-01-01', 'demo', '示例旗舰店', '测试')\n"
+        self.assertIn("UNGUARDED_TOPLEVEL_CALL", _codes(self._write_and_validate("p_topcall.py", top_call), "ERROR"))
+
+        # DATE_DOUBLE_NEGATIVE_MINUS 正反例
+        neg_minus_bad = VALID_BASE_FLOW.replace(
+            "_zd_flow_result = True",
+            "_zd_flow_result = True\n    _d0 = zbot.date.opt_increment_datetime(date_str=end_date, duration=-29, type=DateOptType.MINUS, mode=DateOptMode.DAY)\n    _ = _d0",
+        )
+        self.assertIn("DATE_DOUBLE_NEGATIVE_MINUS", _codes(self._write_and_validate("p_neg_minus_bad.py", neg_minus_bad), "ERROR"))
+        neg_minus_ok = neg_minus_bad.replace("duration=-29", "duration=29")
+        self.assertNotIn("DATE_DOUBLE_NEGATIVE_MINUS", _codes(self._write_and_validate("p_neg_minus_ok.py", neg_minus_ok)))
+
+        # ZWEB_EXECUTESCRIPT_RETURN_V3 正反例
+        exec_bad = VALID_BASE_FLOW.replace(
+            "_zd_flow_result = True",
+            "_zd_flow_result = True\n    _tok = page.executescript('return localStorage.getItem(\"msToken\");')\n    _ = _tok",
+        )
+        self.assertIn("ZWEB_EXECUTESCRIPT_RETURN_V3", _codes(self._write_and_validate("p_exec_bad.py", exec_bad), "WARN"))
+        exec_ok = exec_bad.replace("page.executescript(", "page.executescriptV3(")
+        self.assertNotIn("ZWEB_EXECUTESCRIPT_RETURN_V3", _codes(self._write_and_validate("p_exec_ok.py", exec_ok)))
+
+    def test_r6_and_r5_signing_flows_zero_false_positive(self):
+        # 合法 R6：传无签名 clean_url 走 page.httpsend + finally pop + with open 字节头检查
+        r6_flow = VALID_BASE_FLOW.replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            (
+                "clean_url = f'https://example.com/api/export?date={tem_date}'\n"
+                "        try:\n"
+                "            page.httpsend(method='GET', func='httpthissend', url=clean_url, filename=file_path, timeout=60)\n"
+                "        finally:\n"
+                "            page.web_data.pop('data', None)\n"
+                "        with open(file_path, 'rb') as f_head:\n"
+                "            head_bytes = f_head.read(64).lstrip()\n"
+                "        if head_bytes.startswith((b'{', b'<')):\n"
+                "            raise ValueError(f'{execute_tag}，[下载落盘] 响应异常：{head_bytes[:64]}')"
+            ),
+        )
+        diags_r6 = self._write_and_validate("p_r6_ok.py", r6_flow)
+        self.assertEqual(diags_r6, [], f"合法 R6 子流程不应误报：{diags_r6}")
+
+        # 合法 R5：3~5 行 page.executescriptV3 实时借签 + page.downlaod
+        r5_flow = VALID_BASE_FLOW.replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            (
+                "sign_val = page.executescriptV3(\"return window.byted_acrawler ? window.byted_acrawler.sign('') : '';\")\n"
+                "        page.downlaod(url=f'https://example.com/export?d={tem_date}&a_bogus={sign_val}', path=zd_directory, file_name=zd_file_name)"
+            ),
+        )
+        diags_r5 = self._write_and_validate("p_r5_ok.py", r5_flow)
+        self.assertEqual(diags_r5, [], f"合法 R5 子流程不应误报：{diags_r5}")
+
+    def test_cli_subprocess_smoke_exit_code_and_json(self):
+        ok_file = self.tmp_dir / "p_cli_ok.py"
+        ok_file.write_text(VALID_BASE_FLOW, encoding="utf-8")
+        bad_file = self.tmp_dir / "p_cli_bad.py"
+        bad_file.write_text(VALID_BASE_FLOW.replace("page.downlaod(", "page.download("), encoding="utf-8")
+
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        script = str(SCRIPTS_DIR / "validate_xinge_flow.py")
+
+        r_ok = subprocess.run(
+            [sys.executable, script, "--mode", "file", "--path", str(ok_file), "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=False,
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        payload_ok = json.loads(r_ok.stdout)
+        self.assertEqual(payload_ok["error_count"], 0)
+
+        r_bad = subprocess.run(
+            [sys.executable, script, "--mode", "file", "--path", str(bad_file), "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=False,
+        )
+        self.assertEqual(r_bad.returncode, 1)
+        payload_bad = json.loads(r_bad.stdout)
+        self.assertGreaterEqual(payload_bad["error_count"], 1)
+
+
+class TestValidateXingeProject(unittest.TestCase):
+    """项目级全链路审计正反例测试。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app_dir = Path(self._tmp.name)
+        (self.app_dir / "main.py").write_text(VALID_MAIN_PY, encoding="utf-8")
+        (self.app_dir / "global_data.py").write_text(VALID_GLOBAL_DATA_PY, encoding="utf-8")
+        (self.app_dir / "p_demo.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_start_execute(self, code):
+        (self.app_dir / "start_execute.py").write_text(code, encoding="utf-8")
+
+    def test_project_5param_and_7param_signature_alignment(self):
+        # 5 参对齐通过
+        se_5 = '''"""调度"""
+from zbot.by import GLV_Z, GLV_LOG
+from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
+import p_demo
+
+
+def start(account='', shop_name='', data_range='全部', app_process=''):
+    _zd_result = True
+    start_date = GLV_Z['_glv_E_开始日期']
+    end_date = GLV_Z['_glv_E_结束日期']
+    shop_unique_tag = f'{account}-{shop_name}'
+    result = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='示例报表')
+    zd_opt_key = result['zd_opt_key']
+    if result['zd_opt_result'] == False:
+        ok = p_demo.start(start_date, end_date, account, shop_name, zd_opt_key)
+        if ok == True:
+            save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
+        else:
+            _zd_result = False
+    return _zd_result
+'''
+        self._write_start_execute(se_5)
+        diags = vf.validate_xinge_project(self.app_dir)
+        self.assertEqual([d for d in diags if d.level == "ERROR"], [], f"5 参合法工程不应报 ERROR：{diags}")
+
+        # 7 参调用 5 参函数 -> 必报 INVALID_START_SIGNATURE
+        se_bad_sig = se_5.replace(
+            "p_demo.start(start_date, end_date, account, shop_name, zd_opt_key)",
+            "p_demo.start(start_date, end_date, account, shop_name, 'shop_1', zd_opt_key, {})",
+        )
+        self._write_start_execute(se_bad_sig)
+        self.assertIn("INVALID_START_SIGNATURE", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+
+    def test_duplicate_curr_process_key_parallel_vs_mutually_exclusive(self):
+        se_dup = '''"""调度"""
+from zbot.by import GLV_Z
+from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
+import p_demo
+
+
+def start(account='', shop_name='', data_range='全部', app_process=''):
+    _zd_result = True
+    start_date = GLV_Z['_glv_E_开始日期']
+    end_date = GLV_Z['_glv_E_结束日期']
+    shop_unique_tag = f'{account}-{shop_name}'
+    r1 = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='重复报表')
+    k1 = r1['zd_opt_key']
+    if r1['zd_opt_result'] == False:
+        if p_demo.start(start_date, end_date, account, shop_name, k1) == True:
+            save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{k1}')
+    r2 = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='重复报表')
+    k2 = r2['zd_opt_key']
+    if r2['zd_opt_result'] == False:
+        if p_demo.start(start_date, end_date, account, shop_name, k2) == True:
+            save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{k2}')
+    return _zd_result
+'''
+        self._write_start_execute(se_dup)
+        self.assertIn("DUPLICATE_CURR_PROCESS_KEY", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+
+        se_branch = '''"""调度"""
+from zbot.by import GLV_Z
+from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
+import p_demo
+
+
+def start(account='', shop_name='', data_range='全部', app_process=''):
+    _zd_result = True
+    start_date = GLV_Z['_glv_E_开始日期']
+    end_date = GLV_Z['_glv_E_结束日期']
+    shop_unique_tag = f'{account}-{shop_name}'
+    if data_range == 'A':
+        r1 = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='互斥报表')
+        k1 = r1['zd_opt_key']
+        if r1['zd_opt_result'] == False:
+            if p_demo.start(start_date, end_date, account, shop_name, k1) == True:
+                save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{k1}')
+    else:
+        r2 = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='互斥报表')
+        k2 = r2['zd_opt_key']
+        if r2['zd_opt_result'] == False:
+            if p_demo.start(start_date, end_date, account, shop_name, k2) == True:
+                save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{k2}')
+    return _zd_result
+'''
+        self._write_start_execute(se_branch)
+        self.assertNotIn("DUPLICATE_CURR_PROCESS_KEY", _codes(vf.validate_xinge_project(self.app_dir)))
+
+    def test_mounted_temp_rp002_rp003_missing_save_msg_and_leftover_tmp(self):
+        (self.app_dir / "p_bad_migration_temp.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
+        (self.app_dir / "tmp_debug").mkdir()
+        (self.app_dir / "main.py").write_text("def main(args):\n    pass\n", encoding="utf-8")
+
+        se_issues = '''"""调度"""
+from zbot.by import GLV_Z
+from a8509353705923231744.message_module import dete_exec_msg_sub
+import p_bad_migration_temp
+
+
+def start(account='', shop_name='', data_range='全部', app_process=''):
+    start_date = GLV_Z['_glv_E_开始日期']
+    end_date = GLV_Z['_glv_E_结束日期']
+    shop_tag = f'{account}-{shop_name}'
+    res = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_tag, app_process=app_process, curr_process='临时报表')
+    k = res['zd_opt_key']
+    if res['zd_opt_result'] == False:
+        p_bad_migration_temp.start(start_date, end_date, account, shop_name, k)
+    return True
+'''
+        self._write_start_execute(se_issues)
+        diags = vf.validate_xinge_project(self.app_dir)
+        codes = _codes(diags)
+        self.assertIn("MOUNTED_TEMP_MODULE", codes)
+        self.assertIn("RP002_MAIN_CONTRACT", codes)
+        self.assertIn("RP003_SHOP_UNIQUE_TAG", codes)
+        self.assertIn("IDEMPOTENCY_MISSING_SAVE_MSG", codes)
+        self.assertIn("LEFTOVER_TEMP_DIR", codes)
+
+    def test_project_level_add_col_schema_drift_pos_neg(self):
+        (self.app_dir / "p_b1.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
+        (self.app_dir / "p_b2.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
+        extra_col_flow = VALID_BASE_FLOW.replace(
+            "add_col = {'RPA日期': \"'\" + tem_date, '店铺名': shop_name, 'RPA账号': account}",
+            "add_col = {'RPA日期': \"'\" + tem_date, '店铺名': shop_name, 'RPA账号': account, '额外自创维度': 'X'}",
+        )
+        (self.app_dir / "p_b3.py").write_text(extra_col_flow, encoding="utf-8")
+
+        se_ok = '''"""调度"""
+from zbot.by import GLV_Z
+from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
+import p_demo
+import p_b1
+import p_b2
+import p_b3
+
+
+def start(account='', shop_name='', data_range='全部', app_process=''):
+    start_date = GLV_Z['_glv_E_开始日期']
+    end_date = GLV_Z['_glv_E_结束日期']
+    shop_unique_tag = f'{account}-{shop_name}'
+    for key, mod in [('K0', p_demo), ('K1', p_b1), ('K2', p_b2), ('K3', p_b3)]:
+        r = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process=key)
+        k = r['zd_opt_key']
+        if r['zd_opt_result'] == False:
+            if mod.start(start_date, end_date, account, shop_name, k) == True:
+                save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{k}')
+    return True
+'''
+        self._write_start_execute(se_ok)
+        self.assertIn("ADD_COL_SCHEMA_DRIFT", _codes(vf.validate_xinge_project(self.app_dir), "WARN"))
+
+        # 修正 p_b3 与主流列一致后应放行
+        (self.app_dir / "p_b3.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
+        self.assertNotIn("ADD_COL_SCHEMA_DRIFT", _codes(vf.validate_xinge_project(self.app_dir)))
+
+
+if __name__ == "__main__":
+    unittest.main()

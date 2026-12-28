@@ -1856,7 +1856,7 @@ def validate_single_flow_file(
                                     "MT003_VERBOSE_RESPONSE_LOG",
                                     f_label,
                                     node.lineno,
-                                    "禁止在日志中直接打印未截断的完整响应体 `.text`（防刷屏与客户端 `MT003` 扣分，请仅打印关键状态字段或切片 `[:200]`）",
+                                    "禁止在日志中直接打印未截断的完整响应体 `.text`（防刷屏与客户端 `MT003` 扣分，请仅打印关键状态字段或切片 `[:200~300]`）",
                                 )
                             )
 
@@ -1891,6 +1891,56 @@ def validate_single_flow_file(
                         open_lines.append(node.lineno)
                 elif node.func.attr == "close":
                     has_close_call = True
+                elif (
+                    strict_new_flow
+                    and is_business_flow
+                    and node.func.attr == "executescript"
+                    and id(node) in call_assign_target_len
+                ):
+                    recv_name = _get_dotted_name(node.func.value)
+                    if recv_name in zweb_page_vars or recv_name.endswith("_page") or recv_name in ("page", "web_page"):
+                        diags.append(
+                            Diagnostic(
+                                "WARN",
+                                "ZWEB_EXECUTESCRIPT_RETURN_V3",
+                                f_label,
+                                node.lineno,
+                                f"需要接收浏览器 JS 返回值时请统一使用 `{recv_name}.executescriptV3(...)` 而非 `executescript(...)`（保持各模型与 SDK 契约一致）",
+                            )
+                        )
+
+            # 5c-1b) 日期双负反转拦截：opt_increment_datetime(duration=<负数>, type=DateOptType.MINUS) 会反而往未来加日期
+            inc_dn = _get_dotted_name(node.func)
+            if inc_dn == "opt_increment_datetime" or inc_dn.endswith(".opt_increment_datetime"):
+                kw_inc = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+                dur_node = kw_inc.get("duration") if "duration" in kw_inc else (node.args[1] if len(node.args) >= 2 else None)
+                type_node = kw_inc.get("type") if "type" in kw_inc else (node.args[2] if len(node.args) >= 3 else None)
+                is_neg_dur = False
+                if (
+                    isinstance(dur_node, ast.UnaryOp)
+                    and isinstance(dur_node.op, ast.USub)
+                    and isinstance(dur_node.operand, ast.Constant)
+                    and isinstance(dur_node.operand.value, (int, float))
+                    and dur_node.operand.value > 0
+                ):
+                    is_neg_dur = True
+                elif isinstance(dur_node, ast.Constant) and isinstance(dur_node.value, (int, float)) and dur_node.value < 0:
+                    is_neg_dur = True
+                is_minus_type = False
+                if isinstance(type_node, ast.Attribute) and type_node.attr == "MINUS":
+                    is_minus_type = True
+                elif isinstance(type_node, ast.Constant) and isinstance(type_node.value, str) and type_node.value.upper() == "MINUS":
+                    is_minus_type = True
+                if is_neg_dur and is_minus_type:
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "DATE_DOUBLE_NEGATIVE_MINUS",
+                            f_label,
+                            node.lineno,
+                            "`opt_increment_datetime` 同时传入负数 `duration` 与 `DateOptType.MINUS` 会发生双负反转（反而向未来加日期），回推日期时 `duration` 必须传正整数",
+                        )
+                    )
 
         # 5d) MT001：f-string 单反斜杠路径拼接
         elif strict_new_flow and role == "flow" and isinstance(node, ast.JoinedStr):

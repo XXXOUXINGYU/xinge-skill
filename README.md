@@ -14,14 +14,14 @@
 - **1:1 前置信鸽客户端官方审查（`v1.0.30`）门禁、本机单测环境预检 & 公共包/SDK 必崩排雷**：
   - `/xinge-check` 采用**“新严老宽”双档分级**：存量工程零误报（自动反推自定义入口名、局部 `save_msg` 包装函数、豁免历史风格差异），同时前置输出**「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（覆盖 `RP002`、`RP003` `shop_unique_tag`、`RP004` `execute_tag`/`get_file_name`/`add_excel_col`+`data_storage` 联动、`PY001/002/006/008`、隐式漏 `return`、`SC002` 动态 UA 与 `MT001/002/003`）；
   - `inspect_xinge_env.py` 自动将同目录本地加签模块的顶层公开函数置顶并标记 **`[推荐加签入口]`**（折叠冗余内部算法类），同时执行**毫秒级本机单测环境预检**（自动预警 WPS COM `ket.Application` 缺失及 Node `>= v22` 与 `execjs` 加签 JS 冲突）；
-  - 精准拦截生产必崩地雷与实战隐患：`GLV_Z['_glv_日期对象']` 补数漏首尾日陷阱（`UNSAFE_GLV_DATE_OBJ_LOOP`）、`add_excel_col(..., flow_key=flow_name)`（未配 `mteReplace` 必崩）、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、`page.download` 拼写错误（原生 **`page.downlaod`**）、硬编码 `sec-ch-ua` 请求头（`SC002_HARDCODED_SEC_CH_UA`）、`page.httpsend` 未配对 `page.web_data.pop('data', None)`（`HTTPSEND_MISSING_WEBDATA_POP`）以及应用根目录遗留 `tmp*` 测试文件夹（`LEFTOVER_TEMP_DIR`）。
+  - 精准拦截生产必崩地雷与实战隐患：`GLV_Z['_glv_日期对象']` 补数漏首尾日陷阱（`UNSAFE_GLV_DATE_OBJ_LOOP`）、4 条防静默丢数与防表结构污染规则（`DUPLICATE_CURR_PROCESS_KEY` 同层重复流程 KEY、`END_DATE_MIDNIGHT_TRUNCATION` 结束日期误拼 `00:00:00` 截断、`DAILY_EXEC_TAG_MISSING_DATE` 分日幂等标识漏拼循环日期、`ADD_COL_SCHEMA_DRIFT` 擅增筛选列污染表结构）、`add_excel_col(..., flow_key=flow_name)`（未配 `mteReplace` 必崩）、`add_excel_col(..., end_excel=True)`、`page.wait_element(..., wait=1)` 漏传 `waitType=1`、`page.download` 拼写错误（原生 **`page.downlaod`**）、硬编码 `sec-ch-ua` 请求头（`SC002_HARDCODED_SEC_CH_UA`）、`page.httpsend` 未配对 `page.web_data.pop('data', None)`（`HTTPSEND_MISSING_WEBDATA_POP`）以及应用根目录遗留 `tmp*` 测试文件夹（`LEFTOVER_TEMP_DIR`）。
 - **跨任意业务平台通用 & 7 大公共指令集全覆盖 & 毫秒级跨应用秒查**：
   - 实时扫描目标工程实际安装的 **7 大顶层 `a<19位数字>` 企业指令集**（含纵道基础/工具/登录/抖音/淘宝/拼多多/京东 `a8787762173989027840`）、`start_execute.py` 真实入口签名与主流日志（空白新工程统一 `global_data.py` `zbot.log.init_log(pm)` + `GLV_LOG.p()`）；
   - **内置 `--find` 跨应用秒查与最小读取预算红线**：无需手翻影刀 UUID 或信鸽 19 位雪花 ID 目录，本地脚本纯读索引清单 0.1 秒秒定路径，并硬限单应用最多参考 1 个兄弟文件、严禁盲扫 `a*` 公共包，大幅压缩 Token 消耗；
   - **全新空白应用零参考开箱即稳**：内嵌无雷「信鸽标准单函数黄金代码骨架」，无既有代码参考时强制锁定 `.tpl` 模板与骨架填槽。
-- **锁定 `chrome-devtools` MCP 接管当前浏览器抓包 & 既有加签入口优先复用 / 无现成实现留空 `# TODO`**：
+- **锁定 `chrome-devtools` MCP 接管当前浏览器抓包 & `R0/R6/R5/R1` 四级去 `# TODO` 加签破局阶梯**：
   - 抓取接口**仅允许使用 `chrome-devtools` MCP** 接管当前已登录 Chrome（`--autoConnect`，未装主动问代装，未开 `chrome://inspect/#remote-debugging` 立即停止提示绝不死磕，严禁扒前端混淆 JS）；
-  - 遇到同目录既有 `[推荐加签入口]`（如 `dy_sign.get_a_bogus`、`xhs_sign.sign_headers_post`）优先果断对接复用；仅当企业包与同目录均无现成实现时，顺序留空标注 `# TODO` 交由开发者完善，AI 专注把完整子流程顺序框架搭好。
+  - 遇疑似加签参数按从轻到重四级推进并验证响应直达 **`S3` 判据**（有效业务 JSON 非空壳或 `PK\x03\x04` 合法表格流，排除 `HTTP 200 + 0字节空 body` 静默风控）：① 优先复用同目录 `[推荐加签入口]` 或已装企业 `a*` 包；② **`R0` 消融**剥离签名/透传会话凭证；③ **`R6` 页面主世界 XHR 原厂自动挂签**（传无签名 `clean_url` 走 `page.httpsend(..., func='httpthissend')`）；④ **`R5` 原厂 SDK 显式借签**（3~5 行 `page.executescriptV3`）；⑤ **`R1` 标准摘要还原** vs **≤ 4 次探测硬熔断**——仅前 4 级均未达 `S3` 时才顺序留空标注 `# TODO`，绝不硬啃 JSVMP 混淆源码。
 
 ---
 
@@ -33,6 +33,10 @@ Xinge-Skill/
 ├── .agents/
 │   └── skills.json                             # 本仓库本地调试自发现入口（自动加载 skills/*）
 ├── README.md                                   # 跨端安装配置指南与三斜杠命令实战手册
+├── tests/                                      # 离线 unittest 回归测试套件（位于 skills/ 外，不随 Skill 分发）
+│   ├── test_validate_xinge_flow.py             # 静态校验器规则正反例 + R6/R5 零误报 + CLI 烟雾测试
+│   ├── test_inspect_and_locate.py              # 环境探针与影刀解包器离线合成目录测试
+│   └── test_templates_and_docs.py              # 模板 0 ERROR/WARN 校验与文档防漂移健康断言
 └── skills/
     ├── xinge-migration/                        # [斜杠命令入口 1] /xinge-migration 影刀子流程无损顺序迁移
     │   └── SKILL.md
@@ -193,4 +197,18 @@ flowchart LR
 #### 场景 F：开发者单测转正并粘贴挂载后执行投产前验收（`/xinge-check`）
 ```text
 /xinge-check 我已经测通 r_express_freight.py 并把它挂载到 D:\Projects\Xinge\JST_Merchant_95\start_execute.py 了，请做一次投产前全链路检查。
+```
+
+---
+
+## 开发维护与离线回归测试
+
+仓库根目录 `tests/` 托管纯 Python 3.8+ 标准库编写的离线 `unittest` 回归套件（位于 `skills/` 外，不随 Skill 分发；100% 使用合成临时数据，不读取本机真实信鸽/影刀目录），覆盖 `validate_xinge_flow.py`、`inspect_xinge_env.py`、`locate_and_extract_yingdao.py`、全部 `.tpl` 模板零告警校验及 Skill 文档防漂移断言：
+
+```bash
+# 运行全部离线回归单测（1 秒内完成，推荐不生成 __pycache__）
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
+
+# 或直接运行标准命令
+python -m unittest discover -s tests -v
 ```

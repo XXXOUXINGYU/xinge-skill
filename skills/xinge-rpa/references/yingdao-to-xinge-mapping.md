@@ -2,7 +2,7 @@
 
 本手册基于多套双端真实生产源码，提供从影刀（ShadowBot / `xbot` / `xbot_visual` / `xbot_extensions` / `magic_activities`）到信鸽（`zbot` / 企业 `a*` 公共指令集 / Python 标准库）的跨平台通用映射规范。
 
-> **v2.0 迁移总纲（1:1 顺序可读积木风格）**：
+> **v3.0 迁移总纲（1:1 顺序可读积木风格）**：
 > - 业务主干必须浓缩在**单个 `def start(...)`（或与目标工程对齐的入口函数）**内，用 `# 1. ...`、`# 2. ...` 步骤注释保持与影刀可视化积木一致的自上而下顺序阅读体验。
 > - **优先采用上游主控反查出的真实流程 KEY**：优先使用 `locate_and_extract_yingdao.py` 反查出的 `upstream_flow_keys` 作为 `FLOW_NAME` 与 `start_execute.py` 的 `curr_process`（切勿盲目用带 `（分天）` 等后缀的子流程标题覆盖上游主控真实后台短 KEY）。
 > - **影刀 `glv['_glv_日期对象']` 分天循环必须转为正序闭区间循环**：严禁照搬 `GLV_Z['_glv_日期对象']`（公共包 `param_module` 在 `back` 补数模式下存在漏首尾日/空列表 Bug），统一基于入参 `start_date, end_date` 使用 `zbot.date.opt_difference_date` + `opt_increment_datetime` 正序闭区间循环（严禁倒序循环）。
@@ -219,10 +219,10 @@ if "成功" in resp_text:
 | `process6` | `01抖店-获取_lid` | 已装 `a8728973842398773248` 时调 `from a8728973842398773248.opt_by_auth import generate_auth_lid`；未安装时直接内联 `f"{str(int(time.time() * 1000))[5:]}{random.randint(1000, 9999)}"` |
 | `process7` | `01抖店-获取_token&ttwid` | 若工程已有 `douyin_utils.get_common_tokens(page)` 则直接复用；否则内联 `page.httpsend(method='GET', func='httpthissend', url='https://fxg.jinritemai.com/common/index/index', ...)` 取返回 JSON 的 `data.token` 与 `page.get_cookies().dic.get('ttwid', '')` |
 | `process13` | `01抖店-获取x-secsdk-csrf-token` | 若工程已有 `douyin_utils.get_secsdk_csrf_token(...)` 则直接复用；否则向同域 `/getSecsdkCsrfToken` 发请求提取 `x-ware-csrf-token` 响应头第 2 段（`val.split(',')[1].strip()`） |
-| `process28` | `01抖店-获取BY_MSToken` | 直接在 `start()` 内执行 `ms_token = page.executescript('return localStorage.getItem("msToken");')`（兼容单元素 `list` 解包，兜底读 `page.get_cookies().dic.get('msToken', '')`） |
+| `process28` | `01抖店-获取BY_MSToken` | 直接在 `start()` 内执行 `ms_token = page.executescriptV3("(() => localStorage.getItem('msToken'))()")`（兼容单元素 `list` 解包，兜底读 `page.get_cookies().dic.get('msToken', '')`） |
 | `process14` | `02获取罗盘店铺信息` | `from a8728973842398773248.opt_by_base import fxg_shop_info` → `_, shop_id, actual_shop_name = fxg_shop_info('电商罗盘')` |
 | `process29` | `06罗盘-获取成交金额（30天）` | 在罗盘页面会话下用 `page.httpsend(method='GET', func='httpthissend', ...)` 请求罗盘核心指标接口并解析近 30 天成交额（若工程已有现成辅助函数则直接复用） |
-| `process5` / `process12` | `01抖店-获取X-Bogus` / `01抖店-获取A-Bogus-去除版权符` | 先检查目标信鸽工程已装企业 `a*` 包或同目录本地模块（如 `dy_sign.py`）是否有现成方法，有则直接导入调用；若无现成方法，**严禁 AI 自行尝试解决加签**，直接留空变量标注 `# TODO: 请开发者补充 X-Bogus / A-Bogus 加签逻辑` 并搭齐完整顺序框架 |
+| `process5` / `process12` | `01抖店-获取X-Bogus` / `01抖店-获取A-Bogus-去除版权符` | ① **先查目标信鸽工程**顶层 `a*` 包或同目录本地 `dy_sign.py`，有则直接 `import` 复用（严禁重复搬运）；② **仅目标工程缺失时**首次按 `locate_and_extract_yingdao.py` 定位出的源影刀扩展 `Tools.py` + `resources/new_AB_SIGN.js`（或 `xb_sign.js`）无损迁出 1 份：Python 包装统一落为 `dy_sign.py`（延迟 `import execjs` 并设 `execjs.get()._tempfile = True`），`.js` 文件**直接用文件拷贝命令原样复制到 `resources/`（严禁读取或改写 `.js` 内容）**；③ **仅当源影刀缺失 `xbot_extensions/` 源码/资源时**才留空 `# TODO` |
 
 ### 3.4 淘系、拼多多、京东与其它常见扩展包对照表
 
@@ -230,14 +230,14 @@ if "成功" in resp_text:
 | :--- | :--- | :--- |
 | `activity_55c03fbd` / `activity_62d305bf.process15` | `01淘宝H5APISign`（`process1`） / `99淘宝获取H5API店铺信息`（`process11`） / 阿里滑块 | • 若目标工程已装 `a8536964372896784384`：`sign, t_ms = get_tb_H5APISign(page, app_key, data_json)` + `check_slider_info(resp_text)`（需运行机具备 `PyExecJS` + Node.js）；<br/>• 若工程已有本地 `taobao_utils`（如样本 `124` 的 `mtop_request`），直接复用本地封装 |
 | 拼多多扩展指令集 | 获取店铺信息、`anti_content` 风控串、动态字体文件数字解密 | 映射至 `a8744590730164502528`：`shop_info()`、`anti_info()`/`anti_info_v3()`/`anti_info_yx_v3()`、`obtain_font_object(font_path)` + `restore_font_data(font_map, text)`（`_lib.py` 依赖 `fonttools>=4.38.0`） |
-| `activity_1fb702bb.process7` | `01获取京东H5ST加签WEB` | 若目标工程已装 **`a8787762173989027840`**（纵道京东流程指令集）：直接调用 `a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)`；若未安装或无现成封装，**严禁 AI 自行解决加签**，留空标注 `# TODO: 请开发者补充 h5st 加签逻辑` 并搭齐完整顺序框架 |
+| `activity_1fb702bb.process7` | `01获取京东H5ST加签WEB` | ① 目标工程已装 **`a8787762173989027840`** 时直接调用 `a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)`；② 否则优先无损迁移源影刀扩展源码/资源；③ 仅源端缺失源码/资源时留空标注 `# TODO: 请开发者补充 h5st 加签逻辑` |
 | `activity_d38b4d9c` / `activity_228201ae` / `activity_7bca6d` / `activity_d46c23e1` | 纵道各平台登录扩展指令集 | 映射至 `a8509782927837839360`（通常在 `main.py` 执行，务必对照 `zbot-and-packs-api.md` §2.3 核实 `tuple` 与 `dict` 返回形态） |
 | `activity_531848f2` | 纵道云雀 ERP 指令集 | 登录用 `a8509782927837839360.lark_erp_login.lark_login`；账单上传由 `data_storage` 或 `a8509353705923231744.larkerp_module` 处理 |
 | `activity_9b69dc` / `shadowbot_*` | URL 编解码 / 影刀市场通用小工具（正则、文件、剪贴板、压缩） | 直接替换为 Python 标准库（`urllib.parse.quote/unquote`、`re`、`os`、`shutil`、`zipfile`）或 `zbot.file` / `zbot.text` |
 | `activity_f026eecc` | Json 数据递归提取 | 接口结构明确时直接 `json.loads` 按键路径读取，避免引入多余递归辅助函数 |
 | `activity_4db973e3` / `activity_4f0f15d7` / `activity_jfbym` | 各类 Web 滑块、点选验证码扩展 | 阿里 `nc_1_n1z` 滑块可用 `a8509353705923231744.captcha_module.ali_captche_base_v1` 或 `a8536964372896784384.tools.check_slider_info`；双图/点选用 `ele.screenshot` + `zbot.verification` + `zbot.win.zwin().moveRandomTo` |
 
-### 3.5 缺失 `xbot_extensions/` 目录与强风控扩展的 v2.0 处置规约
+### 3.5 缺失 `xbot_extensions/` 目录与强风控扩展的 v3.0 处置规约
 
 1. **影刀包不含 `xbot_extensions/` 源码目录时的标准处理**：
    - 许多导出的影刀工程仅含 `xbot_robot/`（扩展源码缓存在开发机全局目录）。此时 `locate_and_extract_yingdao.py` 会从 `_block=("...")` 元数据自动提取**中文指令名**与**完整入参/出参变量表**。
@@ -247,10 +247,10 @@ if "成功" in resp_text:
    - 若 `inspect_xinge_env.py` 探测到目标信鸽工程**已存在** `dy_sign.py`、`douyin_utils.py`、`jzt_http.py`、`taobao_utils/` 等本地工具模块，直接 `import` 复用以保持全项目一致。
 3. **非风控自定义扩展 → 脱壳拍平内联进 `start()`**：
    - 若可读到扩展 `.py` 源码且属于常规数据组装或请求封装，剥离 `xbot` 依赖后按顺序直接拍平内联进 `def start(...)`（仅同文件重复调用 `>= 2` 次才抽局部函数）。
-4. **无现成企业包实现的加签扩展 → 留空 `# TODO` + 100% 搭好子流程顺序框架**：
-   - 若源流程调用了任意平台的签名/加密扩展，且 `inspect_xinge_env.py` 探测确认目标信鸽工程的企业 `a*` 包与同目录本地模块中均无现成对应方法时：
-   - **严禁 AI 自行尝试解决、试错绕过或编写加签算法，更严禁擅自把接口流程退化为脆弱的 UI 元素点击流**！
-   - 必须把除签名计算外的 **100% 子流程顺序代码框架**（入口签名、日期循环、幂等判断、真实请求 URL/Headers/Payload、响应解析与轮询、`page.downlaod`/`httpsend` 落盘、`'RPA日期': "'" + ...` 增列、`data_storage`、`save_msg`、底部注释测试块）完整搭好，仅将签名变量留空并标记 `# TODO: 请开发者在此补充 <参数名> 加签逻辑`，在交付卡片提示开发者完善该 TODO 即可。
+4. **加签扩展三段式无损迁移原则（先查复用、缺则首次原样迁出、绝不倒退 `# TODO`）**：
+   - **① 先查并复用目标工程既有资产**：先查 `inspect_xinge_env.py` 报告的目标信鸽顶层企业 `a*` 包与同目录本地加签模块（如 `dy_sign.py`、`xhs_sign.py`），**已有则直接 `import` 复用，严禁重复搬运**；
+   - **② 仅目标工程缺失时首次无损迁出 1 份供全应用共享**：目标工程无现成封装、但源影刀自带可运行源码与资源（`extension_calls[].source_file`、`local_assets.invoked_modules`、`local_assets.resource_files` 或主工程 `module*.py`）时，统一将 Python 包装落为 `<平台前缀>_sign.py`（抖店/罗盘统一 `dy_sign.py`，延迟 `import execjs` 并设 `execjs.get()._tempfile = True`，仅清理 Python 包装内调试样例），**`.js` 资源文件必须直接用文件拷贝命令原样复制到 `resources/<原文件名>`（严禁读取全文或改写 `.js` 内 `init_cookie` 等代码）**，并在交付卡片列明新增文件及 `PyExecJS`/`Node.js` 运行依赖，确保迁移前能跑通的加签迁移后依然可跑通；
+   - **③ 仅源端缺失源码/闭源不可得时留空 `# TODO`**：仅当目标工程无现成封装且源影刀缺失 `xbot_extensions/` 源码/资源或调用闭源 `.pyd` 时，严禁 AI 盲猜编造算法或退化为 UI 点击流，留空签名变量标注 `# TODO: 请开发者在此补充 <参数名> 加签逻辑` 并搭齐 100% 顺序框架。
 5. **异步导出历史轮询与 OSS/CDN 外部直链下载避坑（来自实测案例）**：
    - **轮询列表必须先匹配 `download_id` 再判状态**：部分老影刀流程在遍历 `downloadItemList` 时误将 `if item['status'] != 'SUCCESS': break` 写在 `download_id` 比对之前，一旦列表第 0 条是他人刚触发的进行中任务就会提前 `break` 导致死等超时；迁移时必须优化为**先 `if item.get('download_id') != down_id: continue` 锁定本任务，再判 `FAIL` 立即抛错、`SUCCESS` 退出**（若同目录工具已有健壮封装如 `douyin_utils.download_export_task` 则优先直接复用）。
    - **OSS/CDN 临时签名直链优先走 `page.downlaod`**：源影刀通过 `downloadFileFromId` 等接口换取临时直链并用浏览器另存为落盘时，若直链为第三方 OSS/CDN 域名，优先采用 **`page.downlaod(url=down_url, path=zd_directory, file_name=zd_file_name)` + 文件落盘轮询 + CSV/xlsx 标准化**（由浏览器按域自动隔离 Cookie），**避免直接把带平台主域 `Cookie` 的 `requests.get` 封装（如仅针对同域接口的 `download_excel_with_session`）拿来下外部 OSS 链接**。

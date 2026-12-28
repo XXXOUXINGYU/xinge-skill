@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""信鸽 RPA 目标环境轻量级探针工具（v2.0）。
+"""信鸽 RPA 目标环境轻量级探针工具（v3.0）。
 
 仅使用 Python 3.8+ 标准库，毫秒级探查目标信鸽工程上下文：
 1. 兼容传入目标信鸽应用目录或目标 `.py` 文件路径（即使该文件尚未创建，自动取其父目录探查）；
@@ -89,7 +89,7 @@ def _check_local_debug_preflight(app_dir: Path, inspected_modules: List[Dict[str
         except Exception:
             pass
 
-    # 2. 仅当工程顶层或 resources/ 存在 .js 文件，或本地模块导入了 execjs 时，检查默认 Node 版本兼容性
+    # 2. 仅当工程顶层或 resources/(含直接子目录) 存在 .js 文件，或本地模块导入了 execjs 时，检查默认 Node 版本兼容性
     try:
         has_js_or_execjs = any(m.get("uses_execjs") for m in inspected_modules)
         if not has_js_or_execjs:
@@ -98,6 +98,12 @@ def _check_local_debug_preflight(app_dir: Path, inspected_modules: List[Dict[str
                 sub_dir = app_dir / sub_name
                 if sub_dir.is_dir():
                     scan_dirs.append(sub_dir)
+                    try:
+                        for child in sub_dir.iterdir():
+                            if child.is_dir() and not child.name.startswith("."):
+                                scan_dirs.append(child)
+                    except Exception:
+                        pass
             for sdir in scan_dirs:
                 try:
                     with os.scandir(sdir) as it:

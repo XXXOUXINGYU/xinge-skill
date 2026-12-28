@@ -75,12 +75,14 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
         # 4. 发起导出任务并轮询下载（或使用 page.downlaod / page.httpsend 借浏览器同源会话直下）
         # [方式 A 示例] 同源 GET 直链下载（SDK 原生拼写固定为 downlaod；异步写盘需轮询 file_path 存在且大小 > 0）：
-        # page.downlaod(url=direct_download_url, path=zd_directory, file_name=zd_file_name)
-        # [方式 B 示例] 需携带自定义请求头借当前页面同源会话发包或直落盘（调后清理 page.web_data.pop('data', None) 防污染 executescriptV3）：
+        # dl_res = page.downlaod(url=direct_download_url, path=zd_directory, file_name=zd_file_name)
+        # GLV_LOG.p().info(f'{execute_tag}，[下载接口] 返回：{str(dl_res)[:300]}')
+        # [方式 B 示例] 同源会话发包/直落盘（也是 R6 破局通道：传不含签名的 clean_url 借页面原厂 XHR 拦截器自动挂签，调后清理 web_data 防污染 executescriptV3）：
         # try:
-        #     page.httpsend(method='GET', func='httpthissend', url=direct_download_url, header=req_headers, filename=file_path, timeout=60)
+        #     dl_res = page.httpsend(method='GET', func='httpthissend', url=clean_url, header=req_headers, filename=file_path, timeout=60)
         # finally:
         #     page.web_data.pop('data', None)
+        # GLV_LOG.p().info(f'{execute_tag}，[下载接口] 返回：{str(dl_res)[:300]}')
         # [方式 C 示例] 标准异步创建导出任务 -> 按精确 task_id 轮询 -> 流式下载落盘：
         ts_ms = int(time.time() * 1000)
         export_url = f'https://example.com/api/report/create_export?owner_co_id={tenant_id}&ts___={ts_ms}'
@@ -95,11 +97,14 @@ def start(start_date, end_date, account, shop_name, flow_name):
         export_payload = {
             'begin_date': tem_date,
             'end_date': tem_date,
-            # 若接口涉及加签且当前工程企业 a* 包与本地目录均无现成加签方法，直接将签名变量留空并标注 TODO，严禁 AI 自行硬解：
+            # 若接口涉及加签：按 R0/R6/R5/R1 四级破局阶梯依次验证（既有复用 -> R0 消融 -> R6 页面 XHR 原厂自动挂签 -> R5 原厂 SDK 借签 -> R1 标准摘要）；
+            # 仅当前 4 级实测均未达 S3 判据时，才留空签名变量并标注 TODO，严禁 AI 自行硬啃大体积 JSVMP 混淆源码：
             # 'sign': sign_val,  # TODO: 请开发者在此补充 sign 加签逻辑
         }
         create_resp = requests.post(export_url, headers=req_headers, json=export_payload, timeout=30)
         create_resp.raise_for_status()
+        # 非文件下载接口必打截断响应摘要（切片 [:300] 兼顾排障与防 MT003 刷屏）
+        GLV_LOG.p().info(f'{execute_tag}，[提交导出] 响应：{create_resp.text[:300]}')
         task_id = zbot.text.extract_content(create_resp.text, r'"task_id"\s*:\s*"?(\d+)"?')
         if not task_id:
             raise ValueError(f'{execute_tag}，[提交导出] 未获取到有效 task_id：{create_resp.text[:200]}')
@@ -118,9 +123,9 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 if str(item.get('id', '')) != str(task_id):
                     continue
                 status = item.get('status', '')
-                # 轮询日志降噪（防 MT003 刷屏）：仅首轮、每 5 轮或完成时打印摘要，严禁打印完整响应报文
+                # 轮询日志降噪（防 MT003 刷屏）：仅首轮、每 5 轮或完成时打印状态与截断响应摘要
                 if round_idx == 1 or round_idx % 5 == 0 or status == '导出完成':
-                    GLV_LOG.p().info(f'{execute_tag}，第 {round_idx} 次轮询 task_id={task_id}，状态={status}')
+                    GLV_LOG.p().info(f'{execute_tag}，第 {round_idx} 次轮询 task_id={task_id}，状态={status}，响应：{poll_resp.text[:200]}')
                 if status == '导出完成' and item.get('url'):
                     down_url = zbot.text.replace_content(item['url'], r'\u0026', '&')
                     break
@@ -130,15 +135,18 @@ def start(start_date, end_date, account, shop_name, flow_name):
         if not down_url:
             raise TimeoutError(f'{execute_tag}，[轮询导出] 任务 task_id={task_id} 轮询超时未完成')
 
+        # 文件下载接口不打印二进制响应体，打印状态码/元信息后落盘校验文件大小与文件头
         file_resp = requests.get(down_url, headers=req_headers, timeout=120)
         file_resp.raise_for_status()
+        GLV_LOG.p().info(f'{execute_tag}，[下载接口] status={file_resp.status_code}，size={len(file_resp.content)}')
         with open(file_path, 'wb') as f_out:
             f_out.write(file_resp.content)
         if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
             raise ValueError(f'{execute_tag}，[下载落盘] 文件不存在或为空：{file_path}')
-        head_bytes = open(file_path, 'rb').read(64).lstrip()
+        with open(file_path, 'rb') as f_head:
+            head_bytes = f_head.read(300).lstrip()
         if head_bytes.startswith((b'{', b'<')):
-            raise ValueError(f'{execute_tag}，[下载落盘] 响应疑似错误报文而非表格文件：{head_bytes[:64]}')
+            raise ValueError(f"{execute_tag}，[下载落盘] 响应疑似错误报文而非表格文件：{head_bytes.decode('utf-8', errors='replace')}")
         GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
 
         # 5. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
@@ -175,6 +183,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 
 ### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
+#import datetime
 #import global_data
 #global_data.config(['main.py'])
 ### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
@@ -183,5 +192,6 @@ def start(start_date, end_date, account, shop_name, flow_name):
 ### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
 #from a8509353705923231744.param_module import paramItal
 #paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
-#_ok = start('2026-03-01', '2026-03-01', 'demo_account', '示例旗舰店', '示例平台-报表模块-HTTP数据导出')
+#_d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+#_ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-HTTP数据导出')
 #GLV_LOG.p().info(f'单文件调试结果: {_ok}')

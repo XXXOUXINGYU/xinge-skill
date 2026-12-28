@@ -1,4 +1,4 @@
-# 信鸽 RPA 工程架构与编码质量规范 (`xinge-conventions.md` · v2.0)
+# 信鸽 RPA 工程架构与编码质量规范 (`xinge-conventions.md` · v3.0)
 
 本手册基于多套真实信鸽生产工程核实提炼，面向任意业务平台定义信鸽（Xinge / `zbot`）RPA 的底层运行原理、**单函数从上至下顺序可读积木风格**、动态入口签名与既有工具复用机制、`GLV_Z` 与幂等入库契约，以及加签留空 `# TODO` 搭框架交付红线。
 
@@ -61,7 +61,9 @@ python main.py "<param_json>" "<executeId>"
 ### 2.4 本地既有工具 / 加签模块灵活复用（严禁擅自新建 `*_utils.py`）
 - **有则灵活复用**：当 `inspect_xinge_env.py` 识别出目标目录已存在现成的辅助或加签模块时（例如抖店工程的 `dy_sign.py`、`douyin_utils.py`，京准通的 `jzt_http.py`、`jzt_export.py`，淘宝商家后台的 `taobao_utils/`，小红书的 `xhs_utils.py` 等），若其中已有契合当前业务的会话请求、动态签名（如 `get_a_bogus` / `get_x_bogus` / `mtop_request`）、CSRF 提取或补列入库封装，**应直接 `import` 灵活调用**，保持同工程实现口径一致。
 - **无则严禁新建 `*_utils.py`、`tests/` 与 `tmp*` 临时目录**：若目标目录没有此类工具模块，AI **绝对禁止擅自新建 `*_utils.py`** 拆分业务代码；同时**严禁在信鸽应用目录内自动创建或新增 `tests/` 离线 mock 单元测试目录/文件**，**严禁在目标信鸽应用目录内创建或遗留 `tmp*` 临时测试文件夹**（离线语法/导入验证一律在系统临时目录进行并清理，避免冗余文件污染信鸽云端同步）。
-- **唯一例外（影刀既有大型加签/加密算法模块独立迁出）**：在 `/xinge-migration` 场景下，若源影刀工程本身自带**百行以上独立的平台加签/加密算法模块**（如 `xhs_sign.py`、`dy_sign.py`），不应强行拍平塞进单个业务子流程内，通过条件确认单明确列明并经用户确认后，作为独立共享模块一并迁移至目标应用根目录供全应用复用。
+- **唯一例外（影刀既有加签/加密模块首次无损迁出）**：在 `/xinge-migration` 场景下，**先查目标信鸽工程是否已有 `a*` 公共加签或同目录 `*_sign.py`（有则直接复用，绝不重复搬运）**；仅当目标工程确实缺失、且源影刀本身自带完整可运行加签源码与资源文件（如主工程 `xhs_sign.py`/`module*.py`，或 `xbot_extensions/activity_*/` 内的 `Tools.py` + `resources/new_AB_SIGN.js`）时，**首次无损迁出 1 份供全应用共享**：
+  - **统一模块与资源落盘约定**：Python 包装统一落在目标应用根目录 `<平台前缀>_sign.py`（抖店/电商罗盘统一命名为 `dy_sign.py`，暴露如 `get_a_bogus(query_string, body='', user_agent='')`；其余平台按 `<platform>_sign.py` 命名，函数内延迟 `import execjs` 并设置 `execjs.get()._tempfile = True` 防 Windows GBK 编码报错）；配套 JS 资源统一放在 `resources/<原文件名>`（若目标目录已有 `resources/douyin_sign/` 等既有子目录则沿用既有路径），禁止不同模型随意起名（如 `compass_sign.py`/`p_compass_ab_sign.py`）。
+  - **大体积 `.js` 原样复制、严禁读取或改写**：迁出 `resources/*.js` 等算法/混淆 JS 文件时，**必须直接用文件拷贝命令（如 `Copy-Item` / `shutil.copy2`）逐字节原样复制**，**严禁把几十万字节的 `.js` 读入上下文或修改其中 `init_cookie` 等内部代码**（仅清理 Python 包装模块中的硬编码调试样例）；同应用后续流程直接复用该模块，绝不将原本能跑通的加签倒退成 `# TODO`。
 
 ---
 
@@ -90,7 +92,7 @@ python main.py "<param_json>" "<executeId>"
      - 默认采用二态布尔返回 **`True` / `False`**；
      - 仅当目标工程 `start_execute.py` 明确存在 `elif result is None:` / `elif result is not None:` 三态分支时，方可在“非执行日（如非每月 1 号）/ 空数据暂缓”路径显式 `return None`（并加注释说明）。
    - **空表 / 0 数据 3 类标准语义**：① 正常空数据 → 跳过上传、回写 `save_msg` 并 `return True`；② 当日未产出/待重跑 → 跳过上传、不写 `save_msg` 并 `return False`；③ 非执行日暂缓 → 仅三态工程显式 `return None`（注：影刀迁移严禁擅自添加源流程没有的空表拦截）。
-   - **底部双模式免 `param` 单测桩（禁写 `if __name__ == '__main__':`，紧贴 `#` 无空格）**：业务子流程禁止写 `if __name__ == '__main__':`，底部统一用全 `#` 注释的 `### 测试` 双模式调试桩且**每行紧贴 `#` 不留空格**（信鸽 IDE 取消注释仅删 `#`，带空格必报 `IndentationError`）：模式 A 用 `GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})` + `save_msg = lambda *a, **kw: True` 实现**零改业务正文免后台 `param` 直测下载与补列**；模式 B 启用 `paramItal` 测完整幂等入库；测试用 `import` 放注释块内防 `MT002`，提交前必须全部重新 `#` 注释防导入期误执行。
+   - **底部双模式免 `param` 单测桩（禁写 `if __name__ == '__main__':`，紧贴 `#` 无空格，日期动态取昨天）**：业务子流程禁止写 `if __name__ == '__main__':`，底部统一用全 `#` 注释的 `### 测试` 双模式调试桩且**每行紧贴 `#` 不留空格**（信鸽 IDE 取消注释仅删 `#`，带空格必报 `IndentationError`）：模式 A 用 `GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})` + `save_msg = lambda *a, **kw: True` 实现**零改业务正文免后台 `param` 直测下载与补列**；模式 B 启用 `paramItal` 测完整幂等入库；**测试日期一律在注释块内用 `#import datetime` + `#_d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')` 动态取昨天**（严禁写死过旧静态日期如 `'2026-01-01'` 导致下载空表）；测试用 `import` 放注释块内防 `MT002`，提交前必须全部重新 `#` 注释防导入期误执行。
 
 ### 3.2 动态入口签名与日志风格对齐
 
@@ -108,12 +110,12 @@ python main.py "<param_json>" "<executeId>"
 
 #### 日志 API 对齐、5 锚点里程碑日志与分日/整段粒度判据
 1. **底层互通与对齐原则**：`global_data.py` 中的 `zbot.log.init_log(pm)` 与 `GLV_LOG.p()` 底层 100% 互通且满足 `RP002-A`；已有工程严格跟随 `inspect_xinge_env.py` 探测到的主流日志风格，全新空白工程统一默认使用 **`GLV_LOG.p().info/warning/error`**。
-2. **5 锚点里程碑日志与异常摘要契约（兼顾可观测性与 `MT003` 瘦身）**：
+2. **5 锚点里程碑日志与接口响应打印契约（兼顾可观测性与 `MT003` 瘦身）**：
    - ① **开跑与幂等跳过**：`{execute_tag}，已执行过，跳过` / `{execute_tag}，开始执行下载`；
-   - ② **异步导出提交成功**：`{execute_tag}，已提交导出任务：task_id={task_id}`；
-   - ③ **轮询降噪（防 `MT003`）**：长轮询仅在首轮、每 5 轮或完成时打印状态摘要，**严禁在日志中直接打印未截断的完整 `resp.text`**（`MT003_VERBOSE_RESPONSE_LOG` 拦截）或百列 `rpt_config`；
-   - ④ **文件落盘确认**（紧接下载校验完成、`add_excel_col` 之前）：`{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）`；
-   - ⑤ **补列入库收尾**：`{execute_tag}，处理完成，共 {zd_row_count} 行`；所有异常信息须带 `[阶段名]` 并对错误响应做 `[:200]` 截断。
+   - ② **非文件下载 HTTP 接口必打截断响应摘要**：凡非二进制文件下载的接口请求（`requests.get/post/request` 或无 `filename` 的 `page.httpsend`，如查询列表、提交导出任务、获取下载链接等），收到响应后**必须打印切片截断的响应内容摘要**（如 `GLV_LOG.p().info(f'{execute_tag}，[提交导出] 响应：{create_resp.text[:300]}')` 或 `str(res)[:300]`），便于第一时间定位空数据、风控拦截或业务错误码；**严禁直接打印未截断的完整 `resp.text`**（`MT003_VERBOSE_RESPONSE_LOG` 拦截）或百列 `rpt_config`；
+   - ③ **轮询降噪（防 `MT003`）**：长轮询接口仅在首轮、每 5 轮或完成/异常时打印状态与截断响应摘要（如 `poll_resp.text[:200]`）；
+   - ④ **文件下载接口打返回元信息（不打二进制流）+ 落盘确认**：调用带 `filename=` 的 `page.httpsend(...)` 或 `page.downlaod(...)` 时，**承接返回值 `dl_res` 并打印截断元信息**（`GLV_LOG.p().info(f'{execute_tag}，[下载接口] 返回：{str(dl_res)[:300]}')`；用 `requests.get` 下载文件时打印 `status_code` 与字节数，不打印二进制流），紧接落盘校验后打印 `{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）`（仅当响应头为 `{`/`<` 非表格错误报文时解码前 300 字节并抛出 `ValueError`）；
+   - ⑤ **补列入库收尾**：`{execute_tag}，处理完成，共 {zd_row_count} 行`；所有异常信息须带 `[阶段名]` 并对错误响应做 `[:200]`~`[:300]` 截断。
 3. **分日循环 vs 整段区间一次导出判据**：
    - **整段一次导出（不拆天）**：明细报表自带精确日期/时间列（订单/售后/资金流水/差评明细）或业务为区间汇总口径（自定义区间搜索词），且同工程兄弟流程整段导出 → 直接传 `start_date ~ end_date` 一次导出，`execute_tag = f'{account}-{shop_name}-{flow_name}-{start_date}~{end_date}'`；
    - **按天拆分循环**：导出表内无日期列（如商品排行日报，需靠 `'RPA日期': "'" + tem_date` 区分）或平台限单日查询 → 统一用信鸽原生 `zbot.date.opt_difference_date` + `opt_increment_datetime`（满足 `RP004-C`），不手搓 `datetime.strptime` + `while`。
@@ -216,6 +218,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 
 ### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
+#import datetime
 #import global_data
 #global_data.config(['main.py'])
 ### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
@@ -224,7 +227,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
 ### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
 #from a8509353705923231744.param_module import paramItal
 #paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
-#_ok = start('2026-01-01', '2026-01-01', 'demo_account', '示例旗舰店', '新版_商品排行_日')
+#_d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+#_ok = start(_d, _d, 'demo_account', '示例旗舰店', '新版_商品排行_日')
 #GLV_LOG.p().info(f'单文件调试结果: {_ok}')
 ```
 
@@ -297,7 +301,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
    并在交付卡片第 ①、③ 段写明已验证排除的层级（`R0/R6/R5` 实测结论）与 `# TODO` 行号，提示开发者补齐或单独使用 `hello-js-reverse-skill` 专项构建独立 `<前缀>_sign.py`。
 
 ### 5.2 五项基础质量加固红线
-1. **下载前极简清旧、`page.downlaod` 拼写防呆、去硬编码 `sec-ch-ua*` 与 `httpsend` 清理配对**：下载落盘前先用 `if os.path.exists(file_path): os.remove(file_path)` 极简清理同名旧文件（防 `page.downlaod` 异步轮询误判旧文件，严禁为此引入 `uuid4` 临时文件替换体操）；若导出接口异常时可能以 HTTP 200 返回 JSON/HTML 错误包，落盘后可用 2 行原生字节头读取（`open(file_path, 'rb').read(64)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError`）防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操；信鸽 `zweb` 页面下载方法原生拼写即为 **`page.downlaod`**（非 `download`）；移除抓包残留的硬编码 `sec-ch-ua*` 请求头（仅留动态 `page.get_user_agent()`）；每次 `page.httpsend`（含 `filename=` 下载）均在 `finally` 中配对 `page.web_data.pop('data', None)` 防字典残留污染。
+1. **下载前极简清旧、`page.downlaod` 拼写防呆、去硬编码 `sec-ch-ua*` 与 `httpsend` 清理配对**：下载落盘前先用 `if os.path.exists(file_path): os.remove(file_path)` 极简清理同名旧文件（防 `page.downlaod` 异步轮询误判旧文件，严禁为此引入 `uuid4` 临时文件替换体操）；若导出接口异常时可能以 HTTP 200 返回 JSON/HTML 错误包，落盘后可用 2 行原生字节头读取（`with open(file_path, 'rb') as f: head = f.read(64)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError`）防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操；信鸽 `zweb` 页面下载方法原生拼写即为 **`page.downlaod`**（非 `download`）；移除抓包残留的硬编码 `sec-ch-ua*` 请求头（仅留动态 `page.get_user_agent()`）；每次 `page.httpsend`（含 `filename=` 下载）均在 `finally` 中配对 `page.web_data.pop('data', None)` 防字典残留污染。
 2. **显式 HTTP `timeout`**：凡使用 `requests.get/post/request/head`，必须显式传入 `timeout=30`（大文件下载 `timeout=120`）。
 3. **临时 `web.open(...)` 强制 `try...finally: temp_page.close()`**：子流程内临时新开的标签页必须在 `finally` 中关闭；而 `web.get_current_page()` 主登录页归 `main.py` 托管，子流程内严禁关闭。
 4. **异步导出精确 `task_id` 匹配 & 清除抓包硬编码**：严禁盲取导出列表首项 `datas[0]`；彻底清除抓包残留的写死 10~13 位时间戳（`ts___` / `_t` → `int(time.time() * 1000)`）和写死客户公司/店铺 ID（如 `owner_co_id=10000001` → 从 `ck.dic` 动态读取）。

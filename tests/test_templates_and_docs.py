@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""模板 0 ERROR/WARN 校验与 Skill 文档防漂移健康断言。"""
+
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SKILLS_DIR = REPO_ROOT / "skills"
+SCRIPTS_DIR = SKILLS_DIR / "xinge-rpa" / "scripts"
+TEMPLATES_DIR = SKILLS_DIR / "xinge-rpa" / "templates"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import validate_xinge_flow as vf  # noqa: E402
+
+_RE_REAL_BASE65 = re.compile(r"BASE65:[A-Za-z0-9+/=_-]{24,}")
+_RE_LEGACY_V2 = re.compile(r"(?:·\s*v2\.0|（v2\.0）|\bv2\.0\b)")
+
+
+def _parse_frontmatter(md_text: str):
+    lines = md_text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fm = {}
+    for ln in lines[1:]:
+        if ln.strip() == "---":
+            break
+        if ":" in ln and not ln.startswith(" "):
+            k, v = ln.split(":", 1)
+            fm[k.strip()] = v.strip()
+    return fm
+
+
+class TestTemplatesAndDocsHealth(unittest.TestCase):
+    """模板合规性与文档健康断言。"""
+
+    def test_flow_templates_zero_error_zero_warn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cases = [
+                ("flow_http_export.py.tpl", "p_http_demo.py"),
+                ("flow_ui_automation.py.tpl", "p_ui_demo.py"),
+            ]
+            for tpl_name, dst_name in cases:
+                dst = tmp_dir / dst_name
+                dst.write_text((TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8"), encoding="utf-8")
+                diags = vf.validate_single_flow_file(dst)
+                self.assertEqual(diags, [], f"{tpl_name} 期望 0 ERROR, 0 WARN，实际：{diags}")
+
+    def test_app_scaffold_templates_project_zero_error(self):
+        scaffold_dir = TEMPLATES_DIR / "app_scaffold"
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            for tpl_file in scaffold_dir.glob("*.tpl"):
+                dst_name = tpl_file.name[:-4]  # strip .tpl
+                (app_dir / dst_name).write_text(tpl_file.read_text(encoding="utf-8"), encoding="utf-8")
+            diags = vf.validate_xinge_project(app_dir)
+            errors = [d for d in diags if d.level == "ERROR"]
+            self.assertEqual(errors, [], f"app_scaffold 组装工程期望 0 ERROR，实际：{errors}")
+
+    def test_skill_frontmatter_integrity(self):
+        expected_skills = ["xinge-check", "xinge-create", "xinge-migration", "xinge-rpa"]
+        for name in expected_skills:
+            md_path = SKILLS_DIR / name / "SKILL.md"
+            self.assertTrue(md_path.is_file(), f"缺少 {md_path}")
+            fm = _parse_frontmatter(md_path.read_text(encoding="utf-8"))
+            self.assertEqual(fm.get("name"), name, f"{md_path} frontmatter name 不一致")
+            if name == "xinge-rpa":
+                self.assertEqual(fm.get("disable-slash-command"), "true")
+                self.assertEqual(fm.get("user-invocable"), "false")
+
+    def test_no_raw_open_read_file_lock_in_skills(self):
+        for p in SKILLS_DIR.rglob("*"):
+            if p.is_file() and p.suffix in (".md", ".tpl"):
+                text = p.read_text(encoding="utf-8")
+                self.assertNotIn(
+                    "open(file_path, 'rb').read(",
+                    text,
+                    f"{p.relative_to(REPO_ROOT)} 残留裸 open(file_path, 'rb').read( 存在 Windows 文件锁隐患",
+                )
+
+    def test_migration_template_a_no_temp_contradiction(self):
+        mig_md = (SKILLS_DIR / "xinge-migration" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("将自动生成 `*_migration_temp.py`", mig_md)
+
+    def test_no_legacy_v2_markers_in_docs_and_script_headers(self):
+        for p in SKILLS_DIR.rglob("*"):
+            if not p.is_file():
+                continue
+            if p.suffix in (".md", ".tpl"):
+                text = p.read_text(encoding="utf-8")
+                self.assertIsNone(
+                    _RE_LEGACY_V2.search(text),
+                    f"{p.relative_to(REPO_ROOT)} 残留旧版 v2.0 标记",
+                )
+            elif p.suffix == ".py" and p.parent.name == "scripts":
+                head = "\n".join(p.read_text(encoding="utf-8").splitlines()[:20])
+                self.assertIsNone(
+                    _RE_LEGACY_V2.search(head),
+                    f"{p.relative_to(REPO_ROOT)} 顶部 docstring 残留旧版 v2.0 标记",
+                )
+
+    def test_entry_skill_line_count_guardrails(self):
+        create_lines = len((SKILLS_DIR / "xinge-create" / "SKILL.md").read_text(encoding="utf-8").splitlines())
+        migration_lines = len((SKILLS_DIR / "xinge-migration" / "SKILL.md").read_text(encoding="utf-8").splitlines())
+        rpa_lines = len((SKILLS_DIR / "xinge-rpa" / "SKILL.md").read_text(encoding="utf-8").splitlines())
+        self.assertLessEqual(create_lines, 195, f"xinge-create/SKILL.md 过长：{create_lines} 行")
+        self.assertLessEqual(migration_lines, 195, f"xinge-migration/SKILL.md 过长：{migration_lines} 行")
+        self.assertLessEqual(rpa_lines, 155, f"xinge-rpa/SKILL.md 过长：{rpa_lines} 行")
+
+    def test_templates_use_dynamic_yesterday_and_download_log(self):
+        for tpl_name in ("flow_http_export.py.tpl", "flow_ui_automation.py.tpl"):
+            text = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
+            self.assertIn("datetime.timedelta(days=1)", text, f"{tpl_name} 测试桩应动态计算昨天")
+            self.assertNotIn("start('2026-03-01'", text, f"{tpl_name} 不应写死过旧测试日期")
+        http_tpl = (TEMPLATES_DIR / "flow_http_export.py.tpl").read_text(encoding="utf-8")
+        self.assertIn("str(dl_res)[:300]", http_tpl)
+        self.assertIn("status={file_resp.status_code}", http_tpl)
+
+    def test_desensitization_no_real_base65_secret(self):
+        for scan_root in (SKILLS_DIR, REPO_ROOT / "tests"):
+            for p in scan_root.rglob("*"):
+                if p.is_file() and p.suffix in (".md", ".tpl", ".py", ".json"):
+                    text = p.read_text(encoding="utf-8")
+                    self.assertIsNone(
+                        _RE_REAL_BASE65.search(text),
+                        f"{p.relative_to(REPO_ROOT)} 疑似包含真实 BASE65 长密文",
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()
