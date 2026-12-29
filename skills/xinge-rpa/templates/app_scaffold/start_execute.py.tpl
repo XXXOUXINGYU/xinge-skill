@@ -3,16 +3,17 @@
 '''
 from zbot.by import GLV_Z, GLV_LOG
 from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
-# import r_example_report
 
 
-def start(account='', shop_name='', data_range='全部', app_process=''):
+def start(account='', shop_name='', data_range='全部', app_process='', shop_num='', p_config=None):
     '''
     按账号配置的 app_process 依次调度各业务子流程，支持整体异常重试
     @param account: 当前登录账号
     @param shop_name: 当前店铺名称
     @param data_range: 数据范围
     @param app_process: 逗号分隔的待执行流程中文 KEY 列表
+    @param shop_num: 商户编号 / 店铺 ID（可选透传）
+    @param p_config: 当前账号扩展配置字典（可选透传）
     @return: bool 所有应执行子流程是否全部成功
     '''
     _zd_result = True
@@ -25,23 +26,7 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
 
     for idx in range(retry):
         try:
-            #=================================1、示例平台-报表模块-HTTP数据导出==============================================
-            # result = dete_exec_msg_sub(
-            #     glvc=GLV_Z,
-            #     shop_sign=shop_unique_tag,
-            #     app_process=app_process,
-            #     curr_process='示例平台-报表模块-HTTP数据导出'
-            # )
-            # zd_opt_key = result['zd_opt_key']
-            # if result['zd_opt_result'] == False:
-            #     GLV_LOG.p().info(f'{account}-开始执行-{zd_opt_key}')
-            #     flow_ok = r_example_report.start(start_date, end_date, account, shop_name, zd_opt_key)
-            #     if flow_ok == True:
-            #         save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
-            #     else:
-            #         _zd_result = False
-            # else:
-            #     GLV_LOG.p().info(f'{account}-未配置或已执行-{zd_opt_key}，当前跳过')
+            # 在此处按标准 dete_exec_msg_sub + save_msg 幂等块顺序追加各业务子流程调度
 
             err_status = False
             break

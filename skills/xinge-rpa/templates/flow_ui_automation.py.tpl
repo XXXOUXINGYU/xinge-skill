@@ -106,7 +106,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             if work_page is not None:
                 work_page.close()
 
-        # 4. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
+        # 4. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁传非空 str_col/flow_key 或 end_excel=True）
         add_col = {
             'RPA日期': "'" + tem_date,
             '店铺名': shop_name,
@@ -117,6 +117,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
             add_col=add_col,
             glv=GLV_Z
         )
+        if zd_row_count < 2:
+            GLV_LOG.p().warning(f'{execute_tag}，当前表格仅表头无有效数据行，data_storage 将跳过入库')
 
         # 5. 数据入库与成功执行记录回写（严格透传 table_row_sum / table_head_data 满足官方 RP004-K）
         data_storage(
@@ -134,21 +136,21 @@ def start(start_date, end_date, account, shop_name, flow_name):
             store='是',
             sign=execute_tag
         )
-        GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')
+        GLV_LOG.p().info(f'{execute_tag}，处理完成，总行数={zd_row_count}（有效数据 {max(0, zd_row_count - 1)} 条）')
 
     return _zd_flow_result
 
 
-### 测试（提交前保持全注释；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError）
-### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释即可直跑，零改业务正文）：
-#import datetime
-#import global_data
-#global_data.config(['main.py'])
-#GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
-#save_msg = lambda *a, **kw: True
-#_d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
-#_ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-网页UI自动化导出')
-#GLV_LOG.p().info(f'单文件调试结果: {_ok}')
-### 模式 B（有后台 BASE65 调试参数测完整幂等与入库：将上方 GLV_Z.update 与 save_msg 两行替换为下方两行即可）：
-#from a8509353705923231744.param_module import paramItal
-#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+### 测试（提交前保持全注释防 PY008；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格）
+### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释直跑；外层 __main__ 防 main.py 导入误执行）：
+#if __name__ == '__main__':
+#    import datetime, global_data
+#    global_data.config(['main.py'])
+#    GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#    save_msg = lambda *a, **kw: True
+#    _d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+#    _ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-网页UI自动化导出')
+#    GLV_LOG.p().info(f'单文件调试结果: {_ok}')
+### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认保留 save_msg 覆写与 way=0 防污染正式幂等库与入库，真测入库再删）：
+#    from a8509353705923231744.param_module import paramItal
+#    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}

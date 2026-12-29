@@ -73,14 +73,14 @@
 将抓包报文翻译成信鸽代码前，先做“原生减法”与粒度定型，避免写出一身学院派模型口音：
 1. **减法铁律 ① 禁写网关式入参体检**：`start_date`/`end_date`/`account`/`shop_name`/`shop_id` 由上游 `main.py` + `paramItal` 可信传入，严禁在入口开头编写 `.isoformat() !=` 格式反验、`first > last`、`not account`、`isinstance(..., bool)` 等冗余校验；
 2. **减法铁律 ② 按需精简请求链（禁硬塞页面顺带列表查询）**：点击查询再导出时 Network 会同时记录 `list` 和 `export`；**只要导出接口不依赖前置查询返回参数即可导出，直接请求导出接口**（对齐原生 `xhs_order_management.py` / `sycm_goods_product_ranking_day.py`）；仅当导出依赖前置动态参数或用户明确要求查 `total == 0` 跳过时才加查询，且二态工程空数据跳过必须 `return True`（严禁在无 `is None` 分支的二态工程里擅自 `return None`）；
-3. **减法铁律 ③ 禁嵌套 `def` 闭包 & 禁写 `if __name__ == '__main__':`**：严禁在 `start()` 内套娃定义 `def sign_headers(...)` 等闭包函数，严禁写 `if __name__ == '__main__':`；
-4. **三类报表口径与 `'RPA日期'` / 纯 JSON 防科学计数法判据**：
+3. **减法铁律 ③ 禁嵌套 `def` 闭包 & 禁手搓 WPS 补列兼容分支**：严禁在 `start()` 内套娃定义 `def sign_headers(...)` 等闭包函数，严禁因开发机无 WPS 就手写 `winreg` 或 `_openpyxl_add_excel_col` 分支绕过官方 `add_excel_col`；
+4. **三类报表口径与 `'RPA日期'` / 防科学计数法判据**：
    - **区间范围整段导出（表内自带日期列）**：明细表自带精确日期/时间列或区间汇总口径 → 不拆天，`execute_tag = f'{account}-{shop_name}-{flow_name}-{start_date}~{end_date}'`，**`'RPA日期': f"'{start_date}~{end_date}"`**（若平台限制单次最大跨度如 30/31 天且已装 `a8499646584401379328`，复用 `tools_other.split_date_range` 分段）；
    - **按天拆分循环（表内无日期列）**：导出表无日期列或平台限单日查询 → 用 `zbot.date.opt_difference_date` + `opt_increment_datetime` 拆天，**`'RPA日期': "'" + tem_date`**；
-   - **无周期累计快照（页面无日期筛选，如微盟累计会员概览）**：不拆天、不贴历史 `end_date`，固定取昨日 `snapshot_date = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')`，`execute_tag` 与 **`'RPA日期': "'" + snapshot_date`** 均落昨日口径；
-   - **纯 JSON 看板自建 `.xlsx` 防科学计数法**：使用基础包标配 `openpyxl.Workbook()` 落盘时，数据单元格一律转为 `'' if val is None else str(val)` 并设 **`cell.number_format = '@'`**（原生文本格式防科学计数法）；平台原生下载表含长 ID 列传 `add_excel_col(..., str_col=[...])`。
+   - **无周期累计快照（页面无日期筛选，如微盟累计会员概览）**：不拆天、不贴历史 `end_date`，固定取昨日 `snapshot_date = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')`，`execute_tag` 与 **`'RPA日期': "'" + snapshot_date`** 均落昨日口径，**必须在注释写明“页面无时间筛选，忽略 `start_date`/`end_date` 固定取昨日累计快照”（防官方 `DQ004` 扣分）且 `deter_exe_msg` 传 `uni_ident='是'`（防 `back` 补数重复入库）**；
+   - **纯 JSON 自建 `.xlsx` 与平台下载 `.csv` 防科学计数法**：使用基础包标配 `openpyxl.Workbook()` 落盘（`.csv` 先用标准库 `csv` 按字符串读入，严禁直接调 WPS `excel_save` 打开截断长数字），数据单元格一律转为 `'' if val is None else str(val)` 并设 **`cell.number_format = '@'`**（**严禁给 `add_excel_col` 传非空 `str_col`，底层遇数值必炸 `TypeError`**）。
 
-抓包遇懒加载组件（需滚动页面、切换 Tab 或点击刷新才触发目标请求）时，**必须由 Agent 自己一次性滚动并捕获目标组件完整请求，严禁只抓到同页其他组件就中途停车交半成品**。抓包分析完毕后，若目标正式模块尚不存在且无导出入口/业务口径歧义，**直接自动补齐空白目录缺失的四层骨架（绝不覆盖已有文件）、进入代码生成、单文件自检、安全增量接通 `start_execute.py`（只增不改存量块）与全工程联调校验，严禁因空白目录或缺少基础指令集而中途暂停等确认**；仅当目标指向已有正式 `.py` 文件、存在互斥业务口径分歧或用户显式要求先看方案时，才先输出 1 次条件确认单等待用户拍板。
+抓包遇懒加载组件（需滚动页面、切换 Tab 或点击刷新才触发目标请求）时，**必须由 Agent 自己一次性滚动并捕获目标组件完整请求，严禁只抓到同页其他组件就中途停车交半成品**。抓包分析完毕后，除目标同名正式 `.py` 文件已存在（仅用 1 句话询问是否覆写）外，**必须 100% 自主拍板直接自动补齐空白目录缺失骨架（绝不覆盖已有文件、绝不碰 `_tools.json`）、生成代码、`--mode file` 自检清零、安全增量接通 `start_execute.py`（只增不改存量块）并跑 `--mode project` 联调校验；严禁因页面无直接导出按钮需拼表、拟定流程中文 KEY、判断日期口径、空白目录或缺少基础指令集而中途暂停让用户回复确认**！
 
 ---
 
@@ -102,9 +102,9 @@
 ## 4. 新建子流程代码交付自检核对单（v3.0 跨模型硬锁）
 
 落盘正式业务模块 `.py` 后，必须运行 `validate_xinge_flow.py --mode file --json`，只要命中任一 `ERROR`、`MODEL_ACCENT_*`、`MT002_*`、`RP004_*`、`EXCESSIVE_*` 或 `SC002_*` 必须当场重写清零（随后安全增量接通 `start_execute.py` 并跑 `--mode project` 联调校验）：
-1. **零模型口音与原生减法**：严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、函数内嵌套 `def` 闭包、业务子流程写 `if __name__ == '__main__':`、开头网关式入参体检、`zipfile.ZipFile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)` 与过度 `try...except`；顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`），常规流（`<250` 行）单函数顺写；
-2. **动态对齐入口签名、日志与 5 锚点里程碑**：入口与日志跟随既有工程（空白目录默认 5 参数 `start` + `GLV_LOG.p()`）；覆盖开跑/幂等跳过、异步提交含 `task_id`、轮询降噪（**禁日志直打未截断 `resp.text`** 防 `MT003`）、文件落盘含字节数、补列入库含总行数，异常带阶段名与 `[:200]` 截断；
+1. **零模型口音与原生减法**：严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、函数内嵌套 `def` 闭包、手写 `_openpyxl_add_excel_col` 绕过官方 `add_excel_col`、开头网关式入参体检、`zipfile.ZipFile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)` 与过度 `try...except`；顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`），常规流（`<250` 行）单函数顺写；
+2. **动态对齐入口签名、日志与 5 锚点里程碑**：入口与日志跟随既有工程（空白目录默认 5 参数 `start` + `GLV_LOG.p()`）；覆盖开跑/幂等跳过、异步提交含 `task_id`、轮询降噪（**禁日志直打未截断 `resp.text`** 防 `MT003`）、文件落盘含字节数、补列入库区分 `总行数={zd_row_count}（有效数据 {max(0, zd_row_count - 1)} 条）`（`<2` 行打 `warning`），异常带阶段名与 `[:200]` 截断；
 3. **幂等、文件名与归档标准（`RP004`）**：前置 `deter_exe_msg`（`execute_tag` 顺序 `account-shop_name-flow_name`）+ `folder_create` + `get_file_name`（`{flow_name}` 在前 `{shop_name}` 在后）；
-4. **SDK 原生拼写与避坑**：浏览器直下严格 `page.downlaod(...)`（轮询文件大小 `> 0`；若导出接口异常时可能以 HTTP 200 返回 JSON/HTML 错误包，落盘后可用 2 行原生字节头读取 `with open(file_path, 'rb') as f: head = f.read(64)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError` 防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操），`page.httpsend` 用单数 `header=` 并在 `finally` 清理 `page.web_data.pop('data', None)`，动态 UA 用 `page.get_user_agent()`（禁硬编码 `Chrome/xxx`）；
-5. **补列入库排雷**：`add_excel_col` 严禁无守卫传 `flow_key=flow_name` 与 `end_excel=True`，`add_col` 严格对齐兄弟流程审计列（禁擅自编造筛选条件列污染表结构），`'RPA日期'` 单日与区间值均加前导 `"'"`，解包 `zd_row_count, zd_gauge_data` 透传 `data_storage(table_row_sum=..., table_head_data=...)`；
-6. **返回契约与双模式免 `param` 单测桩**：严禁漏写 `return` 隐式返回 `None`；底部统一写**紧贴 `#` 无空格**的 `### 测试` 双模式调试桩——**模式 A 的 8 行代码连续排成一整块（选中一键取消注释直跑）**，模式 B 的 `paramItal` 两行独立放最下方；店铺名/账号必须用 `'示例旗舰店'` 等脱敏占位词，严禁写入真实客户店铺名；测试 `import` 放注释块内防 `MT002`，提交前必须全部重新 `#` 注释。
+4. **SDK 原生拼写与避坑**：浏览器直下严格 `page.downlaod(...)`（轮询文件大小 `> 0`；落盘后用 2 行原生字节头读取 `with open(file_path, 'rb') as f: head = f.read(300)` 检查非 `b'{'`/`b'<'` 开头，报错直抛 `ValueError` 防假 `.xlsx` 挂死 WPS，严禁引入 `zipfile` 体操），`page.httpsend`/`downlaod` 用单数 `header=` 并在 `finally` 清理 `page.web_data.pop('data', None)`，动态 UA 用 `page.get_user_agent()`（禁硬编码 `Chrome/xxx`）；
+5. **补列入库排雷**：`add_excel_col` 严禁传非空 `str_col`（底层必炸 `TypeError`）、无守卫传 `flow_key=flow_name` 与 `end_excel=True`，`add_col` 严格对齐兄弟流程审计列（禁擅自编造筛选条件列污染表结构），`'RPA日期'` 单日与区间值均加前导 `"'"`，解包 `zd_row_count, zd_gauge_data` 透传 `data_storage(table_row_sum=..., table_head_data=...)`；
+6. **返回契约与 `#if __name__ == '__main__':` 单测桩**：严禁漏写 `return` 隐式返回 `None`；底部统一写**紧贴 `#` 无空格**的 `### 测试` 双模式调试桩——**模式 A 以 `#if __name__ == '__main__':` 开头全部 8 行连续排成一整块**（框选取消注释直跑，防 `main.py` 导入误执行），模式 B 默认保留 `save_msg` 覆写与 `GLV_Z['_glv_数据存储'] = {'way': 0}` 防污染正式库；店铺名/账号必须用 `'示例旗舰店'` 等脱敏占位词；提交前必须全部重新 `#` 注释防 `PY008`。

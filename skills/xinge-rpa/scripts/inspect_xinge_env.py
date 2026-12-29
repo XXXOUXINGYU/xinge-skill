@@ -172,7 +172,7 @@ def _check_local_debug_preflight(
                 alerts.append(
                     {
                         "code": "MISSING_WPS_COM",
-                        "summary": "本机未注册 WPS 表格 COM 组件（`ket.Application`），`zbot.excel` / `add_excel_col` 默认依赖 WPS COM，本机单测走到补列步会报 `(-2147221005, '无效的类字符串')`（安装/修复 WPS Office 即可）。",
+                        "summary": "本机未注册 WPS 表格 COM 组件（`ket.Application`），`zbot.excel` / `add_excel_col` 默认依赖 WPS COM，本机单测走到补列步会报 `(-2147221005, '无效的类字符串')`（此为本机环境提示，生产执行机已装 WPS；**严禁在业务代码内手写 `winreg` 或 `_openpyxl_add_excel_col` 兼容分支绕过官方 `add_excel_col`**）。",
                     }
                 )
         except Exception:
@@ -1922,20 +1922,20 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             "- **[空白新应用骨架对齐引导]**：当前工程无任何既有兄弟子流程代码可参考！生成代码前请按业务形态读取 "
             "`<CORE_DIR>/templates/flow_http_export.py.tpl` / `flow_json_to_excel.py.tpl` / `flow_ui_automation.py.tpl`，"
             "对齐外层单函数骨架（默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`，"
-            "顶层仅 `web = zweb()`，地道变量名 `_zd_flow_result`/`zd_directory`/`execute_tag`/`zd_file_name` 与模式 A 连续 8 行调试桩），"
+            "顶层仅 `web = zweb()`，地道变量名 `_zd_flow_result`/`zd_directory`/`execute_tag`/`zd_file_name` 与 `#if __name__ == '__main__':` 连续 8 行调试桩），"
             "内部取数、拼表与循环形态完全按真实接口灵活编写（勿生搬硬套分页或冗余转换）！"
         )
         missing_fw = [f for f in ("main.py", "global_data.py", "start_execute.py") if f not in data["framework_files_present"]]
         if missing_fw or not data.get("has_base_flow_pack"):
             fw_hint = f"缺少框架文件 `{', '.join(missing_fw)}`" if missing_fw else "框架入口已就绪"
             pack_hint = (
-                "未检测到纵道基础流程指令集 `a8509353705923231744`（该包只能由信鸽客户端云端安装，Agent 不可自建或中途询问安装，仅在最终交付卡片第 ② 段提醒用户安装）"
+                "未检测到纵道基础流程指令集 `a8509353705923231744`（该包只能由信鸽客户端云端引入，严禁 Agent 改写 `_tools.json` 或从本机其他项目硬拷 `a*` 目录，仅在最终交付卡片第 ② 段首行加粗提醒用户先在客户端引入）"
                 if not data.get("has_base_flow_pack")
                 else "已检测到基础流程指令集"
             )
             lines.append(
                 f"- **[空白新应用自动初始化指引]**：检测到当前目录{fw_hint}，且{pack_hint}。"
-                "**严禁因此中途暂停或询问用户确认**：请直接基于 `<CORE_DIR>/templates/app_scaffold/` 自动补齐缺失的四层入口文件（绝不覆盖已有文件）并挂载新业务子流程，一气呵成交付！"
+                "**严禁以确认骨架、确认流程中文 KEY、页面无导出按钮拼表口径或缺少指令集为由中途暂停让用户回复确认**：请自主拍板直接基于 `<CORE_DIR>/templates/app_scaffold/` 仅补齐缺失的 `main.py`/`global_data.py`/`start_execute.py`（绝不覆盖已有文件，**绝不创建或改写 `_tools.json`**）并挂载新业务子流程，一气呵成交付！"
             )
     lines.append("")
 

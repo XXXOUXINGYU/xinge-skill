@@ -40,7 +40,8 @@ class TestInspectXingeEnv(unittest.TestCase):
         md = ixe._render_markdown(report)
         self.assertIn("[非信鸽注册目录提醒]", md)
         self.assertIn("[缺失核心基础包提醒]", md)
-        self.assertIn("严禁因此中途暂停或询问用户确认", md)
+        self.assertIn("严禁以确认骨架、确认流程中文 KEY、页面无导出按钮拼表口径或缺少指令集为由中途暂停让用户回复确认", md)
+        self.assertIn("严禁在业务代码内手写 `winreg` 或 `_openpyxl_add_excel_col`", md)
         self.assertNotIn("请触发条件确认单询问用户", md)
 
         # 模拟信鸽客户端已注册 19 位 ID 目录且已安装两套基础包目录

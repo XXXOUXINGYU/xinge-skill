@@ -6,8 +6,8 @@
 - `--mode file`（AI 新生成/迁移的 `*_temp.py` 强门禁）：
   1. 跨模型去口音硬锁（`MODEL_ACCENT_*`）：拦截类型注解/`typing`/`from __future__ import annotations`、`zipfile` 验 `.xlsx`/`NamedTemporaryFile`/密集 `isinstance(..., bool)`/冗余 `class`、函数内嵌套 `def` 闭包、业务子流程写 `if __name__ == '__main__':`、开头网关式入参校验体操、过度 `try...except`、以及 `<250` 行流拆碎 `_xxx` 函数与顶层常量堆砌；
   2. 客户端官方审查（`v1.0.30`）`critical`/`major` 规则前置：`RP004`（`execute_tag` 顺序、`get_file_name` 顺序、`add_excel_col` + `data_storage` 双返透传）、`PY001/002/006/008`、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`SC002` 硬编码 Chrome UA、`MT001` 单反斜杠路径拼接、`MT002` 顶层未使用导入、`MT003` 日志直打未截断 `.text` 响应体；
-  3. 公共包与 `zbot` SDK 必崩地雷拦截：`page.download` 拼写错、`add_excel_col(flow_key=非空无守卫)`、`add_excel_col(end_excel=True)`、`wait_element(wait=1)` 漏传 `waitType=1`；
-  4. 遵循贵司原生习惯：业务子流程底部统一使用紧贴 `#` 无空格的全注释 `### 测试` 调试块（禁写 `if __name__ == '__main__':`），且严禁模块顶层未注释的执行调用。
+  3. 公共包与 `zbot` SDK 必崩地雷拦截：`page.download` 拼写错、`add_excel_col(flow_key=非空无守卫)`、`add_excel_col(end_excel=True)`、`add_excel_col(str_col=非空)`、`wait_element(wait=1)` 漏传 `waitType=1`、手写 `winreg`/`_openpyxl_add_excel_col` 绕过官方 `add_excel_col`；
+  4. 遵循贵司原生习惯与官方 `PY007` 规范：业务子流程底部统一使用 `#if __name__ == '__main__':` 包裹的紧贴 `#` 无空格全注释 `### 测试` 调试块（测时取消注释防导入期爆炸，上线前保持全注释防 `PY008`），且严禁模块顶层裸露未保护的执行调用。
 - `--mode project`（投产前全链路审计）：
   动态从 `start_execute.py` 幂等块反推任意合法入口名与嵌套 `save_msg` 包装函数，消除存量历史风格噪音，同时输出「信鸽客户端官方审查（`v1.0.30`）门禁预判」（含 `RP002` `main.py`/`global_data.py` 与 `RP003` `shop_unique_tag` 校验）。
 
@@ -1117,6 +1117,18 @@ def validate_single_flow_file(
                     flow_entry_defs[stmt.name] = stmt
                 elif stmt.name.startswith("_") and not stmt.name.startswith("__"):
                     private_helper_defs[stmt.name] = stmt
+                if strict_new_flow and is_business_flow:
+                    lname_fn = stmt.name.lower()
+                    if "wps_com" in lname_fn or ("add_excel_col" in lname_fn and stmt.name != "add_excel_col"):
+                        diags.append(
+                            Diagnostic(
+                                "ERROR",
+                                "BYPASS_OFFICIAL_ADD_EXCEL_COL",
+                                f_label,
+                                stmt.lineno,
+                                f"禁止在业务子流程内手写私有兼容函数 `{stmt.name}()` 绕过官方 `add_excel_col`（官方函数内置 `mteReplace`/`mteChange` 入库清洗且属客户端 `RP004-J` critical 必审项；开发机无 WPS 仅影响本机单测，正式代码必须直接调用 `add_excel_col`）",
+                            )
+                        )
             if strict_new_flow and is_business_flow:
                 nested_stack = list(stmt.body)
                 while nested_stack:
@@ -1149,16 +1161,23 @@ def validate_single_flow_file(
                 )
             continue
         if _is_main_guard(stmt):
-            if strict_new_flow and is_business_flow:
-                diags.append(
-                    Diagnostic(
-                        "ERROR",
-                        "MODEL_ACCENT_MAIN_GUARD",
-                        f_label,
-                        stmt.lineno,
-                        "业务子流程禁止使用 `if __name__ == '__main__':`（贵司原生规范：底部请统一使用紧贴 `#` 无空格的全注释 `### 测试` 调试块）",
-                    )
+            if is_business_flow:
+                has_lambda_patch = any(
+                    isinstance(sub, ast.Assign)
+                    and isinstance(sub.value, ast.Lambda)
+                    and any(isinstance(t, ast.Name) and t.id in ("save_msg", "data_storage", "deter_exe_msg") for t in sub.targets)
+                    for sub in ast.walk(stmt)
                 )
+                if strict_new_flow or has_lambda_patch:
+                    diags.append(
+                        Diagnostic(
+                            "WARN",
+                            "UNCOMMENTED_MAIN_DEBUG_BLOCK",
+                            f_label,
+                            stmt.lineno,
+                            "底部 `if __name__ == '__main__':` 单测调试块尚未 `#` 注释（单测时外层 `__main__` 可防 `main.py` 导入误执行，但交付/上线前请整块保持紧贴 `#` 注释，避免 `save_msg = lambda` 触发客户端审查 `PY008` 同名覆盖扣分）",
+                        )
+                    )
             continue
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             val = stmt.value
@@ -1839,19 +1858,24 @@ def validate_single_flow_file(
                         )
                     )
 
-            # 公共包必崩雷 1 & 2：add_excel_col(flow_key=非空) / add_excel_col(end_excel=True) + RP004-J 解包
+            # 公共包必崩雷 1 & 2 & 3：add_excel_col(flow_key=非空) / end_excel=True / str_col=非空 + RP004-J 解包
             if fn_tail == "add_excel_col":
                 unpacked_two = call_assign_target_len.get(id(node), 0) == 2
                 add_excel_col_calls.append((node.lineno, unpacked_two))
                 flow_key_node: Optional[ast.AST] = None
                 end_excel_node: Optional[ast.AST] = None
+                str_col_node: Optional[ast.AST] = None
                 for kw in node.keywords:
                     if kw.arg == "flow_key":
                         flow_key_node = kw.value
                     elif kw.arg == "end_excel":
                         end_excel_node = kw.value
+                    elif kw.arg == "str_col":
+                        str_col_node = kw.value
                 if flow_key_node is None and len(node.args) >= 4:
                     flow_key_node = node.args[3]
+                if str_col_node is None and len(node.args) >= 5:
+                    str_col_node = node.args[4]
                 if flow_key_node is not None and not has_mte_replace_guard:
                     is_empty_fk = isinstance(flow_key_node, ast.Constant) and flow_key_node.value in ("", None)
                     if not is_empty_fk:
@@ -1874,6 +1898,21 @@ def validate_single_flow_file(
                             "严禁传 `add_excel_col(..., end_excel=True)`：公共包源码形参 `end_excel` 遮蔽了全局函数名，传 `True` 必抛 `TypeError: 'bool' object is not callable`",
                         )
                     )
+                if str_col_node is not None:
+                    is_empty_sc = (
+                        (isinstance(str_col_node, (ast.List, ast.Tuple)) and len(str_col_node.elts) == 0)
+                        or (isinstance(str_col_node, ast.Constant) and str_col_node.value in ("", None))
+                    )
+                    if not is_empty_sc:
+                        diags.append(
+                            Diagnostic(
+                                "ERROR" if strict_new_flow else "WARN",
+                                "ADD_EXCEL_COL_STR_COL_BUG",
+                                f_label,
+                                node.lineno,
+                                f"禁止向 `add_excel_col` 传入非空 `str_col={_short_expr(str_col_node, 40)}`：底层 `excel_module.py` 第 186 行 `'\"'\" + loop_excel[idx-1]'` 遇数值（`int`/`float`）或空单元格必抛 `TypeError`！若 `.csv`/`.xlsx` 需防科学计数法，请先用 `csv` + `openpyxl` 全文本（`str(val)` + `cell.number_format = '@'`）写盘后再调 `add_excel_col`",
+                            )
+                        )
 
             # RP004-K：data_storage 必须传 table_row_sum & table_head_data
             elif fn_tail == "data_storage":
@@ -3729,6 +3768,56 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
                         )
                     )
                     existing_drift_keys.add((str(py_file), ac_ln))
+
+    # 6. 检测项目内导入的顶层 a<15+位数字> 公共包物理目录是否缺失（防“_tools.json 假安装”导致运行炸 ModuleNotFoundError）
+    imported_packs: Set[str] = set()
+    scan_pack_files: List[Path] = []
+    for fw_name in ("main.py", "global_data.py", "start_execute.py"):
+        fp = app_dir / fw_name
+        if fp.is_file():
+            scan_pack_files.append(fp)
+    scan_pack_files.extend(top_py_files)
+    scan_pack_files.extend(local_pkg_py_files)
+    for pf in scan_pack_files:
+        try:
+            p_tree = _parse_ast_quiet(pf.read_text(encoding="utf-8-sig"), filename=str(pf))
+        except Exception:
+            continue
+        for nd in ast.walk(p_tree):
+            if isinstance(nd, ast.Import):
+                for al in nd.names:
+                    root_seg = (al.name or "").split(".")[0]
+                    if re.match(r"^a\d{15,}$", root_seg):
+                        imported_packs.add(root_seg)
+            elif isinstance(nd, ast.ImportFrom) and nd.module:
+                root_seg = nd.module.split(".")[0]
+                if re.match(r"^a\d{15,}$", root_seg):
+                    imported_packs.add(root_seg)
+
+    _KNOWN_PACK_NAMES = {
+        "a8509353705923231744": "纵道基础流程指令集",
+        "a8499646584401379328": "纵道基础工具指令集",
+        "a8509782927837839360": "纵道登录扩展指令集",
+        "a8728973842398773248": "纵道抖音流程指令集",
+        "a8744590730164502528": "纵道拼多多流程指令集",
+        "a8536964372896784384": "纵道淘宝流程指令集",
+        "a8787762173989027840": "纵道京东流程指令集",
+    }
+    missing_pack_dirs = sorted(pk for pk in imported_packs if not (app_dir / pk).is_dir())
+    if missing_pack_dirs:
+        desc = "、".join(
+            f"`{pk}`（{_KNOWN_PACK_NAMES[pk]}）" if pk in _KNOWN_PACK_NAMES else f"`{pk}`"
+            for pk in missing_pack_dirs
+        )
+        diags.append(
+            Diagnostic(
+                "WARN",
+                "MISSING_LOCAL_PACK_DIR",
+                str(app_dir),
+                1,
+                f"代码导入了公共指令集 {desc}，但当前目录缺失对应物理包目录（直接运行将报 `ModuleNotFoundError`）：请在信鸽客户端内引入上述指令集（严禁手动改写 `_tools.json` 或跨项目硬拷 `a*` 目录）",
+            )
+        )
 
     diags.sort(key=lambda d: (0 if d.level == "ERROR" else 1, d.file, d.line))
     return diags

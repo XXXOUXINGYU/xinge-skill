@@ -54,7 +54,7 @@ python main.py "<param_json>" "<executeId>"
 | 京东京准通 | `jzt_` | `jzt_finance.py`、`jzt_trade_summary.py` |
 
 ### 2.3 正式模块命名与 `start_execute.py` 安全增量接通规约
-1. **已指定具体目标 `.py` 路径**：直接写入该文件（若该正式文件已存在则先经条件确认单确认）。
+1. **已指定具体目标 `.py` 路径**：直接写入该文件（仅当该正式文件物理已存在时，用 1 句话询问用户是否覆写）。
 2. **仅提供目标信鸽应用目录**：默认直接新建正式模块 **`<应用前缀>_<英文语义>.py`**（首行三引号 docstring 写明原中文流程名 / 流程 KEY）；仅当用户显式声明“先建临时测试文件 / 暂不挂载”时才加 `_migration_temp.py` / `_create_temp.py` 后缀。
 3. **`start_execute.py` 安全增量接通（只增不改存量块）**：当目标目录已存在 `start_execute.py`（且用户未显式要求暂不挂载）时，定点读取其顶部 `import` 与末尾 1 个标准调度块，**100% 沿用该工程真实的局部变量名、分隔线与调用实参**，只在顶部追加 `import <正式模块名>`、在调度循环末尾追加新块（严禁改动存量块），并立即运行 `validate_xinge_flow.py --mode project` 校验全链路签名与幂等闭环。信鸽 `dete_exec_msg_sub` 后台白名单天然隔离，未在后台 `config.应用流程` 启用该 KEY 时不会误触发。
 
@@ -77,8 +77,8 @@ python main.py "<param_json>" "<executeId>"
    - **严禁在文件顶部为底部被注释的测试块多写冗余 `import`**（如未在正文用到的 `import global_data`、`from ... import paramItal`，会触发客户端 `MT002` 扣分；应放在底部注释块内部）。
    - **禁止在模块顶层抽离一堆单次使用的短标量全局常量**（如 `REFERER`、`EXPORT_URL`、`MAX_DAYS`、`USER_AGENT` 等）——就近定义在业务步骤内即可。
    - **顶层安全铁律**：除 `web = zweb()` 外，**严禁在模块顶层编写任何未注释的业务执行调用**（如顶层裸调 `start(...)` 或 `login(...)`）。
-2. **去模型口音物理硬禁区（AST `MODEL_ACCENT_*` 强拦截，违者必须返工）**：
-   - **零类型注解、零 `class` 包装、零嵌套 `def`、禁写 `if __name__ == '__main__':`**：严禁 `from __future__ import annotations`、`from typing import ...`、任何函数参数/返回值/变量类型注解（`: str` / `-> bool`）、业务子流程内定义多余 `class` / `@dataclass`、在 `start()` 内套娃定义嵌套闭包函数（`def sign_headers(...)` 等），以及在业务子流程写 `if __name__ == '__main__':`；
+2. **去模型口音物理硬禁区（AST `MODEL_ACCENT_*` / `BYPASS_OFFICIAL_*` 强拦截，违者必须返工）**：
+   - **零类型注解、零 `class` 包装、零嵌套 `def`、禁手搓 WPS 补列兼容分支**：严禁 `from __future__ import annotations`、`from typing import ...`、任何函数参数/返回值/变量类型注解（`: str` / `-> bool`）、业务子流程内定义多余 `class` / `@dataclass`、在 `start()` 内套娃定义嵌套闭包函数（`def sign_headers(...)` 等），以及因本机无 WPS 就在业务子流程手写 `winreg` / `_openpyxl_add_excel_col` 分支绕过官方 `add_excel_col`；
    - **零过度防御性体操 & 禁开头网关式入参体检**：`start_date`/`end_date`/`account`/`shop_name`/`shop_id` 由上游可信传入，严禁在入口前 25 行写 `.isoformat() !=` 反验、`first > last`、`not account` 等校验体操；严禁密集 `isinstance(..., bool)` 类型链，严禁对 `.xlsx` 手写 `zipfile.ZipFile` 拆包校验内部 XML（仅真实下载 `.zip` 压缩包时可豁免），严禁 `NamedTemporaryFile` / `TemporaryDirectory` 原子落盘包装（确认文件存在且 `os.path.getsize(file_path) > 0` 即可）；
    - **子流程主干裸奔抛错，外层 `start_execute.py` 统一重试**：不要给普通业务步骤层层套 `try...except`（仅 `zbot.excel` / 临时页签用 `try...finally` 释放资源，或可选 `*_stat_record` 统计降级 warning）；业务失败直接 `raise ValueError(f'...')` 交给外层重试，严禁裸 `except: pass` 静默吞错（客户端 `PY002` critical 门禁）。
 3. **常规流单函数顺序直写 & 超复杂流边界**：
@@ -92,7 +92,7 @@ python main.py "<param_json>" "<executeId>"
      - 默认采用二态布尔返回 **`True` / `False`**；
      - 仅当目标工程 `start_execute.py` 明确存在 `elif result is None:` / `elif result is not None:` 三态分支时，方可在“非执行日（如非每月 1 号）/ 空数据暂缓”路径显式 `return None`（并加注释说明）。
    - **空表 / 0 数据 3 类标准语义**：① 正常空数据 → 跳过上传、回写 `save_msg` 并 `return True`；② 当日未产出/待重跑 → 跳过上传、不写 `save_msg` 并 `return False`；③ 非执行日暂缓 → 仅三态工程显式 `return None`（注：影刀迁移严禁擅自添加源流程没有的空表拦截）。
-   - **底部双模式免 `param` 单测桩（禁写 `if __name__ == '__main__':`，紧贴 `#` 无空格，模式 A 连续成块、日期动态取昨天）**：业务子流程禁止写 `if __name__ == '__main__':`，底部统一用全 `#` 注释的 `### 测试` 双模式调试桩且**每行紧贴 `#` 不留空格**（信鸽 IDE 取消注释仅删 `#`，带空格必报 `IndentationError`）：**模式 A 要启用的全部 8 行（`import datetime`、`import global_data`、`global_data.config(['main.py'])`、`GLV_Z.update(...)`、`save_msg = lambda *a, **kw: True`、`_d = ...`、`_ok = start(...)`、`GLV_LOG.p().info(...)`）必须连续紧挨成一整块，中间严禁夹杂标题或模式 B 注释**（框选连续 8 行一键取消注释即可零改业务正文直跑）；模式 B 的 `paramItal` 两行独立放在最末尾；测试日期一律动态取昨天（严禁写死过旧静态日期）；测试 `import` 放注释块内防 `MT002`，提交前必须全部重新 `#` 注释防导入期误执行。
+   - **底部 `#if __name__ == '__main__':` 双模式免 `param` 单测桩（紧贴 `#` 无空格，模式 A 连续 8 行成块、模式 B 默认防污染正式库）**：底部统一用 `#if __name__ == '__main__':` 包裹的紧贴 `#` 全注释 `### 测试` 双模式调试桩（信鸽 IDE 取消注释仅删 `#`，带空格必报 `IndentationError`；外层 `__main__` 符合官方审查 `PY007` 规范，防止忘记注释时被 `main.py` / `start_execute.py` 导入误执行）：**模式 A 要启用的全部 8 行（`#if __name__ == '__main__':`、`#    import datetime, global_data`、`#    global_data.config(['main.py'])`、`#    GLV_Z.update(...)`、`#    save_msg = lambda *a, **kw: True`、`#    _d = ...`、`#    _ok = start(...)`、`#    GLV_LOG.p().info(...)`）必须连续紧挨成一整块**（框选连续 8 行一键取消注释即可零改业务正文直跑）；模式 B 的 `paramItal` 两行放最末尾且默认带 `GLV_Z['_glv_数据存储'] = {'way': 0}` 并保留 `save_msg` 覆写（防止真实账号测试误写后台幂等表或灌入正式库）；测试日期动态取昨天，提交前保持全注释防官方审查 `PY008` 同名覆盖扣分。
 
 ### 3.2 动态入口签名与日志风格对齐
 
@@ -115,11 +115,11 @@ python main.py "<param_json>" "<executeId>"
    - ② **非文件下载 HTTP 接口必打截断响应摘要**：凡非二进制文件下载的接口请求（`requests.get/post/request` 或无 `filename` 的 `page.httpsend`，如查询列表、提交导出任务、获取下载链接等），收到响应后**必须打印切片截断的响应内容摘要**（如 `GLV_LOG.p().info(f'{execute_tag}，[提交导出] 响应：{create_resp.text[:300]}')` 或 `str(res)[:300]`），便于第一时间定位空数据、风控拦截或业务错误码；**严禁直接打印未截断的完整 `resp.text`**（`MT003_VERBOSE_RESPONSE_LOG` 拦截）或百列 `rpt_config`；
    - ③ **轮询降噪（防 `MT003`）**：长轮询接口仅在首轮、每 5 轮或完成/异常时打印状态与截断响应摘要（如 `poll_resp.text[:200]`）；
    - ④ **文件下载接口打返回元信息（不打二进制流）+ 落盘确认**：调用带 `filename=` 的 `page.httpsend(...)` 或 `page.downlaod(...)` 时，**承接返回值 `dl_res` 并打印截断元信息**（`GLV_LOG.p().info(f'{execute_tag}，[下载接口] 返回：{str(dl_res)[:300]}')`；用 `requests.get` 下载文件时打印 `status_code` 与字节数，不打印二进制流），紧接落盘校验后打印 `{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）`（仅当响应头为 `{`/`<` 非表格错误报文时解码前 300 字节并抛出 `ValueError`）；
-   - ⑤ **补列入库收尾**：`{execute_tag}，处理完成，共 {zd_row_count} 行`；所有异常信息须带 `[阶段名]` 并对错误响应做 `[:200]`~`[:300]` 截断。
+   - ⑤ **补列入库收尾（区分总行数与有效数据条数）**：当 `zd_row_count < 2` 时打印 `GLV_LOG.p().warning(f'{execute_tag}，当前表格仅表头无有效数据行，data_storage 将跳过入库')`，收尾统一打印 `{execute_tag}，处理完成，总行数={zd_row_count}（有效数据 {max(0, zd_row_count - 1)} 条）`；所有异常信息须带 `[阶段名]` 并对错误响应做 `[:200]`~`[:300]` 截断。
 3. **三类报表口径与 `'RPA日期'` 粒度判据**：
    - **按天拆分循环（表内无日期列）**：导出表内无平台日期字段（如商品排行日报，需靠 RPA 标明哪一天）或平台限单日查询 → 统一用信鸽原生 `zbot.date.opt_difference_date` + `opt_increment_datetime`（满足 `RP004-C`）正序闭区间拆天，`'RPA日期': "'" + tem_date`（格式 `'yyyy-MM-dd`）；
    - **区间范围整段导出（表内自带日期列）**：平台导出明细已自带精确日期/时间列（订单/售后/资金流水/差评明细）或区间汇总口径 → 不拆天，直接传 `start_date ~ end_date` 整段一次导出，`execute_tag = f'{account}-{shop_name}-{flow_name}-{start_date}~{end_date}'`，**`'RPA日期': f"'{start_date}~{end_date}"`**（格式 `'yyyy-MM-dd~yyyy-MM-dd`）；
-   - **无周期累计快照（页面无日期筛选）**：如微盟「累计会员概览」这类无时间条件的全量累计看板 → 不拆天、不贴历史补数 `end_date`，固定取**昨日** `snapshot_date = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')`，`execute_tag` 与 `'RPA日期': "'" + snapshot_date` 统一落昨日口径。
+   - **无周期累计快照（页面无日期筛选）**：如微盟「累计会员概览」这类无时间条件的全量累计看板 → 不拆天、不贴历史补数 `end_date`，固定取**昨日** `snapshot_date = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')`，`execute_tag` 与 `'RPA日期': "'" + snapshot_date` 统一落昨日口径，**必须在注释写明“页面无时间筛选，忽略 `start_date`/`end_date` 固定取昨日累计快照”（防官方 `DQ004` 扣分）且 `deter_exe_msg` 传 `uni_ident='是'`（防 `back` 补数重复入库）**。
 
 ### 3.3 标杆单函数顺序直写范式（脱敏实证版）
 
@@ -221,24 +221,24 @@ def start(start_date, end_date, account, shop_name, flow_name):
             table_head_data=zd_gauge_data,
         )
         save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)
-        GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')
+        GLV_LOG.p().info(f'{execute_tag}，处理完成，总行数={zd_row_count}（有效数据 {max(0, zd_row_count - 1)} 条）')
 
     return _zd_flow_result
 
 
-### 测试（提交前保持全注释；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError）
-### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释即可直跑，零改业务正文）：
-#import datetime
-#import global_data
-#global_data.config(['main.py'])
-#GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
-#save_msg = lambda *a, **kw: True
-#_d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
-#_ok = start(_d, _d, 'demo_account', '示例旗舰店', '新版_商品排行_日')
-#GLV_LOG.p().info(f'单文件调试结果: {_ok}')
-### 模式 B（有后台 BASE65 调试参数测完整幂等与入库：将上方 GLV_Z.update 与 save_msg 两行替换为下方两行即可）：
-#from a8509353705923231744.param_module import paramItal
-#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
+### 测试（提交前保持全注释防 PY008；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格）
+### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释直跑；外层 __main__ 防 main.py 导入误执行）：
+#if __name__ == '__main__':
+#    import datetime, global_data
+#    global_data.config(['main.py'])
+#    GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#    save_msg = lambda *a, **kw: True
+#    _d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+#    _ok = start(_d, _d, 'demo_account', '示例旗舰店', '新版_商品排行_日')
+#    GLV_LOG.p().info(f'单文件调试结果: {_ok}')
+### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认保留 save_msg 覆写与 way=0 防污染正式幂等库与入库，真测入库再删）：
+#    from a8509353705923231744.param_module import paramItal
+#    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}
 ```
 
 ### 3.4 信鸽客户端官方审查（`v1.0.30`）零踩雷速查清单
@@ -289,7 +289,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
 1. **`'RPA日期'` 三类语义与单引号铁律**：`'RPA日期'` 列值**必须携带前导英文单引号 `'`**（防止 Excel/WPS 自动转为日期序列号）并严格匹配数据形态：分天明细（表内无日期列）写 `"'" + tem_date`；区间范围（表内已有平台日期列，整段导出）写 `f"'{start_date}~{end_date}"`；无周期累计快照（页面无日期筛选）固定取昨日写 `"'" + snapshot_date`（并对齐兄弟流程审计列名如 `'店铺名'` / `'RPA账号'` / `'RPA店铺ID'`）。
 2. **表格防科学计数法（`varchar` 入库文本铁律）**：
    - **纯 JSON 看板用 `openpyxl` 自建 `.xlsx`**：基础包 `a8499646584401379328/_lib.py` 已内置标配 `openpyxl>=3.1.2`（零额外依赖）；写入数据单元格时**一律转为字符串 `'' if val is None else str(val)` 并显式设置 `cell.number_format = '@'`**（Excel 原生文本格式，绝不出现科学计数法且单元格不露字面 `'`，MySQL `varchar` 与观远 BI 通吃）；
-   - **平台原生下载的 `.xlsx`/`.csv`**：若含长订单号/达人 ID/大金额列防科学计数法，调用 `add_excel_col(..., str_col=['订单号', ...])` 由公共包转为隐藏文本前缀。
+   - **平台原生下载的 `.csv` / `.xlsx` 防科学计数法**：**严禁向 `add_excel_col` 传入非空 `str_col`**（底层 `excel_module.py` L186 `"'" + loop_excel[idx-1]` 遇数值或空单元格必炸 `TypeError`！）；若平台下载为 `.csv` 含长订单号/会员 ID，严禁直接调 WPS `excel_save`（打开瞬间 `>15` 位数字即被截断丢精度），应先用标准库 `csv` 按字符串逐行读入并用 `openpyxl.Workbook()` 全文本（`str(val)` + `cell.number_format = '@'`）转存 `.xlsx` 后再调 `add_excel_col`。
 3. **`data_storage(..., file_ident=f'{flow_name}_unique')` 串联的三处后台配置**（交付卡片第三段必提醒）：
    - 账号配置 `account['config']['应用流程']`：必须包含 `curr_process`（即 `flow_name`）；
    - 应用参数 `info.otherData["<flow_name>"]`（去掉 `_unique`）：MySQL / PostgreSQL 的 `表名称`、`字段对照表`、`店铺字段`、`索引字段`、`索引类型` 及 `mteReplace` / `mteChange`；
@@ -317,7 +317,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
 2. **显式 HTTP `timeout`**：凡使用 `requests.get/post/request/head`，必须显式传入 `timeout=30`（大文件下载 `timeout=120`）。
 3. **临时 `web.open(...)` 强制 `try...finally: temp_page.close()`**：子流程内临时新开的标签页必须在 `finally` 中关闭；而 `web.get_current_page()` 主登录页归 `main.py` 托管，子流程内严禁关闭。
 4. **异步导出精确 `task_id` 匹配 & 第一跳 URL / 商户 ID 清除硬编码**：严禁盲取导出列表首项 `datas[0]`；彻底清除抓包残留的写死 10~13 位时间戳（`ts___` / `_t` → `int(time.time() * 1000)`）和写死客户公司/店铺 ID（**商户/店铺 ID 优先接收 `start_execute.py` 透传参数如 `shop_id`/`shop_num`/`p_config`**，次选从 `ck.dic` / 当前页 URL / 原生商户接口动态读取）；**第一跳 `page.goto(...)` 优先跳转不含商户/租户 ID 的通用入口/主域名**（如 `https://master.weimob.com/`），严禁把测试账号专属的多段商户 URL 写死在 `page.goto(...)`，且读取 `cur_url = str(page.executescriptV3(...) or '')` 须防 `None`。
-5. **末尾固定双模式免 `param` 单测桩（模式 A 连续 8 行成块，紧贴 `#` 无空格，禁写 `if __name__ == '__main__':`）**：每个子流程底部固定附带全 `#` 注释的 `### 测试` 双模式调试桩——**模式 A 的 8 行代码连续排成一整块（选中一键取消注释直跑）**，模式 B 的 `paramItal` 两行独立放最下方；账号/店铺名/`BASE65:` 必须使用 `'示例旗舰店'` 等脱敏占位符，**严禁写入浏览器抓包看到的真实客户店铺名**；提交前保持全注释防导入期误执行。
+5. **末尾固定 `#if __name__ == '__main__':` 双模式免 `param` 单测桩（模式 A 连续 8 行成块，紧贴 `#` 无空格）**：每个子流程底部固定附带 `#if __name__ == '__main__':` 包裹的全 `#` 注释 `### 测试` 双模式调试桩——**模式 A 的 8 行代码连续排成一整块（选中一键取消注释直跑，防 `main.py` 导入误执行）**，模式 B 默认保留 `save_msg` 覆写与 `way=0` 防污染正式库；账号/店铺名/`BASE65:` 必须使用 `'示例旗舰店'` 等脱敏占位符，**严禁写入浏览器抓包看到的真实客户店铺名**；提交前保持全注释防 `PY008` 扣分。
 
 ---
 

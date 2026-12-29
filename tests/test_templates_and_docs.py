@@ -54,6 +54,10 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
 
     def test_app_scaffold_templates_project_zero_error(self):
         scaffold_dir = TEMPLATES_DIR / "app_scaffold"
+        self.assertFalse(
+            (scaffold_dir / "_tools.json.tpl").exists(),
+            "app_scaffold 不得包含 _tools.json.tpl（防止制造假安装覆盖客户端 _tools.json）",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp)
             for tpl_file in scaffold_dir.glob("*.tpl"):
@@ -114,25 +118,33 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
         self.assertLessEqual(rpa_lines, 155, f"xinge-rpa/SKILL.md 过长：{rpa_lines} 行")
 
     def test_templates_use_dynamic_yesterday_and_download_log(self):
+        import ast
+
         for tpl_name in ("flow_http_export.py.tpl", "flow_json_to_excel.py.tpl", "flow_ui_automation.py.tpl"):
             text = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
             self.assertIn("datetime.timedelta(days=1)", text, f"{tpl_name} 测试桩应动态计算昨天")
             self.assertNotIn("start('2026-03-01'", text, f"{tpl_name} 不应写死过旧测试日期")
-            # 模式 A 连续 8 行中间不得夹杂模式 B 注释
+            self.assertIn("有效数据 {max(0, zd_row_count - 1)} 条", text, f"{tpl_name} 应区分总行数与有效数据条数")
+            # 模式 A 连续 8 行中间不得夹杂模式 B 注释，且去掉每行首 '#' 后语法缩进合法
             idx_a = text.index("### 模式 A")
             idx_b = text.index("### 模式 B")
             mode_a_block = text[idx_a:idx_b]
             for marker in (
-                "#import datetime",
-                "#import global_data",
-                "#global_data.config(['main.py'])",
-                "#GLV_Z.update(",
-                "#save_msg = lambda",
-                "#_d = (datetime.date.today()",
-                "#_ok = start(",
-                "#GLV_LOG.p().info(",
+                "#if __name__ == '__main__':",
+                "#    import datetime, global_data",
+                "#    global_data.config(['main.py'])",
+                "#    GLV_Z.update(",
+                "#    save_msg = lambda",
+                "#    _d = (datetime.date.today()",
+                "#    _ok = start(",
+                "#    GLV_LOG.p().info(",
             ):
                 self.assertIn(marker, mode_a_block, f"{tpl_name} 模式 A 连续块缺少 {marker}")
+            code_lines = [ln[1:] for ln in mode_a_block.splitlines() if ln.startswith("#") and not ln.startswith("###")]
+            self.assertEqual(len(code_lines), 8, f"{tpl_name} 模式 A 应保持连续 8 行，实际 {len(code_lines)} 行")
+            ast.parse("\n".join(code_lines))
+            mode_b_block = text[idx_b:]
+            self.assertIn("GLV_Z['_glv_数据存储'] = {'way': 0}", mode_b_block, f"{tpl_name} 模式 B 应默认防污染正式入库")
         http_tpl = (TEMPLATES_DIR / "flow_http_export.py.tpl").read_text(encoding="utf-8")
         self.assertIn("str(dl_res)[:300]", http_tpl)
         self.assertIn("status={file_resp.status_code}", http_tpl)
@@ -177,6 +189,16 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
                     "经模板 B 确认初始化",
                     txt,
                     f"{p.relative_to(REPO_ROOT)} 不应要求空白新应用经模板 B 确认初始化",
+                )
+                self.assertNotIn(
+                    "条件确认单模板",
+                    txt,
+                    f"{p.relative_to(REPO_ROOT)} 不应残留诱发多余停顿的条件确认单模板",
+                )
+                self.assertNotIn(
+                    "str_col=['订单号'",
+                    txt,
+                    f"{p.relative_to(REPO_ROOT)} 不应残留触发底层 TypeError 的 str_col=['订单号'] 误导写法",
                 )
 
 

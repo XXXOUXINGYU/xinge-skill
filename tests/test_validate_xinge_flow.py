@@ -163,7 +163,9 @@ class TestValidateSingleFlowFile(unittest.TestCase):
         self.assertIn("MODEL_ACCENT_NESTED_DEF", _codes(self._write_and_validate("p_nested.py", nested), "ERROR"))
 
         main_guard = VALID_BASE_FLOW + "\nif __name__ == '__main__':\n    start('2026-01-01', '2026-01-01', 'a', 'b', 'c')\n"
-        self.assertIn("MODEL_ACCENT_MAIN_GUARD", _codes(self._write_and_validate("p_main.py", main_guard), "ERROR"))
+        self.assertIn("UNCOMMENTED_MAIN_DEBUG_BLOCK", _codes(self._write_and_validate("p_main.py", main_guard), "WARN"))
+        commented_main = VALID_BASE_FLOW + "\n#if __name__ == '__main__':\n#    start('2026-01-01', '2026-01-01', 'a', 'b', 'c')\n"
+        self.assertEqual(self._write_and_validate("p_main_commented.py", commented_main), [])
 
         input_val = VALID_BASE_FLOW.replace(
             "_zd_flow_result = True",
@@ -246,6 +248,23 @@ class TestValidateSingleFlowFile(unittest.TestCase):
             "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z, end_excel=True)",
         )
         self.assertIn("ADD_EXCEL_COL_END_EXCEL_BUG", _codes(self._write_and_validate("p_ee.py", end_excel_bad), "ERROR"))
+
+        str_col_bad = VALID_BASE_FLOW.replace(
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z)",
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z, str_col=['订单号'])",
+        )
+        self.assertIn("ADD_EXCEL_COL_STR_COL_BUG", _codes(self._write_and_validate("p_sc_bad.py", str_col_bad), "ERROR"))
+        str_col_empty_ok = VALID_BASE_FLOW.replace(
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z)",
+            "add_excel_col(file_path=file_path, add_col=add_col, glv=GLV_Z, str_col=[])",
+        )
+        self.assertNotIn("ADD_EXCEL_COL_STR_COL_BUG", _codes(self._write_and_validate("p_sc_ok.py", str_col_empty_ok)))
+
+        bypass_wps = VALID_BASE_FLOW.replace(
+            "def start(",
+            "def _wps_com_available():\n    return False\n\ndef _openpyxl_add_excel_col(fp, ac):\n    return 1, []\n\ndef start(",
+        )
+        self.assertIn("BYPASS_OFFICIAL_ADD_EXCEL_COL", _codes(self._write_and_validate("p_bypass_wps.py", bypass_wps), "ERROR"))
 
         no_ret = VALID_BASE_FLOW.replace("    return _zd_flow_result\n", "")
         self.assertIn("FLOW_IMPLICIT_NONE_RETURN", _codes(self._write_and_validate("p_noret.py", no_ret), "ERROR"))
@@ -700,6 +719,18 @@ def start(account='', shop_name='', shop_id='', data_range='全部', app_process
         ok_list_py = self.app_dir / "p_ok_list.py"
         ok_list_py.write_text(ok_list, encoding="utf-8")
         self.assertEqual(vf.validate_single_flow_file(ok_list_py), [])
+
+    def test_missing_local_pack_dir_warn_in_project_mode(self):
+        # 导入了 a8509353705923231744 但缺少物理包目录 -> 触发 MISSING_LOCAL_PACK_DIR WARN
+        (self.app_dir / "p_need_pack.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
+        diags = vf.validate_xinge_project(self.app_dir)
+        self.assertIn("MISSING_LOCAL_PACK_DIR", _codes(diags, "WARN"))
+        self.assertNotIn("MISSING_LOCAL_PACK_DIR", _codes(diags, "ERROR"))
+
+        # 补齐物理包目录后预警消失
+        (self.app_dir / "a8509353705923231744").mkdir()
+        diags2 = vf.validate_xinge_project(self.app_dir)
+        self.assertNotIn("MISSING_LOCAL_PACK_DIR", _codes(diags2))
 
 
 if __name__ == "__main__":

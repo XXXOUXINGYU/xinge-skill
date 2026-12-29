@@ -62,14 +62,16 @@ def main(args):
                 login_page.close()
             continue
 
-        # 5. 分发调用 start_execute 执行业务子流程（若目标平台需 shop_id / p_config 可一并透传）
+        # 5. 分发调用 start_execute 执行业务子流程（默认一并透传 shop_num 与 p_config 供多店铺/商户 ID 场景按需读取）
         try:
             GLV_LOG.p().info(f'{p_account} ({p_shop_name}) 开始执行子流程调度')
             _result = start_execute.start(
                 account=p_account,
                 shop_name=p_shop_name,
                 data_range=p_data_range,
-                app_process=app_process
+                app_process=app_process,
+                shop_num=p_shop_num,
+                p_config=p_config
             )
             GLV_LOG.p().info(f'{p_account} ({p_shop_name}) 子流程调度结束，结果: {_result}')
             if _result == True:
