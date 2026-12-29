@@ -4,7 +4,7 @@
 
 仅使用 Python 3.8+ 标准库，坚持“新严老宽”双档分级：
 - `--mode file`（AI 新生成/迁移的 `*_temp.py` 强门禁）：
-  1. 跨模型去口音硬锁（`MODEL_ACCENT_*`）：拦截类型注解/`typing`/`from __future__ import annotations`、`zipfile` 验 `.xlsx`/`NamedTemporaryFile`/密集 `isinstance(..., bool)`/冗余 `class`、函数内嵌套 `def` 闭包、业务子流程写 `if __name__ == '__main__':`、开头网关式入参校验体操、过度 `try...except`、以及 `<250` 行流拆碎 `_xxx` 函数与顶层常量堆砌；
+  1. 跨模型去口音硬锁（`MODEL_ACCENT_*`）：拦截类型注解/`typing`/`from __future__ import annotations`、`zipfile` 验 `.xlsx`/`NamedTemporaryFile`/密集 `isinstance(..., bool)`/冗余 `class`、函数内嵌套 `def` 闭包、开头网关式入参校验体操、过度 `try...except`、以及 `<250` 行流拆碎 `_xxx` 函数与顶层常量堆砌（未注释 `if __name__ == '__main__':` 调试块报 `UNCOMMENTED_MAIN_DEBUG_BLOCK` `[WARN]`）；
   2. 客户端官方审查（`v1.0.30`）`critical`/`major` 规则前置：`RP004`（`execute_tag` 顺序、`get_file_name` 顺序、`add_excel_col` + `data_storage` 双返透传）、`PY001/002/006/008`、隐式漏 `return`（`FLOW_IMPLICIT_NONE_RETURN`）、`SC002` 硬编码 Chrome UA、`MT001` 单反斜杠路径拼接、`MT002` 顶层未使用导入、`MT003` 日志直打未截断 `.text` 响应体；
   3. 公共包与 `zbot` SDK 必崩地雷拦截：`page.download` 拼写错、`add_excel_col(flow_key=非空无守卫)`、`add_excel_col(end_excel=True)`、`add_excel_col(str_col=非空)`、`wait_element(wait=1)` 漏传 `waitType=1`、手写 `winreg`/`_openpyxl_add_excel_col` 绕过官方 `add_excel_col`；
   4. 遵循贵司原生习惯与官方 `PY007` 规范：业务子流程底部统一使用 `#if __name__ == '__main__':` 包裹的紧贴 `#` 无空格全注释 `### 测试` 调试块（测时取消注释防导入期爆炸，上线前保持全注释防 `PY008`），且严禁模块顶层裸露未保护的执行调用。
@@ -78,19 +78,73 @@ _BAD_EXCEPT_TYPOS = {
 _CLIENT_GATE_CRITICAL_CODES = {
     "RP002_MAIN_CONTRACT",
     "RP003_SHOP_UNIQUE_TAG",
+    "UNGUARDED_FLOW_DISPATCH",
+    "IDEMPOTENCY_MISSING_FLOW_CALL",
+    "IDEMPOTENCY_MISSING_SAVE_MSG",
+    "IDEMPOTENCY_SIGN_MISMATCH",
+    "SAVE_MSG_MISSING_SIGN",
+    "SAVE_MSG_STORE_DISABLED",
     "RP004_FILE_NAME_ORDER",
     "RP004_ADD_COL_AND_STORAGE_PAIR",
+    "RP004_ADD_COL_REQUIRED_KEYS",
     "RP004_EXEC_TAG_ORDER",
+    "RP004_DAILY_LOOP_CONTRACT",
     "PY001_BAD_EXCEPT_NAME",
+    "PY001_UNIMPORTED_SYMBOL",
     "PY002_SILENT_EXCEPT",
     "HARDCODED_PRIVATE_KEY",
     "UNCOMMENTED_BASE65_PARAM",
     "ADD_EXCEL_COL_FLOW_KEY_RISK",
     "ADD_EXCEL_COL_END_EXCEL_BUG",
+    "ADD_EXCEL_COL_STR_COL_BUG",
+    "BYPASS_OFFICIAL_ADD_EXCEL_COL",
     "BASE_PACK_BUGGY_API",
     "ZBOT_WAIT_ELEMENT_BUG",
     "ZWEB_DOWNLOAD_TYPO",
     "FLOW_IMPLICIT_NONE_RETURN",
+}
+
+# 高置信度已知外部模块/SDK/公共包符号：若在 AST 中以 Load 读取却未导入/未绑定，运行必抛 NameError（客户端 PY001）
+_KNOWN_EXTERNAL_SYMBOLS = {
+    "zbot",
+    "GLV_Z",
+    "GLV_LOG",
+    "zweb",
+    "PathType",
+    "ClickType",
+    "ClickMode",
+    "InputMode",
+    "DateOptType",
+    "DateOptMode",
+    "ExcelDrive",
+    "VerificationType",
+    "os",
+    "sys",
+    "time",
+    "datetime",
+    "json",
+    "re",
+    "random",
+    "requests",
+    "urllib",
+    "hashlib",
+    "hmac",
+    "base64",
+    "csv",
+    "shutil",
+    "openpyxl",
+    "Workbook",
+    "load_workbook",
+    "execjs",
+    "folder_create",
+    "get_file_name",
+    "add_excel_col",
+    "data_storage",
+    "LIST_dic_list",
+    "deter_exe_msg",
+    "dete_exec_msg_sub",
+    "save_msg",
+    "paramItal",
 }
 
 # 允许出现在模块顶层赋值语句右侧的纯包装器/常量值构造调用（无业务执行副作用）
@@ -377,6 +431,91 @@ def _is_main_guard(stmt: ast.AST) -> bool:
     ):
         return True
     return False
+
+
+def _ast_sets_openpyxl_text_format(tree: ast.AST) -> bool:
+    """用 AST 精确检查是否真实对 `*.number_format` 属性赋值为 `'@'`（防止被注释里的 `number_format = '@'` 骗过）。"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            is_at = isinstance(node.value, ast.Constant) and node.value.value == "@"
+            if is_at and any(isinstance(t, ast.Attribute) and t.attr == "number_format" for t in node.targets):
+                return True
+        elif isinstance(node, ast.AnnAssign):
+            is_at = isinstance(node.value, ast.Constant) and node.value.value == "@"
+            if is_at and isinstance(node.target, ast.Attribute) and node.target.attr == "number_format":
+                return True
+    return False
+
+
+def _check_unimported_known_symbols(tree: ast.AST, f_label: str) -> List[Diagnostic]:
+    """零误报检测已知标准库 / `zbot` SDK / 公共包符号未导入直用（防 `zbot.log.info` 漏 `import zbot.log` 等必炸 NameError）。"""
+    bound_names: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for al in node.names:
+                if al.name == "*":
+                    return []
+                bound_names.add(al.asname or al.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for al in node.names:
+                if al.name == "*":
+                    return []
+                bound_names.add(al.asname or al.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bound_names.add(node.name)
+            for arg in (
+                list(getattr(node.args, "posonlyargs", []))
+                + list(node.args.args)
+                + list(node.args.kwonlyargs)
+            ):
+                bound_names.add(arg.arg)
+            if node.args.vararg:
+                bound_names.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                bound_names.add(node.args.kwarg.arg)
+        elif isinstance(node, ast.Lambda):
+            for arg in (
+                list(getattr(node.args, "posonlyargs", []))
+                + list(node.args.args)
+                + list(node.args.kwonlyargs)
+            ):
+                bound_names.add(arg.arg)
+            if node.args.vararg:
+                bound_names.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                bound_names.add(node.args.kwarg.arg)
+        elif isinstance(node, ast.ClassDef):
+            bound_names.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound_names.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound_names.add(node.name if isinstance(node.name, str) else getattr(node.name, "id", ""))
+        elif type(node).__name__ in ("MatchAs", "MatchStar") and getattr(node, "name", None):
+            bound_names.add(str(getattr(node, "name")))
+        elif type(node).__name__ == "MatchMapping" and getattr(node, "rest", None):
+            bound_names.add(str(getattr(node, "rest")))
+
+    out: List[Diagnostic] = []
+    seen_missing: Set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in _KNOWN_EXTERNAL_SYMBOLS
+            and node.id not in bound_names
+            and node.id not in seen_missing
+        ):
+            seen_missing.add(node.id)
+            out.append(
+                Diagnostic(
+                    "ERROR",
+                    "PY001_UNIMPORTED_SYMBOL",
+                    f_label,
+                    getattr(node, "lineno", 1),
+                    f"[客户端 PY001] 使用了未导入/未定义的标识符 `{node.id}`（运行必抛 `NameError: name '{node.id}' is not defined`，请补齐对应 `import` 或改用当前文件已导入符号）",
+                )
+            )
+    return out
 
 
 def _collect_docstring_const_ids(tree: ast.AST) -> Set[int]:
@@ -904,7 +1043,8 @@ def validate_single_flow_file(
     effective_code_lines = sum(1 for ln in source_lines if ln.strip() and not ln.lstrip().startswith("#"))
     doc_const_ids = _collect_docstring_const_ids(tree)
     has_mte_replace_guard = "mteReplace" in source
-    has_openpyxl_text_format = "number_format" in source and ("'@'" in source or '"@"' in source)
+    has_openpyxl_text_format = _ast_sets_openpyxl_text_format(tree)
+    diags.extend(_check_unimported_known_symbols(tree, f_label))
 
     is_framework_file = file_path.name in _FRAMEWORK_PY_FILES
     is_helper_mod_name = any(file_path.stem.endswith(suf) for suf in _HELPER_MOD_SUFFIXES)
@@ -1117,12 +1257,12 @@ def validate_single_flow_file(
                     flow_entry_defs[stmt.name] = stmt
                 elif stmt.name.startswith("_") and not stmt.name.startswith("__"):
                     private_helper_defs[stmt.name] = stmt
-                if strict_new_flow and is_business_flow:
+                if is_business_flow:
                     lname_fn = stmt.name.lower()
                     if "wps_com" in lname_fn or ("add_excel_col" in lname_fn and stmt.name != "add_excel_col"):
                         diags.append(
                             Diagnostic(
-                                "ERROR",
+                                "ERROR" if strict_new_flow else "WARN",
                                 "BYPASS_OFFICIAL_ADD_EXCEL_COL",
                                 f_label,
                                 stmt.lineno,
@@ -1729,7 +1869,9 @@ def validate_single_flow_file(
     add_excel_col_calls: List[Tuple[int, bool]] = []  # (lineno, is_two_tuple_unpacked)
     data_storage_calls: List[Tuple[int, bool, bool]] = []  # (lineno, has_row_sum, has_head_data)
     has_opt_diff_date = False
+    has_opt_inc_date = False
     has_deter_exe_msg_call = False
+    has_save_msg_call = False
 
     # 建立 Call -> 父 Assign 映射以便检查 `zd_row_count, zd_gauge_data = add_excel_col(...)`，并收集 `add_col` 字典与变量以覆盖老工程 `'日期'` 键单引号检查
     call_assign_target_len: Dict[int, int] = {}
@@ -1808,7 +1950,7 @@ def validate_single_flow_file(
                                         f"赋值 `['{slc.value}'] = {_short_expr(node.value, 60)}` 缺少前导英文单引号 `\"'\"`（分天单日/累计快照写 `f\"'{{date_var}}\"`，区间范围写 `f\"'{{start_date}}~{{end_date}}\"`）",
                                     )
                                 )
-            if strict_new_flow and role == "flow" and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if role == "flow" and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 if node.targets[0].id == "execute_tag":
                     expr_txt = _short_expr(node.value, 140)
                     p_acc = expr_txt.find("account")
@@ -1817,7 +1959,7 @@ def validate_single_flow_file(
                     if p_acc != -1 and p_shop != -1 and p_flow != -1 and not (p_acc < p_shop < p_flow):
                         diags.append(
                             Diagnostic(
-                                "WARN",
+                                "ERROR" if strict_new_flow else "WARN",
                                 "RP004_EXEC_TAG_ORDER",
                                 f_label,
                                 node.lineno,
@@ -1832,8 +1974,29 @@ def validate_single_flow_file(
 
             if fn_tail == "opt_difference_date":
                 has_opt_diff_date = True
+            elif fn_tail == "opt_increment_datetime":
+                has_opt_inc_date = True
             elif fn_tail == "deter_exe_msg":
                 has_deter_exe_msg_call = True
+            elif fn_tail == "save_msg":
+                has_save_msg_call = True
+                if strict_new_flow and is_business_flow:
+                    kw_sm = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+                    store_n = kw_sm.get("store") if "store" in kw_sm else (node.args[3] if len(node.args) >= 4 else None)
+                    state_n = kw_sm.get("state") if "state" in kw_sm else (node.args[4] if len(node.args) >= 5 else None)
+                    is_fail_alert = isinstance(state_n, ast.Constant) and state_n.value == "失败"
+                    if not is_fail_alert and (
+                        store_n is None or (isinstance(store_n, ast.Constant) and store_n.value != "是")
+                    ):
+                        diags.append(
+                            Diagnostic(
+                                "ERROR",
+                                "SAVE_MSG_STORE_DISABLED",
+                                f_label,
+                                node.lineno,
+                                "业务子流程调用 `save_msg(...)` 回写成功记录时必须显式传 `store='是'`（源码默认 `store='否'` 不会写入幂等表，会导致每次重复重跑）",
+                            )
+                        )
 
             # 公共包故障函数调用拦截（覆盖 import a8509353705923231744.xxx as m; m.buggy_fn(...) 等间接调用）
             if fn_dotted:
@@ -1922,7 +2085,7 @@ def validate_single_flow_file(
                 data_storage_calls.append((node.lineno, has_rsum, has_hdata))
 
             # RP004-I：get_file_name 含 flow_name 在前、shop_name 在后
-            elif fn_tail == "get_file_name" and strict_new_flow and role == "flow":
+            elif fn_tail == "get_file_name" and role == "flow":
                 fname_node: Optional[ast.AST] = None
                 for kw in node.keywords:
                     if kw.arg == "file_name":
@@ -1940,14 +2103,14 @@ def validate_single_flow_file(
                         if p_flow > p_shop:
                             diags.append(
                                 Diagnostic(
-                                    "ERROR",
+                                    "ERROR" if strict_new_flow else "WARN",
                                     "RP004_FILE_NAME_ORDER",
                                     f_label,
                                     node.lineno,
                                     f"[客户端 RP004-I critical] `get_file_name` 的 `file_name` 必须满足 `{{flow_name}}` 在前、`{{shop_name}}` 在后，当前为 `{fexpr}`",
                                 )
                             )
-                    elif not (has_shop and has_flow):
+                    elif strict_new_flow and not (has_shop and has_flow):
                         diags.append(
                             Diagnostic(
                                 "WARN",
@@ -2646,41 +2809,107 @@ def validate_single_flow_file(
                 )
             )
 
-    # RP004-J / RP004-K 联动核查
-    if role == "flow" and add_excel_col_calls and data_storage_calls:
-        for ln, unpacked_two in add_excel_col_calls:
-            if not unpacked_two:
-                diags.append(
-                    Diagnostic(
-                        "ERROR" if strict_new_flow else "WARN",
-                        "RP004_ADD_COL_AND_STORAGE_PAIR",
-                        f_label,
-                        ln,
-                        "[客户端 RP004-J critical] 调用 `add_excel_col(...)` 必须解包接收双返回值 `zd_row_count, zd_gauge_data = add_excel_col(...)`",
+    # RP004-J / RP004-K 联动核查（拆开各自独立校验，并在新代码严格档核查 add_col 必含日期列与店铺列）
+    if role == "flow":
+        if add_excel_col_calls and (strict_new_flow or data_storage_calls):
+            for ln, unpacked_two in add_excel_col_calls:
+                if not unpacked_two:
+                    diags.append(
+                        Diagnostic(
+                            "ERROR" if strict_new_flow else "WARN",
+                            "RP004_ADD_COL_AND_STORAGE_PAIR",
+                            f_label,
+                            ln,
+                            "[客户端 RP004-J critical] 调用 `add_excel_col(...)` 必须解包接收双返回值 `zd_row_count, zd_gauge_data = add_excel_col(...)`",
+                        )
                     )
-                )
-        for ln, has_rsum, has_hdata in data_storage_calls:
-            if not (has_rsum and has_hdata):
-                diags.append(
-                    Diagnostic(
-                        "ERROR" if strict_new_flow else "WARN",
-                        "RP004_ADD_COL_AND_STORAGE_PAIR",
-                        f_label,
-                        ln,
-                        "[客户端 RP004-K critical] 调用 `data_storage(...)` 必须透传 `table_row_sum=zd_row_count` 与 `table_head_data=zd_gauge_data`",
+        if data_storage_calls and (strict_new_flow or add_excel_col_calls):
+            for ln, has_rsum, has_hdata in data_storage_calls:
+                if not (has_rsum and has_hdata):
+                    diags.append(
+                        Diagnostic(
+                            "ERROR" if strict_new_flow else "WARN",
+                            "RP004_ADD_COL_AND_STORAGE_PAIR",
+                            f_label,
+                            ln,
+                            "[客户端 RP004-K critical] 调用 `data_storage(...)` 必须透传 `table_row_sum=zd_row_count` 与 `table_head_data=zd_gauge_data`",
+                        )
                     )
-                )
+        if strict_new_flow and is_business_flow:
+            for ac_ln, ac_keys in _extract_add_col_calls_keys(tree):
+                has_date_col = any(k in ("RPA日期", "日期") for k in ac_keys)
+                has_shop_col = any(("店铺" in k) or ("shop" in k.lower()) for k in ac_keys)
+                if not (has_date_col and has_shop_col):
+                    diags.append(
+                        Diagnostic(
+                            "ERROR",
+                            "RP004_ADD_COL_REQUIRED_KEYS",
+                            f_label,
+                            ac_ln,
+                            f"[客户端 RP004-J critical] `add_excel_col` 的 `add_col`（当前 `{ac_keys}`）必须同时包含 `RPA日期` 列与店铺相关列（如 `店铺名`）",
+                        )
+                    )
 
-    if strict_new_flow and role == "flow" and has_opt_diff_date and not has_deter_exe_msg_call:
-        diags.append(
-            Diagnostic(
-                "WARN",
-                "RP004_EXEC_TAG_ORDER",
-                f_label,
-                1,
-                "[客户端 RP004-E critical] 检测到分日循环 `opt_difference_date`，但文件内未见 `deter_exe_msg` 分日幂等判定",
+    # RP004-D / RP004-E / RP004-G：分日循环契约完整性（opt_increment_datetime + deter_exe_msg + save_msg）
+    if role == "flow" and is_business_flow and has_opt_diff_date:
+        if not has_opt_inc_date:
+            diags.append(
+                Diagnostic(
+                    "ERROR" if strict_new_flow else "WARN",
+                    "RP004_DAILY_LOOP_CONTRACT",
+                    f_label,
+                    1,
+                    "[客户端 RP004-D critical] 分日循环（检测到 `opt_difference_date`）必须使用 `zbot.date.opt_increment_datetime` 定义当次统计日期",
+                )
             )
-        )
+        if not has_deter_exe_msg_call:
+            diags.append(
+                Diagnostic(
+                    "ERROR" if strict_new_flow else "WARN",
+                    "RP004_DAILY_LOOP_CONTRACT",
+                    f_label,
+                    1,
+                    "[客户端 RP004-E critical] 检测到分日循环 `opt_difference_date`，但文件内未见 `deter_exe_msg` 分日幂等判定",
+                )
+            )
+        if strict_new_flow and not has_save_msg_call:
+            diags.append(
+                Diagnostic(
+                    "ERROR",
+                    "RP004_DAILY_LOOP_CONTRACT",
+                    f_label,
+                    1,
+                    "[客户端 RP004-G critical] 分日循环执行结束后必须调用 `save_msg(..., store='是', sign=execute_tag)` 保存成功记录",
+                )
+            )
+
+    # DQ004（仅新业务子流程严格档）：入口声明了 start_date/end_date 却完全未使用且无口径注释说明时提醒
+    if strict_new_flow and is_business_flow and active_entry_fns:
+        _DQ004_EXPLAIN_KWS = ("累计", "快照", "无时间", "无周期", "无日期", "实时", "忽略", "全量", "当前库存")
+        for ef_node in active_entry_fns.values():
+            ep_names = {
+                a.arg
+                for a in (
+                    list(getattr(ef_node.args, "posonlyargs", []))
+                    + list(ef_node.args.args)
+                    + list(ef_node.args.kwonlyargs)
+                )
+            }
+            date_pair = ep_names & {"start_date", "end_date", "date_start", "date_end"}
+            if len(date_pair) >= 2:
+                loaded_in_fn = {
+                    n.id for n in ast.walk(ef_node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                }
+                if not (date_pair & loaded_in_fn) and not any(kw in source for kw in _DQ004_EXPLAIN_KWS):
+                    diags.append(
+                        Diagnostic(
+                            "WARN",
+                            "DQ004_IGNORED_DATE_PARAMS",
+                            f_label,
+                            ef_node.lineno,
+                            "[客户端 DQ004 major] 入口声明了起止日期参数但函数体内完全未使用，且未在注释中说明无周期/累计快照口径（请在注释写明如“页面无时间筛选，忽略 start_date/end_date 固定取昨日累计快照”防扣分）",
+                        )
+                    )
 
     if open_lines and not has_close_call:
         diags.append(
@@ -2797,6 +3026,8 @@ def _audit_start_execute(
             )
         )
         return diags, dispatched_calls_by_mod, imported_local_roots, has_tristate_none
+
+    diags.extend(_check_unimported_known_symbols(tree, f_label))
 
     for n_cmp in ast.walk(tree):
         if isinstance(n_cmp, ast.Compare):
@@ -3487,6 +3718,7 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
         try:
             fw_src = fw_path.read_text(encoding="utf-8-sig")
             fw_tree = _parse_ast_quiet(fw_src, filename=str(fw_path))
+            diags.extend(_check_unimported_known_symbols(fw_tree, str(fw_path)))
             for n in ast.walk(fw_tree):
                 if isinstance(n, ast.Import):
                     for a in n.names:

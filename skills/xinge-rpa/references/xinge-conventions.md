@@ -85,8 +85,8 @@ python main.py "<param_json>" "<executeId>"
    - 常规业务子流程（有效代码 `< 250` 行）必须在**单个主入口函数内从上至下按 `# 1.`~`# 6.` 顺序直写**，禁止拆出单次调用的 `_xxx()` 私有函数；
    - 仅当超复杂异步分段/分页流程有效代码 `>= 250` 行（或同一多步逻辑重复调用 `>= 2` 次）时，允许抽取少量职责清晰的阶段函数，避免揉成一团面条。
 4. **同包辅助子流程拍平内联规则（选项 A 已锁定）**：
-   - 影刀被单次调用的同包辅助子流程 `processM.py`、小型 `moduleN.py` / `magic_activities/*.py` 必须按实际执行顺序拍平内联进 `start()` 对应步骤位置；百行以上独立加签算法模块（如 `xhs_sign.py`）经条件确认后可独立迁出供全应用复用。
-5. **返回值二态/三态契约、空表语义与底部全注释调试块（不写 `if __name__ == '__main__':`）**：
+   - 影刀被单次调用的同包辅助子流程 `processM.py`、小型 `moduleN.py` / `magic_activities/*.py` 必须按实际执行顺序拍平内联进 `start()` 对应步骤位置；源影刀自带的独立共享加签算法模块（如 `dy_sign.py` / `xhs_sign.py` 及 `resources/*.js`）在目标工程缺失时直接按 §2.4 首次无损迁出 1 份供全应用复用（无需暂停询问确认）。
+5. **返回值二态/三态契约、空表语义与底部 `#if __name__ == '__main__':` 全注释调试块**：
    - **返回值契约（防漏 `return` 踩 `PY003`）**：
      - 严禁入口函数漏写 `return` 导致隐式 fall-off 返回 `None`；
      - 默认采用二态布尔返回 **`True` / `False`**；
@@ -231,14 +231,14 @@ def start(start_date, end_date, account, shop_name, flow_name):
 #if __name__ == '__main__':
 #    import datetime, global_data
 #    global_data.config(['main.py'])
-#    GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#    GLV_Z.update({'_glv_directory': GLV_Z.get('_glv_directory', r'C:\RPA下载'), '_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
 #    save_msg = lambda *a, **kw: True
 #    _d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 #    _ok = start(_d, _d, 'demo_account', '示例旗舰店', '新版_商品排行_日')
 #    GLV_LOG.p().info(f'单文件调试结果: {_ok}')
-### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认保留 save_msg 覆写与 way=0 防污染正式幂等库与入库，真测入库再删）：
+### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认免查线上幂等、保留 save_msg 覆写与 way=0 防污染正式库，真测入库再删）：
 #    from a8509353705923231744.param_module import paramItal
-#    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}
+#    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}; GLV_Z.pop('_glv_robotId', None)
 ```
 
 ### 3.4 信鸽客户端官方审查（`v1.0.30`）零踩雷速查清单
@@ -335,13 +335,13 @@ def start(start_date, end_date, account, shop_name, flow_name):
             )
             zd_opt_key = result['zd_opt_key']
             if result['zd_opt_result'] == False:
-                zbot.log.info(f'{account}-开始执行-{zd_opt_key}')
-                # 注意：实参列表请严格对齐当前工程 start_execute.py 既有兄弟流程调用签名（如 5 参数 / 7 参数 / 9 参数）
+                GLV_LOG.p().info(f'{account}-开始执行-{zd_opt_key}')
+                # 注意：日志写法与实参列表请严格对齐当前工程 start_execute.py 既有兄弟流程（如 5 参数 / 7 参数 / 9 参数）
                 flow_ok = <module>.start(start_date, end_date, account, shop_name, zd_opt_key)
                 if flow_ok == True:
                     save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
                 else:
                     _zd_result = False
             else:
-                zbot.log.info(f'{account}-未配置或已执行-{zd_opt_key}，当前跳过')
+                GLV_LOG.p().info(f'{account}-未配置或已执行-{zd_opt_key}，当前跳过')
 ```

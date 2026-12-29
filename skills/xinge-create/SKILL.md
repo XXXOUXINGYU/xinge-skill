@@ -40,8 +40,9 @@ description: >-
 1. **抓取接口唯一锁定 `chrome-devtools` MCP，点名封杀一切替代工具与擅自降级**：
    - 除非用户明确要求改用其他工具，否则**严禁调用**宿主内置 `browser`、`computer-use` / `cua` / `js`（含 `cua.getState`）、`agent-browser`、`playwright` / `playwright-cli`、`camoufox`、Selenium、Puppeteer、Python 爬虫、另起 `chrome.exe --remote-debugging-port=...` 空白浏览器，以及检索/反编译前端混淆 `.js`（Webpack/Vite bundle）盲猜参数。
    - **双重确定性检测 + 极简 1~2 句卡点回报（0 代码写入、0 替代工具、0 退化 UI 点击流）**：核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检` 与当前会话可用工具表（有无 `list_pages` / `take_snapshot`）：
-     - **未安装**：只输出 1 句询问：`未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`（同意后按 `<CORE_DIR>/references/browser-capture-workflow.md` §1.1 执行无损增量配置并 1~2 句告知重载与开启远程调试）。
-     - **连不上 Chrome**：`未连上当前 Chrome：请确认 Chrome ≥ 144，在 chrome://inspect/#remote-debugging 勾选允许远程调试并点击浏览器「允许」弹窗后告诉我继续。`
+     - **未安装（`[MCP_MISSING]`）**：只输出 1 句询问：`未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`（同意后按 `browser-capture-workflow.md` §1.1 增量配置含 `--autoConnect` 并告知重载）。
+     - **缺少 `--autoConnect`（`[MCP_MISSING_AUTOCONNECT]`，严禁调 `list_pages` 防弹空白受控窗口！）**：只输出 1 句询问：`检测到当前 chrome-devtools MCP 缺少 --autoConnect 参数（调用会新开空白受控浏览器而非接管当前已登录窗口），需要我现在帮你补上吗？`（同意后增量向该配置文件 `args` 补入 `"--autoConnect"` 并告知重载 MCP）。
+     - **连不上 Chrome（或 `list_pages` 仅返回 `about:blank` 空白受控窗口）**：`未连上你已登录的 Chrome：请关闭弹出的空白受控窗口，确认 Chrome ≥ 144 在 chrome://inspect/#remote-debugging 勾选允许远程调试、重载 MCP 并在浏览器点击「允许」后告诉我继续。`
      - **被宿主审批拦截**：`当前会话权限拦截了 chrome-devtools 工具调用，请放行该 MCP 工具权限后再继续（Codex 可在 ~/.codex/config.toml 的 [mcp_servers.chrome-devtools] 下添加 default_tools_approval_mode = "approve"）。`
 2. **四级去 `# TODO` 加签破局阶梯（必达 `S3` 判据，≤ 4 次探测硬熔断）**：响应必须验证达 **`S3`**（有效业务 JSON 非空壳或 `PK\x03\x04` 合法表格流，警惕 `HTTP 200 + 0字节空 body` 静默风控，细则见 `browser-capture-workflow.md` §3）：
    - **第 0 级（同应用既有复用）**：优先复用 `inspect_xinge_env.py` 标出的同目录 `[推荐加签入口]`、本地既有 `.js` 资产、已装企业 `a*` 包，或优先读取唯一 1 个标有 `[含加签/鉴权参考]` 的同目录兄弟流程对齐加签写法；

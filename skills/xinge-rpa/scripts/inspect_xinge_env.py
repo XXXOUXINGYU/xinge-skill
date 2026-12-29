@@ -207,8 +207,103 @@ def _check_local_debug_preflight(
     return alerts
 
 
+_HOST_MARKERS = ("codebuddy", "workbuddy", "codex", "claude", "zcode", "cursor", "antigravity")
+
+
+def _match_host_marker(text: str, include_antigravity: bool = True) -> Optional[str]:
+    low = text.lower()
+    if not low:
+        return None
+    for marker in _HOST_MARKERS:
+        if marker == "antigravity" and not include_antigravity:
+            continue
+        if marker in low:
+            return marker
+    return None
+
+
+def _detect_host_from_process_tree() -> Tuple[Optional[str], Optional[str]]:
+    """纯标准库零子进程回溯祖先进程链，返回 `(最近的具体子宿主, 最近的任意宿主含antigravity)`。"""
+    if os.environ.get("XINGE_DISABLE_PROC_HOST_DETECT") == "1":
+        return None, None
+    chain_names: List[str] = []
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class _PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", ctypes.c_wchar * 260),
+                ]
+
+            k32 = ctypes.windll.kernel32
+            snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+            procs: Dict[int, Tuple[int, str]] = {}
+            if snap != wintypes.HANDLE(-1).value:
+                try:
+                    pe = _PROCESSENTRY32W()
+                    pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+                    if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                        while True:
+                            procs[int(pe.th32ProcessID)] = (int(pe.th32ParentProcessID), str(pe.szExeFile))
+                            if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                                break
+                finally:
+                    k32.CloseHandle(snap)
+            cur = os.getpid()
+            seen: Set[int] = set()
+            for _ in range(16):
+                if not cur or cur not in procs or cur in seen:
+                    break
+                seen.add(cur)
+                ppid, exe_name = procs[cur]
+                chain_names.append(exe_name)
+                cur = ppid
+        elif Path("/proc").is_dir():
+            cur = os.getpid()
+            seen_p: Set[int] = set()
+            for _ in range(16):
+                if cur <= 1 or cur in seen_p:
+                    break
+                seen_p.add(cur)
+                stat_p = Path(f"/proc/{cur}/stat")
+                if not stat_p.is_file():
+                    break
+                raw = stat_p.read_text(encoding="utf-8", errors="ignore")
+                lpar = raw.find("(")
+                rpar = raw.rfind(")")
+                if lpar == -1 or rpar == -1 or rpar <= lpar:
+                    break
+                chain_names.append(raw[lpar + 1 : rpar])
+                rest = raw[rpar + 1 :].strip().split()
+                cur = int(rest[1]) if len(rest) >= 2 and rest[1].isdigit() else 0
+    except Exception:
+        return None, None
+
+    nearest_child: Optional[str] = None
+    nearest_any: Optional[str] = None
+    for exe in chain_names:
+        m_any = _match_host_marker(exe, include_antigravity=True)
+        if m_any and nearest_any is None:
+            nearest_any = m_any
+        m_child = _match_host_marker(exe, include_antigravity=False)
+        if m_child and nearest_child is None:
+            nearest_child = m_child
+    return nearest_child, nearest_any
+
+
 def _detect_current_mcp_host() -> str:
-    """毫秒级识别当前调用脚本的宿主客户端（优先匹配具体 CLI 子宿主，防止嵌套调用被父宿主环境变量遮蔽）。"""
+    """毫秒级识别当前调用脚本的宿主客户端（优先匹配具体子宿主环境变量与最近祖先进程，防止桌面端无环境变量落入 unknown）。"""
     env_keys = set(os.environ.keys())
     if "CODEX_CI" in env_keys or any(k.startswith("CODEX_") for k in env_keys):
         return "codex"
@@ -222,16 +317,65 @@ def _detect_current_mcp_host() -> str:
         return "claude"
     if any(k.startswith("CURSOR_") for k in env_keys):
         return "cursor"
-    for hint_var in ("ACP_AGENT", "MCP_CLIENT_NAME", "AGENT_NAME", "TERM_PROGRAM"):
-        val = str(os.environ.get(hint_var) or "").lower()
-        if not val:
-            continue
-        for marker in ("codebuddy", "workbuddy", "codex", "claude", "zcode", "cursor"):
-            if marker in val:
-                return marker
+    for hint_var in (
+        "ACP_AGENT",
+        "MCP_CLIENT_NAME",
+        "AGENT_NAME",
+        "TERM_PROGRAM",
+        "VSCODE_IPC_HOOK",
+        "VSCODE_IPC_HOOK_CLI",
+        "__CFBundleIdentifier",
+    ):
+        m_hint = _match_host_marker(str(os.environ.get(hint_var) or ""), include_antigravity=False)
+        if m_hint:
+            return m_hint
+
+    proc_child, proc_any = _detect_host_from_process_tree()
+    if proc_child:
+        return proc_child
     if "GEMINI_CLI" in env_keys or any(k.startswith("ANTIGRAVITY_") for k in env_keys):
         return "antigravity"
+    if proc_any:
+        return proc_any
     return "unknown"
+
+
+_ATTACH_BROWSER_FLAGS = (
+    "--autoconnect",
+    "--auto-connect",
+    "--browserurl",
+    "--browser-url",
+    "--wsendpoint",
+    "--ws-endpoint",
+)
+
+
+def _tokens_have_attach_browser_flag(tokens: List[str]) -> bool:
+    """判断命令行参数列表中是否显式携带了接管现有浏览器的标志（如 `--autoConnect` / `--browserUrl`）。"""
+    for raw_t in tokens:
+        low_t = raw_t.strip().lower()
+        if not low_t:
+            continue
+        flag_name = low_t.split("=", 1)[0].strip()
+        if flag_name in _ATTACH_BROWSER_FLAGS:
+            return True
+    return False
+
+
+def _srv_missing_attach_arg(srv: Any) -> bool:
+    """检查 JSON MCP 配置项是否未携带 `--autoConnect`/`--browserUrl`/`--wsEndpoint`（缺失时调用必弹空白受控 Chrome）。"""
+    if not isinstance(srv, dict):
+        return False
+    # Streamable HTTP 远端 MCP 服务无需本地 CLI 参数
+    if srv.get("url") or srv.get("serverUrl"):
+        return False
+    cmd = str(srv.get("command") or "").strip()
+    raw_args = srv.get("args")
+    args = [str(a).strip() for a in raw_args if a is not None] if isinstance(raw_args, list) else []
+    tokens: List[str] = []
+    for item in ([cmd] if cmd else []) + args:
+        tokens.extend(item.split())
+    return not _tokens_have_attach_browser_flag(tokens)
 
 
 def _srv_has_npx_missing_yes(srv: Any) -> bool:
@@ -251,21 +395,23 @@ def _srv_has_npx_missing_yes(srv: Any) -> bool:
     return not any(t in ("-y", "--yes") for t in low_tokens)
 
 
+_CHROME_DEVTOOLS_SERVER_KEYS = ("chrome-devtools", "chrome_devtools", "chrome-devtools-mcp")
+
+
 def _probe_json_mcp_file(
     path: Path, servers_key_path: Tuple[str, ...] = ("mcpServers",)
-) -> Tuple[bool, Optional[str], bool]:
-    """只读检查 JSON MCP 配置文件是否启用了 `chrome-devtools`（同时检查 npx 是否漏 `-y`）。"""
+) -> Tuple[bool, Optional[str], bool, bool]:
+    """只读检查 JSON MCP 配置文件是否启用了 `chrome-devtools`（同时核查 npx 漏 `-y` 与漏 `--autoConnect`）。"""
     if not path.is_file():
-        return False, None, False
+        return False, None, False, False
     try:
         data = _read_json(path)
     except Exception:
-        return False, str(path), False
+        return False, str(path), False, False
     if not isinstance(data, dict):
-        return False, str(path), False
+        return False, str(path), False, False
     disabled = data.get("disabledMcpServers")
-    if isinstance(disabled, list) and "chrome-devtools" in disabled:
-        return False, str(path), False
+    disabled_set = {str(x) for x in disabled} if isinstance(disabled, list) else set()
     curr: Any = data
     for k in servers_key_path:
         if isinstance(curr, dict) and k in curr:
@@ -273,22 +419,26 @@ def _probe_json_mcp_file(
         else:
             curr = None
             break
-    if isinstance(curr, dict) and "chrome-devtools" in curr:
-        srv = curr["chrome-devtools"]
-        if isinstance(srv, dict) and srv.get("disabled") is True:
-            return False, str(path), False
-        if isinstance(srv, dict) and srv.get("enabled") is False:
-            return False, str(path), False
-        return True, str(path), _srv_has_npx_missing_yes(srv)
-    return False, str(path), False
+    if isinstance(curr, dict):
+        for srv_key in _CHROME_DEVTOOLS_SERVER_KEYS:
+            if srv_key not in curr or srv_key in disabled_set:
+                continue
+            srv = curr[srv_key]
+            if isinstance(srv, dict) and srv.get("disabled") is True:
+                continue
+            if isinstance(srv, dict) and srv.get("enabled") is False:
+                continue
+            return True, str(path), _srv_has_npx_missing_yes(srv), _srv_missing_attach_arg(srv)
+    return False, str(path), False, False
 
 
 def _probe_codex_toml(path: Path) -> Dict[str, Any]:
-    """只读检查 `~/.codex/config.toml` 中 `chrome-devtools` MCP 配置与审批模式。"""
+    """只读检查 `~/.codex/config.toml` 中 `chrome-devtools` MCP 配置、审批模式与 `--autoConnect` 参数。"""
     res: Dict[str, Any] = {
         "configured": False,
         "source": str(path) if path.is_file() else None,
         "approval_mode_approved": False,
+        "missing_auto_connect": False,
     }
     if not path.is_file():
         return res
@@ -301,6 +451,9 @@ def _probe_codex_toml(path: Path) -> Dict[str, Any]:
     found_section = False
     disabled = False
     approved = False
+    has_url = False
+    sec_lines: List[str] = []
+    target_secs = {f"mcp_servers.{k}" for k in _CHROME_DEVTOOLS_SERVER_KEYS}
     sec_re = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
     for raw_ln in text.splitlines():
         ln = raw_ln.strip()
@@ -310,20 +463,27 @@ def _probe_codex_toml(path: Path) -> Dict[str, Any]:
         if m:
             sec_name = m.group(1).strip()
             norm = sec_name.replace('"', "").replace("'", "").strip()
-            if norm == "mcp_servers.chrome-devtools":
+            if norm in target_secs:
                 in_target_section = True
                 found_section = True
             else:
                 in_target_section = False
             continue
         if in_target_section:
+            sec_lines.append(ln)
             if re.match(r"^enabled\s*=\s*false\b", ln, flags=re.IGNORECASE):
                 disabled = True
+            if re.match(r"^(?:url|server_url)\s*=", ln, flags=re.IGNORECASE):
+                has_url = True
             if re.match(r'^default_tools_approval_mode\s*=\s*["\']approve["\']', ln):
                 approved = True
 
-    res["configured"] = found_section and not disabled
+    configured = found_section and not disabled
+    res["configured"] = configured
     res["approval_mode_approved"] = approved
+    if configured and not has_url:
+        sec_blob = " ".join(sec_lines).lower()
+        res["missing_auto_connect"] = not any(fl in sec_blob for fl in _ATTACH_BROWSER_FLAGS)
     return res
 
 
@@ -369,7 +529,7 @@ def _get_mcp_install_hint(host: str) -> str:
 
 
 def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
-    """只读核查单个指定宿主的 `chrome-devtools` MCP 配置状态。"""
+    """只读核查单个指定宿主的 `chrome-devtools` MCP 配置状态与 `--autoConnect` 完整性。"""
     if host == "codex":
         p = home / ".codex" / "config.toml"
         r = _probe_codex_toml(p)
@@ -379,11 +539,12 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
             "source": r["source"],
             "checked_paths": [str(p)],
             "approval_mode_approved": r["approval_mode_approved"],
+            "missing_auto_connect": bool(r.get("missing_auto_connect", False)),
         }
     if host == "codebuddy":
         paths = [home / ".codebuddy" / ".mcp.json", home / ".codebuddy" / "mcp.json"]
         for p in paths:
-            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
+            ok, src, miss_y, miss_ac = _probe_json_mcp_file(p, ("mcpServers",))
             if ok:
                 return {
                     "host": host,
@@ -391,12 +552,13 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
                     "source": src,
                     "checked_paths": [str(x) for x in paths],
                     "npx_missing_yes": miss_y,
+                    "missing_auto_connect": miss_ac,
                 }
         return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "workbuddy":
         paths = [home / ".workbuddy" / ".mcp.json", home / ".workbuddy" / "mcp.json"]
         for p in paths:
-            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
+            ok, src, miss_y, miss_ac = _probe_json_mcp_file(p, ("mcpServers",))
             if ok:
                 return {
                     "host": host,
@@ -404,13 +566,14 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
                     "source": src,
                     "checked_paths": [str(x) for x in paths],
                     "npx_missing_yes": miss_y,
+                    "missing_auto_connect": miss_ac,
                 }
         return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "claude":
         cwd_mcp = Path.cwd() / ".mcp.json"
         paths = ([cwd_mcp] if cwd_mcp.is_file() else []) + [home / ".claude.json"]
         for p in paths:
-            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
+            ok, src, miss_y, miss_ac = _probe_json_mcp_file(p, ("mcpServers",))
             if ok:
                 return {
                     "host": host,
@@ -418,19 +581,19 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
                     "source": src,
                     "checked_paths": [str(x) for x in paths],
                     "npx_missing_yes": miss_y,
+                    "missing_auto_connect": miss_ac,
                 }
         return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "antigravity":
-        plug_dir = home / ".gemini" / "config" / "plugins" / "chrome-devtools-plugin"
+        # 注意：chrome-devtools-plugin 目录通常仅含 skills 而无 mcp_config.json，严禁仅凭目录存在短路判定已配置！
+        plug_mcp = home / ".gemini" / "config" / "plugins" / "chrome-devtools-plugin" / "mcp_config.json"
         paths = [
-            plug_dir,
             home / ".gemini" / "config" / "mcp_config.json",
             home / ".gemini" / "antigravity" / "mcp_config.json",
+            plug_mcp,
         ]
-        if plug_dir.is_dir():
-            return {"host": host, "configured": True, "source": str(plug_dir), "checked_paths": [str(x) for x in paths]}
-        for p in paths[1:]:
-            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
+        for p in paths:
+            ok, src, miss_y, miss_ac = _probe_json_mcp_file(p, ("mcpServers",))
             if ok:
                 return {
                     "host": host,
@@ -438,18 +601,33 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
                     "source": src,
                     "checked_paths": [str(x) for x in paths],
                     "npx_missing_yes": miss_y,
+                    "missing_auto_connect": miss_ac,
                 }
         return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "zcode":
         p = home / ".zcode" / "cli" / "config.json"
-        ok, src, miss_y = _probe_json_mcp_file(p, ("mcp", "servers"))
+        ok, src, miss_y, miss_ac = _probe_json_mcp_file(p, ("mcp", "servers"))
         if not ok:
-            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
-        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)], "npx_missing_yes": miss_y}
+            ok, src, miss_y, miss_ac = _probe_json_mcp_file(p, ("mcpServers",))
+        return {
+            "host": host,
+            "configured": ok,
+            "source": src,
+            "checked_paths": [str(p)],
+            "npx_missing_yes": miss_y,
+            "missing_auto_connect": miss_ac if ok else False,
+        }
     if host == "cursor":
         p = home / ".cursor" / "mcp.json"
-        ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
-        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)], "npx_missing_yes": miss_y}
+        ok, src, miss_y, miss_ac = _probe_json_mcp_file(p, ("mcpServers",))
+        return {
+            "host": host,
+            "configured": ok,
+            "source": src,
+            "checked_paths": [str(p)],
+            "npx_missing_yes": miss_y,
+            "missing_auto_connect": miss_ac if ok else False,
+        }
     return {"host": host, "configured": False, "source": None, "checked_paths": []}
 
 
@@ -486,15 +664,23 @@ def _check_chrome_devtools_mcp_preflight() -> Dict[str, Any]:
     if detected_host != "unknown":
         host_probe = _probe_single_host_mcp(detected_host, home)
         configured = bool(host_probe["configured"])
+        missing_ac = bool(host_probe.get("missing_auto_connect", False))
+        if not configured:
+            mcp_status = "MCP_MISSING"
+        elif missing_ac:
+            mcp_status = "MCP_MISSING_AUTOCONNECT"
+        else:
+            mcp_status = "MCP_CONFIGURED"
         return {
             "detected_host": detected_host,
-            "status": "MCP_CONFIGURED" if configured else "MCP_MISSING",
-            "configured": configured,
+            "status": mcp_status,
+            "configured": configured and not missing_ac,
+            "missing_auto_connect": missing_ac,
             "source": host_probe.get("source"),
             "checked_paths": host_probe.get("checked_paths", []),
             "approval_mode_approved": host_probe.get("approval_mode_approved"),
             "npx_missing_yes": bool(host_probe.get("npx_missing_yes", False)),
-            "install_command": None if configured else _get_mcp_install_hint(detected_host),
+            "install_command": None if (configured and not missing_ac) else _get_mcp_install_hint(detected_host),
             "devtools_active_port": devtools_port_info,
         }
 
@@ -1826,9 +2012,20 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             lines.append(
                 "- **硬指令**：若新建流程需浏览器抓包且用户未明确指定其他工具，**必须立即停在只读阶段，仅用 1 句话简洁询问用户是否代为安装配置，严禁改用任何其他浏览器工具或退化编写 UI 点击流！**"
             )
+        elif status == "MCP_MISSING_AUTOCONNECT":
+            lines.append(
+                f"- **[MCP_MISSING_AUTOCONNECT]** 当前客户端 (`{host}`) 已配置 `chrome-devtools` MCP"
+                f"（配置源：`{mp.get('source')}`），但**缺少 `--autoConnect` 参数** | Chrome 调试状态：{dt_str}"
+            )
+            lines.append(
+                "- **硬指令（严禁调用 `list_pages` 防弹空白受控窗口！）**：缺少 `--autoConnect` 时一旦调用 `list_pages` / `new_page`，"
+                "`chrome-devtools-mcp` 会立即用 Puppeteer 新开一个 `about:blank` 空白受控 Chrome 窗口（顶部显示“Chrome 正受到自动测试软件的控制”），无法接管用户已登录浏览器！"
+                "**必须立即停在只读阶段（0 `chrome-devtools` 工具调用、0 代码写入），仅用 1 句话询问用户**："
+                f"“检测到当前 `chrome-devtools` MCP 配置（`{mp.get('source')}`）缺少 `--autoConnect` 参数（调用会新开空白浏览器而非接管你已登录的窗口），需要我现在帮你补上吗？”"
+            )
         elif status == "MCP_CONFIGURED":
             lines.append(
-                f"- **[MCP_CONFIGURED]** 当前客户端 (`{host}`) 已配置 `chrome-devtools` MCP"
+                f"- **[MCP_CONFIGURED]** 当前客户端 (`{host}`) 已配置 `chrome-devtools` MCP（含 `--autoConnect`）"
                 f"（配置源：`{mp.get('source')}`）| Chrome 调试状态：{dt_str}"
             )
             if host == "codex" and not mp.get("approval_mode_approved"):
@@ -1843,10 +2040,15 @@ def _render_markdown(data: Dict[str, Any]) -> str:
         else:
             summary_items = mp.get("all_hosts_summary") or []
             if summary_items:
-                parts = [
-                    f"`{it['host']}`: {'已配置' if it['configured'] else '未配置'}"
-                    for it in summary_items
-                ]
+                parts = []
+                for it in summary_items:
+                    if not it["configured"]:
+                        st_lbl = "未配置"
+                    elif it.get("missing_auto_connect"):
+                        st_lbl = "缺--autoConnect(调用必弹空白窗口!)"
+                    else:
+                        st_lbl = "已就绪"
+                    parts.append(f"`{it['host']}`: {st_lbl}")
                 lines.append(f"- **未唯一识别当前宿主 (`unknown`)，本机各客户端 `chrome-devtools` 配置汇总**：{', '.join(parts)} | Chrome 调试状态：{dt_str}")
             else:
                 lines.append(f"- **未唯一识别当前宿主 (`unknown`)** | Chrome 调试状态：{dt_str}")

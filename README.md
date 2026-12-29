@@ -1,6 +1,6 @@
 # `xinge-skill` — 跨端通用信鸽 RPA 迁移、开发与投产验收 Skill 套件（v3.0）
 
-本仓库是一套面向**信鸽 RPA（`zbot` SDK + 企业 `a*` 公共指令集）**的跨业务平台通用 AI Coding Skill 套件，全面兼容 **Antigravity**、**Codex**、**Claude Code**、**WorkBuddy**、**CodeBuddy** 等主流 AI 编程客户端及 `npx skills` 生态。
+本仓库是一套面向**信鸽 RPA（`zbot` SDK + 企业 `a*` 公共指令集）**的跨业务平台通用 AI Coding Skill 套件，全面兼容 **Antigravity**、**Codex**、**Claude Code**、**WorkBuddy**、**CodeBuddy**、**ZCode** 等主流 AI 编程客户端及 `npx skills` 生态。
 
 仓库采用「**1 个隐藏共享核心底座（`xinge-rpa`）+ 3 个独立斜杠命令入口**」架构：在聊天框输入 `/xinge` 时，下拉菜单直接精准弹出 **`/xinge-migration`**、**`/xinge-create`**、**`/xinge-check`** 三个业务斜杠命令（不显示多余的 `/xinge-rpa`），构建“**子流程迁移/新建 → 跨模型去口音 AST 硬锁 → 安全增量接通 `start_execute.py` + 双模联调校验 → 投产前全链路 & 客户端官方审查门禁前置验收**”的一步到位工程闭环。
 
@@ -9,8 +9,8 @@
 ## 核心特性（v3.0）
 
 - **跨模型代码风格硬锁（削平 GPT / DeepSeek / Claude / Gemini 各自口音，统一为地道信鸽原生手笔）**：
-  - 常规流（`<250` 行）在**单个入口函数内从上至下顺序直写**，顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`，禁写 `if __name__ == '__main__':`，底部预置紧贴 `#` 无空格的**零改业务正文双模式免 `param` 单测桩**），内置 **5 锚点关键里程碑日志**，子流程主干直跑、异常带 `[阶段名]` 直抛交给 `start_execute.py` 重试；
-  - 内置 **`MODEL_ACCENT_*` AST 自动打假门禁**（`--mode file` 及 `*_temp.py` 强检）：自动拦截 `from __future__ import annotations` / `typing` / 类型注解、`zipfile.ZipFile` 验 `.xlsx`（仅真实 `.zip` 字面量豁免）、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、冗余 `class`、函数内嵌套 `def` 闭包、业务子流程 `if __name__ == '__main__':`、开头网关式入参校验体检、过度 `try...except`、日志直打未截断响应体 `.text`（`MT003`）、顶层未注释调试调用与碎片 `_xxx()` 拆分，强制任意模型返工重写直至清零。
+  - 常规流（`<250` 行）在**单个入口函数内从上至下顺序直写**，顶层极简（仅 `web = zweb()` 与可选 `FLOW_NAME`，底部预置 `#if __name__ == '__main__':` 连续 8 行紧贴 `#` 的**零改业务正文双模式免 `param` 单测桩**），内置 **5 锚点关键里程碑日志**，子流程主干直跑、异常带 `[阶段名]` 直抛交给 `start_execute.py` 重试；
+  - 内置 **`MODEL_ACCENT_*` AST 自动打假门禁**（`--mode file` 及 `*_temp.py` 强检）：自动拦截 `from __future__ import annotations` / `typing` / 类型注解、`zipfile.ZipFile` 验 `.xlsx`（仅真实 `.zip` 字面量豁免）、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、冗余 `class`、函数内嵌套 `def` 闭包、手写 `_openpyxl_add_excel_col` 绕过官方 `add_excel_col`、开头网关式入参校验体检、过度 `try...except`、日志直打未截断响应体 `.text`（`MT003`）、顶层未注释调试调用与碎片 `_xxx()` 拆分，强制任意模型返工重写直至清零。
 - **1:1 前置信鸽客户端官方审查（`v1.0.30`）门禁、本机单测环境预检 & 公共包/SDK 必崩排雷**：
   - `/xinge-check` 采用**“新严老宽”双档分级**：存量工程零误报（自动反推自定义入口名、局部 `save_msg` 包装函数、豁免历史风格差异），同时前置输出**「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（覆盖 `RP002`、`RP003` `shop_unique_tag`、`RP004` `execute_tag`/`get_file_name`/`add_excel_col`+`data_storage` 联动、`PY001/002/006/008`、隐式漏 `return`、`SC002` 动态 UA 与 `MT001/002/003`）；
   - `inspect_xinge_env.py` 自动将同目录本地加签模块的顶层公开函数置顶并标记 **`[推荐加签入口]`**（折叠冗余内部算法类），同时执行**毫秒级本机单测环境预检**（自动预警 WPS COM `ket.Application` 缺失及 Node `>= v22` 与 `execjs` 加签 JS 冲突）；
@@ -20,8 +20,8 @@
   - **内置 `--find` 跨应用秒查与最小读取预算红线**：无需手翻影刀 UUID 或信鸽 19 位雪花 ID 目录，本地脚本纯读索引清单 0.1 秒秒定路径，并硬限单应用最多参考 1 个兄弟文件、严禁盲扫 `a*` 公共包，大幅压缩 Token 消耗；
   - **全新空白应用零参考开箱即稳**：内嵌无雷「信鸽标准单函数黄金代码骨架」，无既有代码参考时强制锁定 `.tpl` 模板与骨架填槽。
 - **锁定 `chrome-devtools` MCP 接管当前浏览器抓包 & `R0/R6/R5/R1` 四级去 `# TODO` 加签破局阶梯**：
-  - 抓取接口**仅允许使用 `chrome-devtools` MCP** 接管当前已登录 Chrome（`--autoConnect`，未装主动问代装，未开 `chrome://inspect/#remote-debugging` 立即停止提示绝不死磕，严禁扒前端混淆 JS）；
-  - 遇疑似加签参数按从轻到重四级推进并验证响应直达 **`S3` 判据**（有效业务 JSON 非空壳或 `PK\x03\x04` 合法表格流，排除 `HTTP 200 + 0字节空 body` 静默风控）：① 优先复用同目录 `[推荐加签入口]` 或已装企业 `a*` 包；② **`R0` 消融**剥离签名/透传会话凭证；③ **`R6` 页面主世界 XHR 原厂自动挂签**（传无签名 `clean_url` 走 `page.httpsend(..., func='httpthissend')`）；④ **`R5` 原厂 SDK 显式借签**（3~5 行 `page.executescriptV3`）；⑤ **`R1` 标准摘要还原** vs **≤ 4 次探测硬熔断**——仅前 4 级均未达 `S3` 时才顺序留空标注 `# TODO`，绝不硬啃 JSVMP 混淆源码。
+  - 抓取接口**仅允许使用 `chrome-devtools` MCP** 接管当前已登录 Chrome（强制预检 `--autoConnect`，未装或漏 `--autoConnect` 时主动 1 句问代配并严禁调 `list_pages` 防弹空白受控窗口，未开 `chrome://inspect/#remote-debugging` 立即停止提示绝不死磕，严禁扒前端混淆 JS）；
+  - 遇疑似加签参数按从轻到重四级推进并验证响应直达 **`S3` 判据**（有效业务 JSON 非空壳或 `PK\x03\x04` 合法表格流，排除 `HTTP 200 + 0字节空 body` 静默风控）：① 优先复用同目录 `[推荐加签入口]` 或已装企业 `a*` 包；② **`R0` 消融**剥离签名/透传会话凭证；③ **`R6` 页面主世界 XHR/`fetch` 原厂自动挂签**（通过 `page.executescriptV3` 在主世界发包，注意隔离域 `httpsend`/`downlaod` 不触发主世界拦截器）；④ **`R5` 原厂 SDK 显式借签**（3~5 行 `page.executescriptV3`）；⑤ **`R1` 标准摘要还原** vs **≤ 4 次探测硬熔断**——仅前 4 级均未达 `S3` 时才顺序留空标注 `# TODO`，绝不硬啃 JSVMP 混淆源码。
 
 ---
 
@@ -53,9 +53,9 @@ Xinge-Skill/
         │   └── browser-capture-workflow.md     # chrome-devtools MCP 接管当前浏览器抓包（防死磕/禁扒JS）与加签留空 TODO 规约
         ├── templates/                          # 100% 脱敏的单函数从上至下顺序直写代码模板
         │   ├── flow_http_export.py.tpl         # 顶层极简 + 单 start() 顺序直写 HTTP/同源会话导出入库模板
+        │   ├── flow_json_to_excel.py.tpl       # 顶层极简 + 单 start() API JSON 拉取 + openpyxl 全文本 '@' 写盘模板
         │   ├── flow_ui_automation.py.tpl       # 顶层极简 + 单 start() 顺序直写 zbot.zweb (XPATH/ZPATH) 交互模板
-        │   └── app_scaffold/                   # 显式初始化全新信鸽应用时使用的四层入口骨架模板
-        │       ├── _tools.json.tpl
+        │   └── app_scaffold/                   # 空白新应用自动补齐缺失入口时使用的三文件骨架模板（绝不碰 _tools.json）
         │       ├── main.py.tpl
         │       ├── global_data.py.tpl
         │       └── start_execute.py.tpl
@@ -106,6 +106,7 @@ npx skills add XXXOUXINGYU/xinge-skill
 | **Claude Code** | `~/.claude/skills/`<br/>（Windows: `%USERPROFILE%\.claude\skills\`） | `<项目根>/.claude/skills/` |
 | **WorkBuddy** | `~/.workbuddy/skills/` 或 `~/.agents/skills/`<br/>（也可在客户端 **设置 → 技能管理 → 导入本地技能** 依次导入 `skills/` 下目录） | `<项目根>/.workbuddy/skills/` |
 | **CodeBuddy** | `~/.codebuddy/skills/` 或 `~/.agents/skills/`<br/>（也可在 IDE **Skills 面板 → 添加本地 Skill** 导入 `skills/` 下目录） | `<项目根>/.codebuddy/skills/` |
+| **ZCode** | `~/.zcode/skills/`<br/>（Windows: `%USERPROFILE%\.zcode\skills\`） | `<项目根>/.zcode/skills/` |
 
 ---
 
@@ -116,9 +117,8 @@ npx skills add XXXOUXINGYU/xinge-skill
 1. **在当前 Chrome 中开启远程调试开关（需 Chrome 144+）**：
    - 在你正在使用的 Chrome 地址栏输入并打开：`chrome://inspect/#remote-debugging`
    - 勾选 **`Allow remote debugging for this browser instance`**。
-2. **在 AI 客户端启用 `chrome-devtools` MCP（`--autoConnect` 模式）**：
-   - **Antigravity**：直接在插件市场启用官方 **Chrome DevTools** 插件（或配置下方 `--autoConnect` 参数）。
-   - **Codex / Claude Code / WorkBuddy / CodeBuddy**：在对应客户端的 MCP 配置文件中添加：
+2. **在 AI 客户端启用 `chrome-devtools` MCP（必须显式携带 `--autoConnect` 参数）**：
+   - **Antigravity / Codex / Claude Code / WorkBuddy / CodeBuddy / ZCode**：在对应客户端的 MCP 配置文件（如 Antigravity 的 `~/.gemini/config/mcp_config.json`、CodeBuddy 的 `~/.codebuddy/.mcp.json`、WorkBuddy 的 `~/.workbuddy/mcp.json`、Claude Code 的 `~/.claude.json`、ZCode 的 `~/.zcode/cli/config.json`）中添加（注意：缺少 `--autoConnect` 会弹出全新空白受控浏览器而非接管当前已登录窗口）：
      ```json
      {
        "mcpServers": {
@@ -141,16 +141,16 @@ npx skills add XXXOUXINGYU/xinge-skill
 
 ```mermaid
 flowchart LR
-    A["1. 迁移或新建子流程<br/>/xinge-migration · /xinge-create"] --> B["2. 静默探测与抓包<br/>无歧义直出 · 有风险才确认"]
+    A["1. 迁移或新建子流程<br/>/xinge-migration · /xinge-create"] --> B["2. 只读探测与抓包<br/>100% 自主拍板零停顿"]
     B --> C["3. 直出正式模块并增量接通 start_execute.py<br/>单文件去口音自检 + 全工程签名联调校验"]
     C --> D["4. IDE 刷新文件树 & 单测/联调<br/>后台 config.应用流程填入 KEY 即生效"]
     D --> E["5. 投产前全链路验收<br/>/xinge-check 动态签名与官方门禁预判"]
 ```
 
-1. **无歧义直出正式模块并安全增量接通 `start_execute.py`**：AI 定点解析需求、动态探测目标工程入口签名与已装企业 `a*` 包/本地工具；只要目标正式模块尚不存在且无歧义，**不中途暂停确认**，直接按**单 `def start(...)` 从上至下顺序积木风格**生成正式模块 `.py`（无多余 `_temp` 后缀），通过 `validate_xinge_flow.py --mode file` 跨模型去口音与 `MT002` 自检清零后，**自动安全增量接通 `start_execute.py`**（100% 复刻当前工程真实变量名与实参签名、只增不改存量块，并追加 `--mode project` 全工程联调校验；仅用户显式要求“暂不挂载”时才生成 `*_temp.py`），最后输出**紧凑三段式交付卡片**。
+1. **零停顿直出正式模块并安全增量接通 `start_execute.py`**：AI 定点解析需求、动态探测目标工程入口签名与已装企业 `a*` 包/本地工具；只要目标同名正式 `.py` 尚不存在（空白目录自动补齐缺失的 `main.py`/`global_data.py`/`start_execute.py` 骨架，绝不触碰 `_tools.json` 与 `a*` 包目录），**100% 自主拍板不中途暂停求确认**，直接按**单 `def start(...)` 从上至下顺序积木风格**生成正式模块 `.py`，通过 `validate_xinge_flow.py --mode file` 跨模型去口音与 `MT002` 自检清零后，**自动安全增量接通 `start_execute.py`**（100% 复刻当前工程真实变量名与实参签名、只增不改存量块，并追加 `--mode project` 全工程联调校验；仅用户显式要求“暂不挂载”时才生成 `*_temp.py`），最后输出**紧凑三段式交付卡片**。
 2. **IDE 刷新与即配即跑**：
    - 在**信鸽客户端 IDE 刷新文件树**确认新 `.py` 文件与 `start_execute.py` 改动已加载（确保云端同步不漏文件）；
-   - 既可取消新文件底部预置的全 `#` 注释 `### 测试` 调试块（遵循贵司不写 `if __name__ == '__main__':` 风格）做单文件实测，也可在信鸽后台 `config.应用流程` 填入交付卡片标明的 `<流程中文KEY>`（并核对 `info.otherData` 与观远 BI `dsId`）直接端到端跑通（未配置 KEY 前后台白名单自动跳过，不影响存量流程）。
+   - 既可框选取消新文件底部预置的 `#if __name__ == '__main__':` 连续 8 行全 `#` 注释 `### 测试` 调试块做免 `param` 单文件实测（上线前保持全注释防 `PY008`），也可在信鸽后台 `config.应用流程` 填入交付卡片标明的 `<流程中文KEY>`（并核对 `info.otherData` 与观远 BI `dsId`）直接端到端跑通（未配置 KEY 前后台白名单自动跳过，不影响存量流程）。
 3. **投产前验收**：随时执行 `/xinge-check <信鸽应用目录>`，一键审计模块导入存在性、实际调用签名动态匹配、`page.downlaod` SDK 拼写防呆、幂等闭环、`_temp` 残留及客户端官方审查 `v1.0.30` 门禁预判。
 
 ---
@@ -162,7 +162,7 @@ flowchart LR
 | 斜杠命令 | 最小必填入参项 | v3.0 核心生成与检查行为 |
 | :--- | :--- | :--- |
 | **`/xinge-migration`** | 1. **源影刀定位**：`processN.py` 路径，或 `影刀工程目录 + 中文子流程名`<br/>2. **目标信鸽定位**：目标信鸽应用目录，或具体目标 `.py` 路径 | 无歧义直出正式业务模块 `.py` 并安全增量接通 `start_execute.py`（只增不改存量块 + 双模 AST 联调校验）；动态对齐入口签名与本地既有工具，单次辅助流拍平内联进 `start()`，强制通过跨模型去口音与 `MT002` 硬锁 |
-| **`/xinge-create`** | 1. **目标信鸽定位**：目标信鸽应用目录，或具体目标 `.py` 路径<br/>2. **页面/需求或实现依据**：目标页面 URL/菜单路径（由 `chrome-devtools` MCP 接管抓包）、同目录参考 `.py`、明确 UI 步骤或接口报文（*未指定中文流程 KEY 或日期粒度时自动推导*） | 无歧义直出正式模块 `.py` 并安全增量接通 `start_execute.py`；抓接口唯一锁定 `chrome-devtools` MCP（未开远程调试立即提示绝不死磕）；无现成企业包加签留空 `# TODO` 搭完整框架；仅覆写已有正式文件/需初始化骨架/有歧义时条件确认 |
+| **`/xinge-create`** | 1. **目标信鸽定位**：目标信鸽应用目录，或具体目标 `.py` 路径<br/>2. **页面/需求或实现依据**：目标页面 URL/菜单路径（由 `chrome-devtools` MCP 接管抓包）、同目录参考 `.py`、明确 UI 步骤或接口报文（*未指定中文流程 KEY 或日期粒度时自动推导*） | 100% 自主拍板直出正式模块 `.py`（空白目录自动补齐骨架）并安全增量接通 `start_execute.py`；抓接口唯一锁定 `chrome-devtools` MCP（强制 `--autoConnect` 预检）；`R0/R6/R5/R1` 四级破局，未达 `S3` 留空 `# TODO` |
 | **`/xinge-check`** | 1. **目标信鸽路径**：信鸽应用目录（推荐），或待检子流程 `.py` 路径 | 纯只读零停顿审计：动态对照 `start_execute.py` 校验 5/7/9 参数或自定义入口签名、新严老宽防误报、拦截 SDK 必崩雷，并前置输出客户端官方审查 `v1.0.30` 门禁预判 |
 
 ---

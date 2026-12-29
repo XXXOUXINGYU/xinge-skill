@@ -732,6 +732,125 @@ def start(account='', shop_name='', shop_id='', data_range='全部', app_process
         diags2 = vf.validate_xinge_project(self.app_dir)
         self.assertNotIn("MISSING_LOCAL_PACK_DIR", _codes(diags2))
 
+    def test_py001_unimported_openpyxl_ast_rp004_dgj_dq004_and_project_gate(self):
+        # 1) start_execute.py 未导入 zbot.log 却调 zbot.log.info -> 必报 PY001_UNIMPORTED_SYMBOL ERROR
+        se_unimp = '''"""调度"""
+from zbot.by import GLV_Z
+from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
+import p_demo
+
+
+def start(account='', shop_name='', data_range='全部', app_process=''):
+    start_date = GLV_Z['_glv_E_开始日期']
+    end_date = GLV_Z['_glv_E_结束日期']
+    shop_unique_tag = f'{account}-{shop_name}'
+    res = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='示例报表')
+    zd_opt_key = res['zd_opt_key']
+    if res['zd_opt_result'] == False:
+        zbot.log.info(f'{account}-开始执行-{zd_opt_key}')
+        if p_demo.start(start_date, end_date, account, shop_name, zd_opt_key) == True:
+            save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
+    return True
+'''
+        self._write_start_execute(se_unimp)
+        d_unimp = vf.validate_xinge_project(self.app_dir)
+        self.assertIn("PY001_UNIMPORTED_SYMBOL", _codes(d_unimp, "ERROR"))
+        self.assertFalse(vf._compute_client_gate_prediction(d_unimp)["predicted_pass"])
+
+        # 改用已导入的 GLV_LOG.p().info 后清零
+        se_fixed = se_unimp.replace("from zbot.by import GLV_Z", "from zbot.by import GLV_Z, GLV_LOG").replace(
+            "zbot.log.info(", "GLV_LOG.p().info("
+        )
+        self._write_start_execute(se_fixed)
+        self.assertNotIn("PY001_UNIMPORTED_SYMBOL", _codes(vf.validate_xinge_project(self.app_dir)))
+
+        # 2) OPENPYXL_MISSING_TEXT_FORMAT 不得被注释里的 cell.number_format = '@' 骗过
+        comment_trick_wb = VALID_BASE_FLOW.replace(
+            "import os\n", "import os\nimport openpyxl\n"
+        ).replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            "# 注意设置 cell.number_format = '@' 防科学计数法\n        wb = openpyxl.Workbook()\n        ws = wb.active\n        ws.append(['1234567890123456789'])\n        wb.save(file_path)\n        wb.close()",
+        )
+        p_trick = self.app_dir / "p_trick_wb.py"
+        p_trick.write_text(comment_trick_wb, encoding="utf-8")
+        self.assertIn("OPENPYXL_MISSING_TEXT_FORMAT", _codes(vf.validate_single_flow_file(p_trick), "WARN"))
+        p_trick.unlink()
+
+        # 3) RP004-G 分日漏 save_msg / save_msg(store='否') / add_col 缺店铺列 / DQ004 无说明忽略日期
+        no_save = VALID_BASE_FLOW.replace(
+            "from a8509353705923231744.message_module import deter_exe_msg, save_msg",
+            "from a8509353705923231744.message_module import deter_exe_msg",
+        ).replace(
+            "        save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)\n",
+            "",
+        )
+        p_nosave = self.app_dir / "p_nosave.py"
+        p_nosave.write_text(no_save, encoding="utf-8")
+        self.assertIn("RP004_DAILY_LOOP_CONTRACT", _codes(vf.validate_single_flow_file(p_nosave), "ERROR"))
+        p_nosave.unlink()
+
+        store_no = VALID_BASE_FLOW.replace("store='是'", "store='否'")
+        p_store_no = self.app_dir / "p_store_no.py"
+        p_store_no.write_text(store_no, encoding="utf-8")
+        self.assertIn("SAVE_MSG_STORE_DISABLED", _codes(vf.validate_single_flow_file(p_store_no), "ERROR"))
+        p_store_no.unlink()
+
+        no_shop_col = VALID_BASE_FLOW.replace(
+            "add_col = {'RPA日期': \"'\" + tem_date, '店铺名': shop_name, 'RPA账号': account}",
+            "add_col = {'RPA日期': \"'\" + tem_date, 'RPA账号': account}",
+        )
+        p_noshop = self.app_dir / "p_noshop.py"
+        p_noshop.write_text(no_shop_col, encoding="utf-8")
+        self.assertIn("RP004_ADD_COL_REQUIRED_KEYS", _codes(vf.validate_single_flow_file(p_noshop), "ERROR"))
+        p_noshop.unlink()
+
+        dq004_bad = (
+            "import os, datetime\n"
+            "from zbot.zweb import zweb\n"
+            "from zbot.by import GLV_Z, GLV_LOG\n"
+            "from a8509353705923231744.tool.Tools import get_file_name\n"
+            "from a8509353705923231744.create_folder import folder_create\n"
+            "from a8509353705923231744.excel_module import add_excel_col\n"
+            "from a8509353705923231744.data_module import data_storage\n"
+            "from a8509353705923231744.message_module import deter_exe_msg, save_msg\n"
+            "web = zweb()\n"
+            "def start(start_date, end_date, account, shop_name, flow_name):\n"
+            "    d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')\n"
+            "    tag = f'{account}-{shop_name}-{flow_name}-{d}'\n"
+            "    if deter_exe_msg(glv=GLV_Z, sign=tag, uni_ident='是') == True:\n"
+            "        return True\n"
+            "    zdir = folder_create(directory=GLV_Z['_glv_directory'], date=d, data_platform='P', data_module='M')\n"
+            "    fn = get_file_name(start_date=d, end_date=d, file_name=f'P-{flow_name}-{shop_name}.xlsx')\n"
+            "    fp = os.path.join(zdir, fn)\n"
+            "    web.get_current_page().downlaod(url='https://example.com/a', path=zdir, file_name=fn)\n"
+            "    rc, gd = add_excel_col(file_path=fp, add_col={'RPA日期': \"'\" + d, '店铺名': shop_name}, glv=GLV_Z)\n"
+            "    data_storage(glv=GLV_Z, file_path=fp, file_ident=f'{flow_name}_unique', table_row_sum=rc, table_head_data=gd)\n"
+            "    save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=tag)\n"
+            "    GLV_LOG.p().info('ok')\n"
+            "    return True\n"
+        )
+        p_dq = self.app_dir / "p_dq.py"
+        p_dq.write_text(dq004_bad, encoding="utf-8")
+        self.assertIn("DQ004_IGNORED_DATE_PARAMS", _codes(vf.validate_single_flow_file(p_dq), "WARN"))
+        p_dq.write_text("# 页面无时间筛选，忽略 start_date/end_date 固定取昨日累计快照\n" + dq004_bad, encoding="utf-8")
+        self.assertEqual(vf.validate_single_flow_file(p_dq), [])
+        p_dq.unlink()
+
+        # 4) --mode project 对已挂载正式流的 RP004-I 逆序与手写 _openpyxl_add_excel_col 也能检出并纳入客户端门禁预判
+        mounted_bad = VALID_BASE_FLOW.replace(
+            "file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'",
+            "file_name=f'示例平台-{shop_name}-{flow_name}.xlsx'",
+        ).replace(
+            "def start(",
+            "def _openpyxl_add_excel_col(fp, ac):\n    return 1, []\n\ndef start(",
+        )
+        (self.app_dir / "p_demo.py").write_text(mounted_bad, encoding="utf-8")
+        proj_diags = vf.validate_xinge_project(self.app_dir)
+        proj_codes = _codes(proj_diags)
+        self.assertIn("RP004_FILE_NAME_ORDER", proj_codes)
+        self.assertIn("BYPASS_OFFICIAL_ADD_EXCEL_COL", proj_codes)
+        self.assertFalse(vf._compute_client_gate_prediction(proj_diags)["predicted_pass"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,31 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
             errors = [d for d in diags if d.level == "ERROR"]
             self.assertEqual(errors, [], f"app_scaffold 组装工程期望 0 ERROR，实际：{errors}")
 
+            # 进一步模拟在空白骨架 start_execute.py 中按 xinge-conventions.md §6 标准挂载首个模板流程，验证 0 ERROR（无未导入 zbot NameError）
+            (app_dir / "flow_first.py").write_text(
+                (TEMPLATES_DIR / "flow_http_export.py.tpl").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            se_txt = (app_dir / "start_execute.py").read_text(encoding="utf-8")
+            mount_block = (
+                "            result = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='示例报表')\n"
+                "            zd_opt_key = result['zd_opt_key']\n"
+                "            if result['zd_opt_result'] == False:\n"
+                "                GLV_LOG.p().info(f'{account}-开始执行-{zd_opt_key}')\n"
+                "                flow_ok = flow_first.start(start_date, end_date, account, shop_name, zd_opt_key)\n"
+                "                if flow_ok == True:\n"
+                "                    save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')\n"
+                "                else:\n"
+                "                    _zd_result = False\n"
+                "            else:\n"
+                "                GLV_LOG.p().info(f'{account}-未配置或已执行-{zd_opt_key}，当前跳过')\n"
+            )
+            se_mounted = "import flow_first\n" + se_txt.replace("            err_status = False", mount_block + "            err_status = False")
+            (app_dir / "start_execute.py").write_text(se_mounted, encoding="utf-8")
+            mounted_diags = vf.validate_xinge_project(app_dir)
+            mounted_errors = [d for d in mounted_diags if d.level == "ERROR"]
+            self.assertEqual(mounted_errors, [], f"骨架挂载首流后期望 0 ERROR，实际：{mounted_errors}")
+
     def test_skill_frontmatter_integrity(self):
         expected_skills = ["xinge-check", "xinge-create", "xinge-migration", "xinge-rpa"]
         for name in expected_skills:
@@ -143,8 +168,10 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
             code_lines = [ln[1:] for ln in mode_a_block.splitlines() if ln.startswith("#") and not ln.startswith("###")]
             self.assertEqual(len(code_lines), 8, f"{tpl_name} 模式 A 应保持连续 8 行，实际 {len(code_lines)} 行")
             ast.parse("\n".join(code_lines))
+            self.assertIn("'_glv_directory'", mode_a_block, f"{tpl_name} 模式 A 应内置 _glv_directory 兜底防 KeyError")
             mode_b_block = text[idx_b:]
             self.assertIn("GLV_Z['_glv_数据存储'] = {'way': 0}", mode_b_block, f"{tpl_name} 模式 B 应默认防污染正式入库")
+            self.assertIn("GLV_Z.pop('_glv_robotId', None)", mode_b_block, f"{tpl_name} 模式 B 应默认免查线上幂等防调试被跳过")
         http_tpl = (TEMPLATES_DIR / "flow_http_export.py.tpl").read_text(encoding="utf-8")
         self.assertIn("str(dl_res)[:300]", http_tpl)
         self.assertIn("status={file_resp.status_code}", http_tpl)
@@ -166,6 +193,13 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
         conv_md = (SKILLS_DIR / "xinge-rpa" / "references" / "xinge-conventions.md").read_text(encoding="utf-8")
         self.assertIn("dl_res = page.downlaod(", conv_md)
         self.assertIn("str(dl_res)[:300]", conv_md)
+        self.assertNotIn("zbot.log.info(f'{account}-开始执行-{zd_opt_key}')", conv_md)
+        self.assertNotIn("不写 `if __name__ == '__main__':`", conv_md)
+
+        readme_md = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("├── _tools.json.tpl", readme_md)
+        self.assertIn("flow_json_to_excel.py.tpl", readme_md)
+        self.assertNotIn("传无签名 `clean_url` 走 `page.httpsend", readme_md)
 
         for p in SKILLS_DIR.rglob("*"):
             if p.is_file() and p.suffix in (".md", ".tpl"):

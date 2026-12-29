@@ -200,11 +200,11 @@ def start(start_date, end_date, account, shop_name, flow_name):
 #if __name__ == '__main__':
 #    import datetime, global_data
 #    global_data.config(['main.py'])
-#    GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
+#    GLV_Z.update({'_glv_directory': GLV_Z.get('_glv_directory', r'C:\RPA下载'), '_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
 #    save_msg = lambda *a, **kw: True
 #    _d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 #    _ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-HTTP数据导出')
 #    GLV_LOG.p().info(f'单文件调试结果: {_ok}')
-### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认保留 save_msg 覆写与 way=0 防污染正式幂等库与入库，真测入库再删）：
+### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认免查线上幂等、保留 save_msg 覆写与 way=0 防污染正式库，真测入库再删）：
 #    from a8509353705923231744.param_module import paramItal
-#    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}
+#    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}; GLV_Z.pop('_glv_robotId', None)

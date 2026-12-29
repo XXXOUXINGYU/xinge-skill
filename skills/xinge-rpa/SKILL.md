@@ -43,7 +43,7 @@ user-invocable: false
 
 ### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP & `R0/R6/R5/R1` 四级去 `# TODO` 破局阶梯
 
-1. **唯一锁定 `chrome-devtools` MCP**：点名禁止其他浏览器/桌面工具、另起空白 Chrome 及扒混淆 JS；未安装时 1 句询问 `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`；连不上或被权限拦截时 1~2 句直指唯一卡点并停在只读阶段（细则见 `references/browser-capture-workflow.md` §1）。
+1. **唯一锁定 `chrome-devtools` MCP**：点名禁止其他浏览器/桌面工具、另起空白 Chrome 及扒混淆 JS；未安装（`[MCP_MISSING]`）或配置漏 `--autoConnect`（`[MCP_MISSING_AUTOCONNECT]`，**严禁调用 `list_pages` 防弹出空白受控 Chrome 窗口**）时 1 句询问是否代为自动配置/补齐 `--autoConnect`；连不上或被权限拦截时 1~2 句直指唯一卡点并停在只读阶段（细则见 `references/browser-capture-workflow.md` §1）。
 2. **四级破局阶梯（必达 `S3` 判据，≤ 4 次探测硬熔断）**：既有 `[推荐加签入口]` / 企业 `a*` 包复用 → **`R0` 消融**剥离签名/透传凭证 → **`R6` 页面主世界 XHR/`fetch` 原厂自动挂签**（注意 `httpsend`/`downlaod` 属扩展隔离域不触发主世界拦截器；命中 `R6` 必须走 `page.executescriptV3` 自执行请求或分片 Base64 落盘）→ **`R5` 原厂 SDK 显式借签**（3~5 行自执行闭包 `page.executescriptV3("(() => { ... })()")`）→ **`R1` 标准摘要** vs 硬熔断留 `# TODO`（严禁反混淆 JSVMP 或写 `jsdom`，前 4 级未达 `S3` 才顺序留空并在交付卡片标明已排除层级）。
 
 ### 红线 4：`start_execute.py` 只增不改安全接通 & 目录洁净红线

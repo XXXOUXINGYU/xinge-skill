@@ -26,7 +26,7 @@ def start(account='', shop_name='', data_range='全部', app_process='', shop_nu
 
     for idx in range(retry):
         try:
-            # 在此处按标准 dete_exec_msg_sub + save_msg 幂等块顺序追加各业务子流程调度
+            # 在此处按标准 dete_exec_msg_sub + save_msg 幂等块顺序追加各业务子流程调度（日志使用已导入的 GLV_LOG.p().info）
 
             err_status = False
             break

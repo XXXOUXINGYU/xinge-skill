@@ -157,24 +157,106 @@ class TestInspectXingeEnv(unittest.TestCase):
         self.assertIn("account", ec["sample_dispatch_call"])
         self.assertIn("cfg_data", ec["available_context_vars"])
 
-        # 验证 npx 漏 -y 检测与 CLAUDECODE 环境变量识别
+        # 验证 npx 漏 -y 检测、漏 --autoConnect 检测、Antigravity 拒绝空插件目录假阳性与 CLAUDECODE 识别
         self.assertTrue(
             ixe._srv_has_npx_missing_yes({"command": "cmd", "args": ["/c", "npx", "chrome-devtools-mcp@latest"]})
         )
         self.assertFalse(
             ixe._srv_has_npx_missing_yes({"command": "cmd", "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest"]})
         )
+        self.assertTrue(
+            ixe._srv_missing_attach_arg({"command": "cmd", "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest"]})
+        )
+        self.assertFalse(
+            ixe._srv_missing_attach_arg(
+                {"command": "cmd", "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--autoConnect"]}
+            )
+        )
+        self.assertFalse(
+            ixe._srv_missing_attach_arg(
+                {"command": "npx", "args": ["-y", "chrome-devtools-mcp@latest", "--browserUrl=http://127.0.0.1:9222"]}
+            )
+        )
+
+        # 构造模拟 home：chrome-devtools-plugin 目录仅含 skills 无 mcp_config.json，且 ~/.gemini/config/mcp_config.json 漏 --autoConnect
+        fake_home = self.root / "fake_home"
+        (fake_home / ".gemini" / "config" / "plugins" / "chrome-devtools-plugin" / "skills").mkdir(parents=True)
+        agy_mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+        agy_mcp_cfg.write_text(
+            json.dumps(
+                {"mcpServers": {"chrome-devtools": {"command": "cmd", "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest"]}}},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        agy_probe_bad = ixe._probe_single_host_mcp("antigravity", fake_home)
+        self.assertTrue(agy_probe_bad["configured"])
+        self.assertTrue(agy_probe_bad["missing_auto_connect"])
+        self.assertEqual(agy_probe_bad["source"], str(agy_mcp_cfg))
+
+        # 补上 --autoConnect 后 missing_auto_connect 应为 False
+        agy_mcp_cfg.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "chrome-devtools": {
+                            "command": "cmd",
+                            "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--autoConnect"],
+                        }
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        agy_probe_ok = ixe._probe_single_host_mcp("antigravity", fake_home)
+        self.assertTrue(agy_probe_ok["configured"])
+        self.assertFalse(agy_probe_ok["missing_auto_connect"])
+
+        # Codex config.toml 漏 --autoConnect vs 含 --autoConnect
+        codex_cfg = fake_home / ".codex" / "config.toml"
+        codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+        codex_cfg.write_text(
+            '[mcp_servers.chrome-devtools]\ncommand = "cmd"\nargs = ["/c", "npx", "-y", "chrome-devtools-mcp@latest"]\n',
+            encoding="utf-8",
+        )
+        self.assertTrue(ixe._probe_codex_toml(codex_cfg)["missing_auto_connect"])
+        codex_cfg.write_text(
+            '[mcp_servers.chrome-devtools]\ncommand = "cmd"\nargs = ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--autoConnect"]\ndefault_tools_approval_mode = "approve"\n',
+            encoding="utf-8",
+        )
+        codex_ok = ixe._probe_codex_toml(codex_cfg)
+        self.assertFalse(codex_ok["missing_auto_connect"])
+        self.assertTrue(codex_ok["approval_mode_approved"])
+
         import os as _os
         saved_env = dict(_os.environ)
         try:
+            _os.environ["XINGE_DISABLE_PROC_HOST_DETECT"] = "1"
             for k in list(_os.environ.keys()):
-                if k.startswith(("CODEX_", "CODEBUDDY", "WORKBUDDY", "ZCODE", "CLAUDE", "CURSOR_", "ANTIGRAVITY_")) or k == "GEMINI_CLI":
+                if k.startswith(("CODEX_", "CODEBUDDY", "WORKBUDDY", "ZCODE", "CLAUDE", "CURSOR_", "ANTIGRAVITY_", "VSCODE_")) or k in ("GEMINI_CLI", "TERM_PROGRAM", "ACP_AGENT"):
                     _os.environ.pop(k, None)
             _os.environ["CLAUDECODE"] = "1"
             self.assertEqual(ixe._detect_current_mcp_host(), "claude")
+            _os.environ.pop("CLAUDECODE", None)
+            _os.environ["VSCODE_IPC_HOOK"] = r"\\.\pipe\CodeBuddy-ipc-sock"
+            self.assertEqual(ixe._detect_current_mcp_host(), "codebuddy")
         finally:
             _os.environ.clear()
             _os.environ.update(saved_env)
+
+        # 验证下划线命名 chrome_devtools 同样可被识别并检查 --autoConnect
+        underscore_cfg = fake_home / "underscore_mcp.json"
+        underscore_cfg.write_text(
+            json.dumps(
+                {"mcpServers": {"chrome_devtools": {"command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"]}}},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        ok_u, _, _, miss_ac_u = ixe._probe_json_mcp_file(underscore_cfg)
+        self.assertTrue(ok_u)
+        self.assertTrue(miss_ac_u)
 
     def test_implicit_sign_wrapper_local_js_sibling_clues_and_cross_app_fallback(self):
         proj_root = self.root / "project"
@@ -550,6 +632,50 @@ class TestLocateAndExtractYingdao(unittest.TestCase):
         )
         self.assertIn("主应用 `resources/*.js` 资源资产", md)
         self.assertIn("DE_WU_SIGIN.js", md)
+
+        # 3) 二级分类归档目录（如 `<归档根>/应用/<应用名>/package.json` + `<归档根>/指令集/...`）--find 秒查与坏语法辅助流容错
+        archive_root = self.root / "archive_all"
+        cat_app = archive_root / "应用" / "电商罗盘归档示例"
+        cat_pkg = archive_root / "指令集" / "干扰指令集"
+        cat_app.mkdir(parents=True)
+        cat_pkg.mkdir(parents=True)
+        (cat_pkg / "package.json").write_text(
+            json.dumps({"name": "干扰罗盘指令集", "flows": [{"name": "罗盘指令", "filename": "process1"}]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (cat_app / "package.json").write_text(
+            json.dumps(
+                {"name": "电商罗盘归档示例", "flows": [{"name": "短视频明细", "filename": "process1"}, {"name": "损坏子流程", "filename": "process2"}]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (cat_app / "process1.py").write_text(
+            "import xbot_visual\n"
+            "def main(args):\n"
+            "    xbot_visual.process.run(process='process2', package=__name__, inputs={}, outputs=[])\n",
+            encoding="utf-8",
+        )
+        (cat_app / "process2.py").write_text("def main(args):\n    try:\n        pass\n        finally:\n            pass\n", encoding="utf-8")
+
+        found_cat = lay._find_yingdao_apps_and_flows("短视频", root_arg=str(archive_root))
+        self.assertEqual(found_cat["scanned_apps"], 1)
+        self.assertEqual(found_cat["results"][0]["app_name"], "电商罗盘归档示例")
+
+        # 解析含损坏子流程 process2 的 process1 时不应整体崩溃
+        cat_flow = lay._parse_yingdao_flow(
+            file_path=cat_app / "process1.py",
+            robot_dir=cat_app,
+            project_root=cat_app,
+            pkg_flows_by_filename={"process1": {"name": "短视频明细", "filename": "process1"}, "process2": {"name": "损坏子流程", "filename": "process2"}},
+            ext_resolver=lay.ExtensionMetadataResolver(cat_app),
+            mod_resolver=lay.CustomModuleResolver(cat_app),
+            call_stack=set(),
+            subflow_cache={},
+            req_counter=[0],
+            dump_dir=None,
+        )
+        self.assertIn("SyntaxError", cat_flow["subflow_calls"][0].get("parse_error", ""))
 
 
 if __name__ == "__main__":

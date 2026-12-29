@@ -1422,12 +1422,11 @@ def _parse_yingdao_flow(
 ) -> Dict[str, Any]:
     """用 Python AST 深度解析单个影刀 `processN.py`，递归追踪被调同包辅助子流程与自定义 Python 模块。"""
     resolved_file = file_path.resolve()
-    call_stack.add(resolved_file)
-
     source = resolved_file.read_text(encoding="utf-8-sig")
     line_count = source.count("\n") + 1
     byte_size = resolved_file.stat().st_size
     tree = _parse_ast_quiet(source, filename=str(resolved_file))
+    call_stack.add(resolved_file)
 
     stem = resolved_file.stem
     pkg_entry = pkg_flows_by_filename.get(stem, {})
@@ -1871,6 +1870,7 @@ def _parse_yingdao_flow(
             # 同应用内部子流程调用（如 process10 / process90）
             sub_py = robot_dir / f"{proc_val}.py"
             sub_parsed: Optional[Dict[str, Any]] = None
+            sub_parse_err: Optional[str] = None
             is_cycle = False
             if sub_py.is_file():
                 resolved_sub = sub_py.resolve()
@@ -1880,39 +1880,43 @@ def _parse_yingdao_flow(
                     sub_parsed = subflow_cache[resolved_sub]
                     selectors_used.update(sub_parsed.get("selectors_referenced", []))
                 else:
-                    sub_parsed = _parse_yingdao_flow(
-                        file_path=sub_py,
-                        robot_dir=robot_dir,
-                        project_root=project_root,
-                        pkg_flows_by_filename=pkg_flows_by_filename,
-                        ext_resolver=ext_resolver,
-                        mod_resolver=mod_resolver,
-                        call_stack=call_stack,
-                        subflow_cache=subflow_cache,
-                        req_counter=req_counter,
-                        dump_dir=dump_dir,
-                    )
-                    subflow_cache[resolved_sub] = sub_parsed
-                    selectors_used.update(sub_parsed.get("selectors_referenced", []))
+                    try:
+                        sub_parsed = _parse_yingdao_flow(
+                            file_path=sub_py,
+                            robot_dir=robot_dir,
+                            project_root=project_root,
+                            pkg_flows_by_filename=pkg_flows_by_filename,
+                            ext_resolver=ext_resolver,
+                            mod_resolver=mod_resolver,
+                            call_stack=call_stack,
+                            subflow_cache=subflow_cache,
+                            req_counter=req_counter,
+                            dump_dir=dump_dir,
+                        )
+                        subflow_cache[resolved_sub] = sub_parsed
+                        selectors_used.update(sub_parsed.get("selectors_referenced", []))
+                    except SyntaxError as exc:
+                        sub_parse_err = f"SyntaxError (line {exc.lineno}): {exc.msg}"
 
             sub_cn = (
                 sub_parsed["flow_name"]
                 if sub_parsed
                 else str(pkg_flows_by_filename.get(proc_val, {}).get("name") or proc_val)
             )
-            subflow_calls.append(
-                {
-                    "line": lineno,
-                    "process": proc_val,
-                    "flow_name": sub_cn,
-                    "source_file": str(sub_py) if sub_py.is_file() else None,
-                    "call_inputs": call_inputs,
-                    "call_outputs": call_outputs,
-                    "assigned_vars": target_vars,
-                    "cycle_detected": is_cycle,
-                    "subflow_detail": sub_parsed,
-                }
-            )
+            sub_record: Dict[str, Any] = {
+                "line": lineno,
+                "process": proc_val,
+                "flow_name": sub_cn,
+                "source_file": str(sub_py) if sub_py.is_file() else None,
+                "call_inputs": call_inputs,
+                "call_outputs": call_outputs,
+                "assigned_vars": target_vars,
+                "cycle_detected": is_cycle,
+                "subflow_detail": sub_parsed,
+            }
+            if sub_parse_err:
+                sub_record["parse_error"] = sub_parse_err
+            subflow_calls.append(sub_record)
             for tv in target_vars:
                 sym_table[tv] = VarBinding(
                     name=tv, origin_expr=f"子流程 {proc_val}({sub_cn})", lineno=lineno
@@ -2199,6 +2203,7 @@ def _parse_yingdao_flow(
         selectors_used=selectors_used,
     )
 
+    call_stack.discard(resolved_file)
     return {
         "flow_name": flow_cn_name,
         "group_name": flow_group,
@@ -2420,7 +2425,7 @@ def _build_plan_summary(
     custom_module_calls: List[Dict[str, Any]],
     selectors_used: Set[str],
 ) -> List[str]:
-    """将底层 AST 积木轨迹归纳为 3~5 行高信噪比业务步骤概要（辅助直出代码或条件确认单）。"""
+    """将底层 AST 积木轨迹归纳为 3~5 行高信噪比业务步骤概要（辅助直出代码）。"""
     bullets: List[str] = []
 
     # 1. 上下文准备与幂等/分日策略
@@ -2824,17 +2829,37 @@ def _resolve_yingdao_apps_dirs(root_arg: Optional[str]) -> Tuple[Path, List[Path
                             apps_dirs.append(cand)
         except OSError:
             pass
-    # 5. 若仍为空，检查 base 直接子目录是否包含 xbot_robot/package.json 或平铺 package.json（兼容全库导出目录）
+    # 5. 若仍为空，检查 base 直接子目录（平铺全库）或二级分类目录（如 `<归档根>/应用/<应用名>/package.json`，排除指令集目录）
     if not apps_dirs:
+        skip_cat_names = {"指令集", "extensions", "xbot_extensions", ".git", "__pycache__", "node_modules"}
         try:
-            with os.scandir(base) as it:
-                for ent in it:
-                    if ent.is_dir(follow_symlinks=False) and (
-                        (Path(ent.path) / "xbot_robot" / "package.json").is_file()
-                        or (Path(ent.path) / "package.json").is_file()
-                    ):
-                        apps_dirs.append(base)
-                        break
+            sub_dirs = [
+                Path(ent.path)
+                for ent in sorted(os.scandir(base), key=lambda e: e.name)
+                if ent.is_dir(follow_symlinks=False) and not ent.name.startswith(".")
+            ]
+            if any(
+                (sd / "xbot_robot" / "package.json").is_file() or (sd / "package.json").is_file()
+                for sd in sub_dirs
+            ):
+                apps_dirs.append(base)
+            else:
+                for cat_dir in sub_dirs:
+                    if cat_dir.name.lower() in skip_cat_names or "指令集" in cat_dir.name:
+                        continue
+                    try:
+                        with os.scandir(cat_dir) as cat_it:
+                            if any(
+                                ce.is_dir(follow_symlinks=False)
+                                and (
+                                    (Path(ce.path) / "xbot_robot" / "package.json").is_file()
+                                    or (Path(ce.path) / "package.json").is_file()
+                                )
+                                for ce in cat_it
+                            ):
+                                apps_dirs.append(cat_dir)
+                    except OSError:
+                        continue
         except OSError:
             pass
 

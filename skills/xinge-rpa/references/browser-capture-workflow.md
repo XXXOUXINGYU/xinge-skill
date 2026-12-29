@@ -4,9 +4,9 @@
 
 > **三条不可违背的浏览器抓包铁律**：
 > 1. **抓取接口唯一锁定 `chrome-devtools` MCP 接管当前浏览器，点名封杀一切替代工具与擅自降级**：**除非用户在对话中明确要求改用其他工具**，否则严禁调用任何非 `chrome-devtools` 的浏览器或桌面感知工具——显式点名禁止宿主内置 `browser`、`computer-use` / `cua` / `js`（`cua.getState`）、`agent-browser`、`playwright` / `playwright-cli`、`camoufox`、Selenium、Puppeteer、Python 爬虫脚本；**严禁执行 `chrome.exe --remote-debugging-port=... --user-data-dir=...` 另起空白浏览器实例**；当抓包受阻时，**严禁为了“强行交卷”擅自降级编写 `XPath + handle_download_box` 纯 UI 点击流**！
-> 2. **双重确定性预检 + 极简 1~2 句话卡点回报（0 写入、0 折腾）**：
->    - 核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检`（`[MCP_MISSING]` / `[MCP_CONFIGURED]`）与当前会话可用工具表（有无 `list_pages` / `take_snapshot`）：
->    - 若未配置 `chrome-devtools` MCP，立即停在只读阶段（0 代码写入、0 替代工具调用），**只输出 1 句简洁询问**是否代为自动配置；
+> 2. **双重确定性预检 + 极简 1~2 句话卡点回报（0 写入、0 折腾、0 空白弹窗）**：
+>    - 核对 `inspect_xinge_env.py` 的 `chrome-devtools MCP 状态预检`（`[MCP_MISSING]` / `[MCP_MISSING_AUTOCONNECT]` / `[MCP_CONFIGURED]`）与当前会话可用工具表（有无 `list_pages` / `take_snapshot`）：
+>    - 若未配置 `chrome-devtools` MCP（`[MCP_MISSING]`）或配置缺少 `--autoConnect`（`[MCP_MISSING_AUTOCONNECT]`，**此时严禁调用 `list_pages` / `new_page`，否则会当场用 Puppeteer 弹出全新的 `about:blank` 空白受控 Chrome 窗口！**），立即停在只读阶段（0 代码写入、0 工具调用），**只输出 1 句简洁询问**是否代为自动配置/补齐 `--autoConnect`；
 >    - 若已安装但连不上 Chrome、Chrome `< 144`、未勾选远程调试、未点授权「允许」或被宿主审批拦截（如 `MCP tool call requires approval`），**立即停在只读阶段，仅用 1~2 句简洁大白话直指唯一卡点**，严禁重试折腾或换工具绕行！
 > 3. **严禁扒前端混淆 `.js` 源码盲猜参数**：严禁搜索、下载、反编译或正则硬扒前端打包混淆的 `.js` 静态资源（Webpack / Vite bundle）盲猜接口 URL、参数名或枚举值！一切接口契约必须 100% 来自真实点击页面控件触发的 `Network` 请求；遇无导出权限、弹窗遮挡或任何验证码（CAPTCHA）时同样立即停下汇报用户，绝不硬猜。
 
@@ -14,16 +14,18 @@
 
 ## 1. MCP 双重确定性预检、代装流程与极简卡点话术
 
-### 1.1 检测到未安装 `chrome-devtools` MCP 时 —— 极简一句话询问 + 无损增量代装
-核对 `inspect_xinge_env.py` 输出的 `[MCP_MISSING]` 标记与当前会话工具表（无 `chrome-devtools` 的 `list_pages` / `take_snapshot`）时：
-1. **立即停在只读阶段，只输出 1 句简洁询问**（0 代码写入、0 其他浏览器工具调用，不要长篇大论）：
-   > `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`
+### 1.1 检测到未安装 `[MCP_MISSING]` 或缺少 `--autoConnect` `[MCP_MISSING_AUTOCONNECT]` 时 —— 极简一句话询问 + 无损增量代装
+核对 `inspect_xinge_env.py` 输出的 `[MCP_MISSING]` / `[MCP_MISSING_AUTOCONNECT]` 标记与当前会话工具表时：
+1. **立即停在只读阶段，只输出 1 句简洁询问**（0 代码写入、**0 `list_pages` 调用防弹出空白受控浏览器**、0 其他浏览器工具调用）：
+   - 未安装（`[MCP_MISSING]`）：`未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`
+   - 缺 `--autoConnect`（`[MCP_MISSING_AUTOCONNECT]`）：`检测到当前 chrome-devtools MCP 配置缺少 --autoConnect 参数（调用会新开空白受控浏览器而非接管当前已登录窗口），需要我现在帮你补上吗？`
 2. **用户同意后执行无损增量配置**（先确认本机 `npx -v` 可用；若无 Node.js 则提示先装 Node.js LTS；**修改 JSON/TOML 配置必须增量合并，严禁覆盖用户原有其他 MCP**；Windows 统一用 `cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux`）：
+   - **Antigravity**：增量合并到 `~/.gemini/config/mcp_config.json` 的 `mcpServers["chrome-devtools"]`（**注意：Antigravity 官方插件目录 `chrome-devtools-plugin` 仅含 skills，真正的 MCP 进程配置在 `~/.gemini/config/mcp_config.json`，`args` 必须显式包含 `"--autoConnect"`**）；
    - **CodeBuddy**：执行 `codebuddy mcp add-json -s user chrome-devtools '{"command":"cmd","args":["/c","npx","-y","chrome-devtools-mcp@latest","--autoConnect","--no-usage-statistics","--no-performance-crux"]}'`（非 Windows 用 `"npx"`）；
    - **Codex**：执行 `codex mcp add chrome-devtools -- cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux`，并同步在 `~/.codex/config.toml` 的 `[mcp_servers.chrome-devtools]` 下写入 `default_tools_approval_mode = "approve"`；
    - **Claude Code**：执行 `claude mcp add -s user chrome-devtools -- cmd /c npx -y chrome-devtools-mcp@latest --autoConnect --no-usage-statistics --no-performance-crux`；
-   - **Antigravity / WorkBuddy / Cursor / ZCode**：增量合并到对应全局 MCP 配置的 `mcpServers["chrome-devtools"]`（Antigravity 优先引导启用官方 Chrome DevTools 插件）。
-3. **配置完成后的收尾提示（同样 1~2 句话）**：告知已配置完成，请重载 MCP / 新开对话，并在 Chrome `chrome://inspect/#remote-debugging` 勾选允许远程调试后继续。
+   - **WorkBuddy / ZCode / Cursor**：增量合并到对应全局 MCP 配置（`~/.workbuddy/mcp.json`、`~/.zcode/cli/config.json` 的 `mcp.servers`、`~/.cursor/mcp.json`）并确保 `args` 包含 `"-y"` 与 `"--autoConnect"`。
+3. **配置完成后的收尾提示（同样 1~2 句话）**：告知已配置完成，请重载 MCP / 新开对话（若此前已弹出空白受控 Chrome 窗口请先关闭），并在你日常已登录的 Chrome `chrome://inspect/#remote-debugging` 勾选允许远程调试后继续。
 
 ### 1.2 MCP 已安装但连不上 Chrome 或被宿主权限拦截时的极简话术（0 写入、0 替代工具）
 必须立即停在只读阶段，**只用 1~2 句简洁大白话直指唯一卡点**（严禁长篇大论、严禁连续重试、严禁偷用 `cua`/`playwright` 或降级写 UI 点击流）：
@@ -37,7 +39,8 @@
 ## 2. 基于 `chrome-devtools` MCP 的真实界面操作抓包 SOP
 
 ### Step 1：绑定当前已登录业务标签页
-1. 调用 `list_pages` 枚举当前浏览器标签页，定位目标业务后台页签后调用 `select_page`（或传对应 `pageId`）。
+1. 确认 `inspect_xinge_env.py` 预检为 `[MCP_CONFIGURED]`（含 `--autoConnect`）后，调用 `list_pages` 枚举当前浏览器标签页，定位目标业务后台页签后调用 `select_page`（或传对应 `pageId`）。
+   - **防空白受控实例兜底**：若 `list_pages` 仅返回孤立的 `about:blank` 空白实例且无任何用户已打开页签，说明当前生效的 MCP 进程未带 `--autoConnect`（或配置刚改完尚未重载 MCP），**立即停止调用任何浏览器工具（严禁在该空白受控窗口内 `navigate_page` 让用户重登）**，提示用户关闭该空白受控窗口、重载 MCP 并在日常 Chrome 点击「允许」远程调试后继续。
 2. 调用 `take_snapshot` 读取页面无障碍树（Accessibility Tree）：
    - 确认已处于登录后的业务工作台；若处于未登录页或弹出滑块/短信人机验证（CAPTCHA），**立即停止自动化操作**，提示用户在浏览器窗口手动完成登录/验证后再继续。
    - 对照用户给出的目标菜单路径定位导航入口 `uid`。
