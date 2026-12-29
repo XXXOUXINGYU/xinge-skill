@@ -44,7 +44,7 @@ user-invocable: false
 ### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP & `R0/R6/R5/R1` 四级去 `# TODO` 破局阶梯
 
 1. **唯一锁定 `chrome-devtools` MCP**：点名禁止其他浏览器/桌面工具、另起空白 Chrome 及扒混淆 JS；未安装时 1 句询问 `未检测到 chrome-devtools MCP，需要我现在帮你自动配置吗？`；连不上或被权限拦截时 1~2 句直指唯一卡点并停在只读阶段（细则见 `references/browser-capture-workflow.md` §1）。
-2. **四级破局阶梯（必达 `S3` 判据，≤ 4 次探测硬熔断）**：既有 `[推荐加签入口]` / 企业 `a*` 包复用 → **`R0` 消融**剥离签名/透传凭证 → **`R6` 页面主世界 XHR 原厂自动挂签**（无签名 `clean_url` 走 `page.httpsend(..., func='httpthissend')` + `finally pop`）→ **`R5` 原厂 SDK 显式借签**（3~5 行 `page.executescriptV3`）→ **`R1` 标准摘要** vs 硬熔断留 `# TODO`（严禁反混淆 JSVMP 或写 `jsdom`，前 4 级未达 `S3` 才顺序留空并在交付卡片标明已排除层级）。
+2. **四级破局阶梯（必达 `S3` 判据，≤ 4 次探测硬熔断）**：既有 `[推荐加签入口]` / 企业 `a*` 包复用 → **`R0` 消融**剥离签名/透传凭证 → **`R6` 页面主世界 XHR/`fetch` 原厂自动挂签**（注意 `httpsend`/`downlaod` 属扩展隔离域不触发主世界拦截器；命中 `R6` 必须走 `page.executescriptV3` 自执行请求或分片 Base64 落盘）→ **`R5` 原厂 SDK 显式借签**（3~5 行自执行闭包 `page.executescriptV3("(() => { ... })()")`）→ **`R1` 标准摘要** vs 硬熔断留 `# TODO`（严禁反混淆 JSVMP 或写 `jsdom`，前 4 级未达 `S3` 才顺序留空并在交付卡片标明已排除层级）。
 
 ### 红线 4：`start_execute.py` 只增不改安全接通 & 目录洁净红线
 
@@ -71,7 +71,8 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 | `references/zbot-and-packs-api.md` | 核对 `zbot` SDK（**`page.downlaod`**、`page.httpsend`、`page.executescriptV3`、`GLV_LOG`）与企业 `a*` 包签名 |
 | `references/yingdao-to-xinge-mapping.md` | 影刀迁移必读：闭区间/`in` 方向陷阱、`send_by_web`/`execute_javascript`、`moduleN` 与扩展字典 |
 | `references/browser-capture-workflow.md` | 新建流程通过 `chrome-devtools` MCP 抓包必读（代装、卡点话术与 `R0/R6/R5/R1` 破局） |
-| `templates/flow_http_export.py.tpl` | **空白新应用（`is_blank_new_app: true`）强制必读**：唯一真相源单函数黄金骨架 |
+| `templates/flow_http_export.py.tpl` | **空白新应用（`is_blank_new_app: true`）HTTP 文件导出强制必读**：唯一真相源单函数黄金骨架 |
+| `templates/flow_json_to_excel.py.tpl` | **空白新应用且 API JSON 拉取写表强制必读**：`LIST_dic_list` + `openpyxl` 全文本写盘黄金骨架 |
 | `templates/flow_ui_automation.py.tpl` | **空白新应用且纯 UI 交互时强制必读**：单函数 `zbot.zweb` 交互导出模板 |
 | `templates/app_scaffold/*.tpl` | 显式初始化骨架或空白目录经确认初始化时读取 |
 
@@ -81,9 +82,9 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 
 ### 1. `/xinge-migration` 与 `/xinge-create` 共用铁律
 1. **去模型口音硬锁**：严禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、嵌套 `def` 闭包、`if __name__ == '__main__':`、开头网关式入参体检、`zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、过度 `try...except` 与裸 `except: pass`（`PY002`）；顶层仅留实际用到的 `import`（防 `MT002`）、`web = zweb()` 与可选 `FLOW_NAME`（迁移优先用 `upstream_flow_keys`）；`<250` 行单函数顺写，单次辅助流拍平内联（选项 A）。
-2. **空白新应用黄金骨架强指令**：`is_blank_new_app: true` 时**必须强制读取** `templates/flow_http_export.py.tpl`（或 UI 模板），1:1 复刻 5 参数 `start`、`GLV_LOG.p()`、地道变量名（`_zd_flow_result`/`zd_directory`/`tem_date`/`execute_tag`/`zd_file_name`/`add_col`）与紧贴 `#` 双模式单测桩。
+2. **空白新应用黄金骨架对齐**：`is_blank_new_app: true` 时按业务形态读取对应模板（`flow_http_export` / `flow_json_to_excel` / `flow_ui_automation`），对齐 5 参数 `start`、`GLV_LOG.p()`、地道变量名（`_zd_flow_result`/`zd_directory`/`tem_date`/`execute_tag`/`zd_file_name`/`add_col`）与紧贴 `#` 双模式单测桩，内部取数与拼表逻辑按真实接口灵活编写（勿生搬硬套分页或冗余转换）。
 3. **语义陷阱、SDK 必崩排雷与 `RP004`**：影刀 `range_iterator` 闭区间 `+1`、`workflow.test("in")` 反转；禁读 `GLV_Z['_glv_日期对象']`，按天用 `opt_difference_date` + `opt_increment_datetime` 正序闭区间；下载前 `os.remove(file_path)` + `with open(file_path, 'rb') as f: head = f.read(64)` 验非错误报文；直下固定 **`page.downlaod(...)`**；`page.httpsend` 必配 `finally: page.web_data.pop('data', None)`；`wait_element` 等消失传 `waitType=1`；动态 UA 用 `page.get_user_agent()` 并去 `sec-ch-ua*`（`SC002`）；`add_excel_col` 禁无守卫 `flow_key=flow_name` 与 `end_excel=True`，须双解包透传 `data_storage`；`add_col` 对齐兄弟列且 `'RPA日期'` 带前导 `'`；`get_file_name` `{flow_name}` 在前 `{shop_name}` 在后；路径用 `os.path.join`（`MT001`）；禁日志直打未截断 `.text`（`MT003`）。
-4. **返工清零闭环**：入口明确 `return True/False`（禁隐式 `None`），底部紧贴 `#` 无空格全注释 `### 测试` 双模式桩；`validate_xinge_flow.py --mode file` 命中任何 `ERROR`、`MODEL_ACCENT_*`、`MT002_*`、`MT003_*`、`RP004_*`、`EXCESSIVE_*`、`SC002_*` 必须当场返工清零，挂载后再跑 `--mode project`。
+4. **返工清零闭环**：入口明确 `return True/False`（禁隐式 `None`），底部紧贴 `#` 无空格全注释 `### 测试` 桩（模式 A 连续 8 行一整块，日期动态取昨天）；纯 JSON 用 `openpyxl` 写表统一转 `str(val)` + `cell.number_format = '@'` 防科学计数法，第一跳 `page.goto` 禁写死单商户路径段；`validate_xinge_flow.py --mode file` 命中任何 `ERROR`、`MODEL_ACCENT_*`、`MT002_*`、`MT003_*`、`RP004_*`、`EXCESSIVE_*`、`SC002_*` 必须当场返工清零，挂载后再跑 `--mode project`。
 
 ### 2. `/xinge-check` 投产前全链路审计要点
 纯只读运行 `validate_xinge_flow.py --mode project`（或 `--mode file`），采用“新严老宽”双档分级：动态反推入口签名与局部 `save_msg` 封装、豁免存量历史风格，前置输出 **「信鸽客户端官方审查（`v1.0.30`）门禁预判」**（`RP002/003/004`、`PY001/002/006/008`、`SC002`、`MT001~003` 与 SDK 必崩雷）。

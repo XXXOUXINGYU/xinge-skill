@@ -7,15 +7,11 @@ import time
 import zbot.text
 import global_data
 import start_execute
-from zbot.zweb import zweb
 from zbot.by import GLV_Z, GLV_LOG
 from a8509353705923231744.param_module import paramItal
 from a8509353705923231744.message_module import deter_exe_msg, save_msg
 # 按目标平台从当前工程已安装的登录指令集（如 a8509782927837839360）导入对应登录函数，例如：
 # from a8509782927837839360.<platform_login_module> import <platform_login_func>
-
-# 初始化浏览器对象
-web = zweb()
 
 
 def main(args):

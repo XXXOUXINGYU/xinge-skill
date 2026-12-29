@@ -32,6 +32,25 @@ class TestInspectXingeEnv(unittest.TestCase):
         report = ixe.probe_xinge_environment(str(blank_dir))
         self.assertTrue(report["is_blank_new_app"])
         self.assertFalse(report["scaffold_initialized"])
+        self.assertFalse(report["is_registered_xinge_app"])
+        self.assertEqual(
+            report["missing_core_packs"],
+            ["a8509353705923231744", "a8499646584401379328"],
+        )
+        md = ixe._render_markdown(report)
+        self.assertIn("[非信鸽注册目录提醒]", md)
+        self.assertIn("[缺失核心基础包提醒]", md)
+
+        # 模拟信鸽客户端已注册 19 位 ID 目录且已安装两套基础包目录
+        reg_dir = self.root / "8826148399400681472" / "1"
+        (reg_dir / "a8509353705923231744").mkdir(parents=True)
+        (reg_dir / "a8499646584401379328").mkdir(parents=True)
+        reg_report = ixe.probe_xinge_environment(str(reg_dir))
+        self.assertTrue(reg_report["is_registered_xinge_app"])
+        self.assertEqual(reg_report["missing_core_packs"], [])
+        reg_md = ixe._render_markdown(reg_report)
+        self.assertNotIn("[非信鸽注册目录提醒]", reg_md)
+        self.assertNotIn("[缺失核心基础包提醒]", reg_md)
 
     def test_mature_app_prefix_signature_sign_module_and_add_col(self):
         app_dir = self.root / "dy_app"
@@ -101,6 +120,144 @@ class TestInspectXingeEnv(unittest.TestCase):
         found = ixe._find_xinge_apps("生意参谋 商品排行", root_arg=str(proj_root))
         self.assertGreaterEqual(len(found["results"]), 1)
         self.assertTrue(found["results"][0]["app_dir"].endswith(str(Path("8800000000000000001") / "2")))
+
+    def test_mixed_signature_prefers_account_and_mcp_host_preflight(self):
+        app_dir = self.root / "compass_mixed"
+        app_dir.mkdir()
+        for fname in ("p_old1.py", "p_old2.py", "p_good6.py", "p_enum9.py"):
+            (app_dir / fname).write_text('"""罗盘子流程"""\ndef start(*args):\n    return True\n', encoding="utf-8")
+        (app_dir / "start_execute.py").write_text(
+            "import p_old1, p_old2, p_good6, p_enum9\n"
+            "from zbot.by import GLV_Z\n"
+            "from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg\n\n"
+            "def start(account='', shop_name='', shop_id='', data_range='全部', app_process='', cfg_data=None):\n"
+            "    start_date = GLV_Z['_glv_E_开始日期']\n"
+            "    end_date = GLV_Z['_glv_E_结束日期']\n"
+            "    shop_unique_tag = f'{account}-{shop_name}'\n"
+            "    for sell_S in ['全部', '自营']:\n"
+            "        for content_S in ['直播', '短视频']:\n"
+            "            r0 = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process=f'细分-{sell_S}-{content_S}')\n"
+            "            if r0['zd_opt_result'] == False:\n"
+            "                p_enum9.start(start_date, end_date, account, shop_name, shop_id, '细分', sell_S, content_S, cfg_data)\n"
+            "    r1 = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='旧1')\n"
+            "    zd_opt_key = r1['zd_opt_key']\n"
+            "    if r1['zd_opt_result'] == False:\n"
+            "        p_old1.start(start_date, end_date, shop_name, shop_id, zd_opt_key)\n"
+            "        p_old2.start(start_date, end_date, shop_name, shop_id, zd_opt_key)\n"
+            "        p_good6.start(start_date, end_date, account, shop_name, shop_id, zd_opt_key)\n"
+            "    return True\n",
+            encoding="utf-8",
+        )
+        report = ixe.probe_xinge_environment(str(app_dir))
+        ec = report["start_execute"]["entry_convention"]
+        self.assertEqual(ec["dominant_arg_count"], 6)
+        self.assertIn("account", ec["sample_dispatch_call"])
+        self.assertIn("cfg_data", ec["available_context_vars"])
+
+        # 验证 npx 漏 -y 检测与 CLAUDECODE 环境变量识别
+        self.assertTrue(
+            ixe._srv_has_npx_missing_yes({"command": "cmd", "args": ["/c", "npx", "chrome-devtools-mcp@latest"]})
+        )
+        self.assertFalse(
+            ixe._srv_has_npx_missing_yes({"command": "cmd", "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest"]})
+        )
+        import os as _os
+        saved_env = dict(_os.environ)
+        try:
+            for k in list(_os.environ.keys()):
+                if k.startswith(("CODEX_", "CODEBUDDY", "WORKBUDDY", "ZCODE", "CLAUDE", "CURSOR_", "ANTIGRAVITY_")) or k == "GEMINI_CLI":
+                    _os.environ.pop(k, None)
+            _os.environ["CLAUDECODE"] = "1"
+            self.assertEqual(ixe._detect_current_mcp_host(), "claude")
+        finally:
+            _os.environ.clear()
+            _os.environ.update(saved_env)
+
+    def test_implicit_sign_wrapper_local_js_sibling_clues_and_cross_app_fallback(self):
+        proj_root = self.root / "project"
+        # 应用 1：得物风格（函数名无 sign 但带 signer 形参 + md5，顶层有 DE_WU_SIGIN.js，兄弟流内联 execjs）
+        dw_app = proj_root / "8811000000000000001" / "17"
+        dw_app.mkdir(parents=True)
+        (dw_app / "DE_WU_SIGIN.js").write_text("// obfuscated sign js\n", encoding="utf-8")
+        (dw_app / "dw_h5.py").write_text(
+            '"""得物 H5 请求封装"""\n'
+            "import hashlib\n\n"
+            "def read_response(raw):\n"
+            "    return raw\n\n"
+            "def h5_request(page, headers, signer, path, params):\n"
+            "    raw_tok = signer.call('get_encoded_parse_token', params)\n"
+            "    signed = {**params, 'sign': hashlib.md5(str(raw_tok).encode()).hexdigest()}\n"
+            "    return signed\n",
+            encoding="utf-8",
+        )
+        (dw_app / "dw_http_plain.py").write_text(
+            "def post(session, url, body):\n"
+            "    return session.post(url, json=body)\n",
+            encoding="utf-8",
+        )
+        (dw_app / "dw_bill_export.py").write_text(
+            '"""得物账单导出"""\n'
+            "import execjs\n"
+            "from dw_h5 import h5_request\n\n"
+            "def start(start_date, end_date, account, shop_name, flow_name):\n"
+            "    return True\n",
+            encoding="utf-8",
+        )
+        rep_dw = ixe.probe_xinge_environment(str(dw_app), project_root=str(proj_root))
+        self.assertEqual(rep_dw["local_js_assets"], ["DE_WU_SIGIN.js"])
+        dw_h5_mod = next(m for m in rep_dw["reusable_tool_modules"] if m["module_import"] == "dw_h5")
+        h5_fn = next(f for f in dw_h5_mod["public_functions"] if f["name"] == "h5_request")
+        self.assertTrue(h5_fn["is_sign_entry"])
+        plain_mod = next(m for m in rep_dw["reusable_tool_modules"] if m["module_import"] == "dw_http_plain")
+        self.assertFalse(plain_mod["public_functions"][0]["is_sign_entry"])
+        bf_dw = rep_dw["business_flows"][0]
+        self.assertIn("execjs", bf_dw["inline_sign_clues"])
+        self.assertIn("dw_h5.h5_request", bf_dw["inline_sign_clues"])
+        # 当前应用已有加签模块与 .js，不应冗余触发跨应用兜底扫描
+        self.assertEqual(rep_dw["cross_app_sign_assets"], [])
+        md_dw = ixe._render_markdown(rep_dw)
+        self.assertIn("DE_WU_SIGIN.js", md_dw)
+        self.assertIn("[含加签/鉴权参考:", md_dw)
+
+        # 应用 2：抖店成熟工程（含 dy_sign.py + resources/douyin_sign/new_AB_SIGN.js）
+        dy_mature = proj_root / "8784000000000000002" / "107"
+        (dy_mature / "resources" / "douyin_sign").mkdir(parents=True)
+        (dy_mature / "dy_sign.py").write_text("def get_a_bogus(q, ua): return ''\n", encoding="utf-8")
+        (dy_mature / "resources" / "douyin_sign" / "new_AB_SIGN.js").write_text("// ab\n", encoding="utf-8")
+
+        # 应用 3：同属抖音生态的电商罗盘工程（自身尚无 dy_sign.py 与 .js）
+        compass_app = proj_root / "8824000000000000003" / "1"
+        compass_app.mkdir(parents=True)
+        (compass_app / "p_compass_overview.py").write_text(
+            '"""电商罗盘-流量概览"""\n'
+            "from a8728973842398773248.opt_by_auth import generate_auth_lid\n\n"
+            "def _generate_ms_token():\n"
+            "    return 'tok'\n\n"
+            "def start(start_date, end_date, account, shop_name, shop_id, flow_name):\n"
+            "    return True\n",
+            encoding="utf-8",
+        )
+        (compass_app / "start_execute.py").write_text(
+            "import p_compass_overview\n"
+            "from a8509353705923231744.message_module import dete_exec_msg_sub\n"
+            "def start(account='', shop_name='', shop_id='', app_process=''):\n"
+            "    r = dete_exec_msg_sub(curr_process='电商罗盘-流量概览')\n"
+            "    if not r['zd_opt_result']:\n"
+            "        p_compass_overview.start('2026-01-01', '2026-01-01', account, shop_name, shop_id, '电商罗盘-流量概览')\n",
+            encoding="utf-8",
+        )
+        rep_cp = ixe.probe_xinge_environment(str(compass_app), project_root=str(proj_root))
+        # 兄弟流内联线索识别
+        self.assertIn("_generate_ms_token()", rep_cp["business_flows"][0]["inline_sign_clues"])
+        # 跨应用同平台（抖音/罗盘）精准匹配到 dy_mature，且排除了无关的得物应用 dw_app！
+        self.assertEqual(len(rep_cp["cross_app_sign_assets"]), 1)
+        ca = rep_cp["cross_app_sign_assets"][0]
+        self.assertEqual(ca["project_id"], "8784000000000000002")
+        self.assertIn("dy_sign.py", ca["sign_py_files"])
+        self.assertIn("resources/douyin_sign/new_AB_SIGN.js", ca["js_assets"])
+        md_cp = ixe._render_markdown(rep_cp)
+        self.assertIn("本机其他信鸽应用可参考的同平台加签兜底资产", md_cp)
+        self.assertNotIn("DE_WU_SIGIN.js", md_cp)
 
 
 class TestLocateAndExtractYingdao(unittest.TestCase):
@@ -311,6 +468,85 @@ class TestLocateAndExtractYingdao(unittest.TestCase):
             }
         )
         self.assertIn("严禁读取或改写 `.js` 内容", md_report)
+
+    def test_flat_export_find_app_resources_js_and_expanded_hints(self):
+        flat_root = self.root / "flat_export"
+        app_dir = flat_root / "Z-JD01-京东商智示例"
+        res_dir = app_dir / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "DE_WU_SIGIN.js").write_text("function sign() { return 'ok'; }\n", encoding="utf-8")
+        (app_dir / "package.json").write_text(
+            json.dumps(
+                {"name": "Z-JD01-京东商智示例", "flows": [{"name": "行业排行看板", "filename": "process1"}]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (app_dir / "process1.py").write_text(
+            "import xbot_visual\n"
+            "def main(args):\n"
+            "    u = xbot_visual.process.run(\n"
+            "        process='xbot_extensions.activity_1fb702bb.process2',\n"
+            "        package=__name__, inputs={}, outputs=['jd_dict'],\n"
+            "        _block=('行业排行看板', 1, '01获取京东商智uuid'),\n"
+            "    )\n"
+            "    arr = xbot_visual.process.run(\n"
+            "        process='xbot_extensions.activity_7d3d5b02.process19',\n"
+            "        package=__name__, inputs={}, outputs=['zd_arr_data'],\n"
+            "        _block=('行业排行看板', 2, '06LIST转数组'),\n"
+            "    )\n"
+            "    xbot_visual.process.run(\n"
+            "        process='xbot_extensions.activity_7d3d5b02.process36',\n"
+            "        package=__name__, inputs={}, outputs=[],\n"
+            "        _block=('行业排行看板', 3, '05表格列拆分'),\n"
+            "    )\n",
+            encoding="utf-8",
+        )
+
+        # 1) 平铺导出目录 --find 秒查生效
+        found = lay._find_yingdao_apps_and_flows("行业排行", root_arg=str(flat_root))
+        self.assertEqual(found["scanned_apps"], 1)
+        self.assertEqual(found["results"][0]["app_name"], "Z-JD01-京东商智示例")
+        self.assertEqual(found["results"][0]["matched_flows"][0]["filename"], "process1.py")
+
+        # 2) 主应用 resources/*.js 自动发现 + 扩展反解精准提示
+        app_res = lay._collect_app_resource_files(app_dir, app_dir)
+        self.assertEqual(len(app_res), 1)
+        self.assertEqual(app_res[0]["file_name"], "DE_WU_SIGIN.js")
+
+        ext_resolver = lay.ExtensionMetadataResolver(app_dir)
+        mod_resolver = lay.CustomModuleResolver(app_dir)
+        flow_report = lay._parse_yingdao_flow(
+            file_path=app_dir / "process1.py",
+            robot_dir=app_dir,
+            project_root=app_dir,
+            pkg_flows_by_filename={"process1": {"name": "行业排行看板", "filename": "process1"}},
+            ext_resolver=ext_resolver,
+            mod_resolver=mod_resolver,
+            call_stack=set(),
+            subflow_cache={},
+            req_counter=[0],
+            dump_dir=None,
+        )
+        flow_report["app_resource_files"] = app_res
+        lay._annotate_subflow_counts_and_hints(flow_report, ext_resolver.ext_dir_exists, app_res)
+
+        hints_by_target = {ec["target"]: ec["xinge_migration_hint"] for ec in flow_report["extension_calls"]}
+        self.assertIn("get_uuid_sign", hints_by_target["process2"])
+        self.assertIn("LIST_dic_list", hints_by_target["process19"])
+        self.assertIn("split_excel_col", hints_by_target["process36"])
+        self.assertTrue(any("DE_WU_SIGIN.js" in h for h in flow_report["migration_hints"]))
+
+        md = lay._render_markdown_report(
+            {
+                "upstream_flow_keys": [],
+                "app_resource_files": app_res,
+                "target_flow": flow_report,
+                "selectors": {},
+            }
+        )
+        self.assertIn("主应用 `resources/*.js` 资源资产", md)
+        self.assertIn("DE_WU_SIGIN.js", md)
 
 
 if __name__ == "__main__":

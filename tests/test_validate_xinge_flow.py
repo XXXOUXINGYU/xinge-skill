@@ -272,15 +272,27 @@ class TestValidateSingleFlowFile(unittest.TestCase):
         self.assertNotIn("ZWEB_EXECUTESCRIPT_RETURN_V3", _codes(self._write_and_validate("p_exec_ok.py", exec_ok)))
 
     def test_r6_and_r5_signing_flows_zero_false_positive(self):
-        # 合法 R6：传无签名 clean_url 走 page.httpsend + finally pop + with open 字节头检查
+        # 合法 R6：页面主世界 executescriptV3 触发原厂自动挂签并分片 Base64 回传写盘（规避隔离域 httpsend 不补签与单次 recv 截断）
         r6_flow = VALID_BASE_FLOW.replace(
+            "import os\n",
+            "import base64\nimport os\n",
+        ).replace(
             "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
             (
                 "clean_url = f'https://example.com/api/export?date={tem_date}'\n"
-                "        try:\n"
-                "            page.httpsend(method='GET', func='httpthissend', url=clean_url, filename=file_path, timeout=60)\n"
-                "        finally:\n"
-                "            page.web_data.pop('data', None)\n"
+                "        b64_len = int(page.executescriptV3(\n"
+                "            f\"(async () => {{ const r = await fetch({clean_url!r}, {{credentials: 'include'}}); \"\n"
+                "            \"const buf = new Uint8Array(await r.arrayBuffer()); let s = ''; \"\n"
+                "            \"for (let i = 0; i < buf.length; i++) s += String.fromCharCode(buf[i]); \"\n"
+                "            \"window.__rpa_b64 = btoa(s); return window.__rpa_b64.length; }})()\",\n"
+                "            wait=3,\n"
+                "        ) or 0)\n"
+                "        b64_parts = []\n"
+                "        for offset in range(0, b64_len, 48000):\n"
+                "            b64_parts.append(page.executescriptV3(f'(() => window.__rpa_b64.slice({offset}, {offset + 48000}))()', wait=1) or '')\n"
+                "        page.executescriptV3('(() => { delete window.__rpa_b64; return 1; })()', wait=1)\n"
+                "        with open(file_path, 'wb') as f_out:\n"
+                "            f_out.write(base64.b64decode(''.join(b64_parts)))\n"
                 "        with open(file_path, 'rb') as f_head:\n"
                 "            head_bytes = f_head.read(64).lstrip()\n"
                 "        if head_bytes.startswith((b'{', b'<')):\n"
@@ -288,18 +300,55 @@ class TestValidateSingleFlowFile(unittest.TestCase):
             ),
         )
         diags_r6 = self._write_and_validate("p_r6_ok.py", r6_flow)
-        self.assertEqual(diags_r6, [], f"合法 R6 子流程不应误报：{diags_r6}")
+        self.assertEqual(diags_r6, [], f"合法 R6 主世界分片下载子流程不应误报：{diags_r6}")
 
-        # 合法 R5：3~5 行 page.executescriptV3 实时借签 + page.downlaod
+        # 合法 R5：IIFE 自执行闭包 page.executescriptV3 实时借签 + page.downlaod 配 finally web_data.pop
         r5_flow = VALID_BASE_FLOW.replace(
             "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
             (
-                "sign_val = page.executescriptV3(\"return window.byted_acrawler ? window.byted_acrawler.sign('') : '';\")\n"
-                "        page.downlaod(url=f'https://example.com/export?d={tem_date}&a_bogus={sign_val}', path=zd_directory, file_name=zd_file_name)"
+                "sign_val = page.executescriptV3(\"(() => window.byted_acrawler ? window.byted_acrawler.sign('') : '')()\")\n"
+                "        try:\n"
+                "            page.downlaod(url=f'https://example.com/export?d={tem_date}&a_bogus={sign_val}', path=zd_directory, file_name=zd_file_name)\n"
+                "        finally:\n"
+                "            page.web_data.pop('data', None)"
             ),
         )
         diags_r5 = self._write_and_validate("p_r5_ok.py", r5_flow)
         self.assertEqual(diags_r5, [], f"合法 R5 子流程不应误报：{diags_r5}")
+
+        # 反例：同文件混用 executescriptV3 与 page.downlaod 却漏写 web_data.pop('data', None) -> 必报 WARN
+        r5_missing_pop = VALID_BASE_FLOW.replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            (
+                "sign_val = page.executescriptV3(\"(() => window.byted_acrawler ? window.byted_acrawler.sign('') : '')()\")\n"
+                "        page.downlaod(url=f'https://example.com/export?d={tem_date}&a_bogus={sign_val}', path=zd_directory, file_name=zd_file_name)"
+            ),
+        )
+        self.assertIn(
+            "HTTPSEND_MISSING_WEBDATA_POP",
+            _codes(self._write_and_validate("p_r5_nopop.py", r5_missing_pop), "WARN"),
+        )
+
+    def test_legacy_date_col_quote_check_without_payload_false_positive(self):
+        # 传给 add_excel_col 的 {'日期': tem_date} 漏单引号必须拦截
+        bad_legacy_date = VALID_BASE_FLOW.replace(
+            "add_col = {'RPA日期': \"'\" + tem_date, '店铺名': shop_name, 'RPA账号': account}",
+            "add_col = {'日期': tem_date, '店铺名': shop_name, 'RPA账号': account}",
+        )
+        self.assertIn(
+            "RPA_DATE_MISSING_QUOTE",
+            _codes(self._write_and_validate("p_legacy_date_bad.py", bad_legacy_date), "ERROR"),
+        )
+
+        # 普通业务字典含 {'日期': tem_date} 不应误报 RPA_DATE_MISSING_QUOTE
+        ok_payload_date = VALID_BASE_FLOW.replace(
+            "_zd_flow_result = True",
+            "_zd_flow_result = True\n    _biz_filter = {'日期': start_date}\n    _ = _biz_filter",
+        )
+        self.assertNotIn(
+            "RPA_DATE_MISSING_QUOTE",
+            _codes(self._write_and_validate("p_payload_date_ok.py", ok_payload_date)),
+        )
 
     def test_cli_subprocess_smoke_exit_code_and_json(self):
         ok_file = self.tmp_dir / "p_cli_ok.py"
@@ -508,6 +557,149 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
         # 修正 p_b3 与主流列一致后应放行
         (self.app_dir / "p_b3.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
         self.assertNotIn("ADD_COL_SCHEMA_DRIFT", _codes(vf.validate_xinge_project(self.app_dir)))
+
+        # 老工程主流为 ['日期', '店铺名', 'RPA账号'] 时，新流程按规范写 ['RPA日期', '店铺名', 'RPA账号'] 视为同义列不误报漂移
+        legacy_flow = VALID_BASE_FLOW.replace("'RPA日期':", "'日期':")
+        (self.app_dir / "p_demo.py").write_text(legacy_flow, encoding="utf-8")
+        (self.app_dir / "p_b1.py").write_text(legacy_flow, encoding="utf-8")
+        (self.app_dir / "p_b2.py").write_text(legacy_flow, encoding="utf-8")
+        (self.app_dir / "p_b3.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
+        self.assertNotIn("ADD_COL_SCHEMA_DRIFT", _codes(vf.validate_xinge_project(self.app_dir)))
+
+    def test_mixed_signature_unmounted_flow_context_compat(self):
+        # 模拟电商罗盘混合签名 start_execute.py（本身含 account/shop_id/cfg_data，但存量只有漏 account 的 5 参调用）
+        se_mixed = '''"""混合签名调度"""
+from zbot.by import GLV_Z
+from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg
+import p_demo
+
+
+def start(account='', shop_name='', shop_id='', data_range='全部', app_process='', cfg_data=None):
+    start_date = GLV_Z['_glv_E_开始日期']
+    end_date = GLV_Z['_glv_E_结束日期']
+    shop_unique_tag = f'{account}-{shop_name}'
+    res = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='旧5参流')
+    zd_opt_key = res['zd_opt_key']
+    if res['zd_opt_result'] == False:
+        if p_demo.start(start_date, end_date, shop_name, shop_id, zd_opt_key) == True:
+            save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{zd_opt_key}')
+    return True
+'''
+        self._write_start_execute(se_mixed)
+
+        # 新建 7 参流程（全部参数均在 start_execute.py 作用域内真实可用），挂载前跑单文件校验不应误报 ENTRY_SIGNATURE_DIFFERS_FROM_PROJECT
+        new_7param = VALID_BASE_FLOW.replace(
+            "def start(start_date, end_date, account, shop_name, flow_name):",
+            "def start(start_date, end_date, account, shop_name, shop_id, flow_name, cfg_data):\n    _ = (shop_id, cfg_data)",
+        )
+        new_py = self.app_dir / "p_new_compass.py"
+        new_py.write_text(new_7param, encoding="utf-8")
+        self.assertNotIn("ENTRY_SIGNATURE_DIFFERS_FROM_PROJECT", _codes(vf.validate_single_flow_file(new_py)))
+
+        # 若声明了 start_execute.py 中不存在的必填参数，则应报 ENTRY_SIGNATURE_DIFFERS_FROM_PROJECT WARN
+        bad_param = VALID_BASE_FLOW.replace(
+            "def start(start_date, end_date, account, shop_name, flow_name):",
+            "def start(start_date, end_date, account, shop_name, flow_name, nonexistent_secret_ctx):\n    _ = nonexistent_secret_ctx",
+        )
+        bad_py = self.app_dir / "p_bad_ctx.py"
+        bad_py.write_text(bad_param, encoding="utf-8")
+        self.assertIn("ENTRY_SIGNATURE_DIFFERS_FROM_PROJECT", _codes(vf.validate_single_flow_file(bad_py), "WARN"))
+
+    def test_hardcoded_tenant_goto_url_and_openpyxl_text_format(self):
+        # 1) 硬编码微盟单商户路径段触发 HARDCODED_TENANT_GOTO_URL WARN
+        bad_goto = VALID_BASE_FLOW.replace(
+            "page.goto('https://example.com/report')",
+            "report_url = 'https://master.weimob.com/bos/products/sente/1000000000001/demoTenantKeyPlaceholder0001/dashbord/crm/view'\n"
+            "    page.goto(report_url)",
+        )
+        bad_goto_py = self.app_dir / "p_bad_goto.py"
+        bad_goto_py.write_text(bad_goto, encoding="utf-8")
+        self.assertIn("HARDCODED_TENANT_GOTO_URL", _codes(vf.validate_single_flow_file(bad_goto_py), "WARN"))
+
+        # 通用主域名第一跳不误报
+        ok_goto = VALID_BASE_FLOW.replace(
+            "page.goto('https://example.com/report')",
+            "page.goto('https://master.weimob.com/')",
+        )
+        ok_goto_py = self.app_dir / "p_ok_goto.py"
+        ok_goto_py.write_text(ok_goto, encoding="utf-8")
+        self.assertNotIn("HARDCODED_TENANT_GOTO_URL", _codes(vf.validate_single_flow_file(ok_goto_py)))
+
+        # 2) 使用 openpyxl.Workbook() 自建表但未设 number_format = '@' 触发 OPENPYXL_MISSING_TEXT_FORMAT WARN
+        bad_wb = VALID_BASE_FLOW.replace(
+            "import os\n",
+            "import os\nimport openpyxl\n",
+        ).replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            "wb = openpyxl.Workbook()\n        ws = wb.active\n        ws.append(['107726271.1'])\n        wb.save(file_path)\n        wb.close()",
+        )
+        bad_wb_py = self.app_dir / "p_bad_wb.py"
+        bad_wb_py.write_text(bad_wb, encoding="utf-8")
+        self.assertIn("OPENPYXL_MISSING_TEXT_FORMAT", _codes(vf.validate_single_flow_file(bad_wb_py), "WARN"))
+
+        # 正确设 cell.number_format = '@' 后清零；且同文件若 add_excel_col 的 add_col['RPA日期'] 漏单引号仍须报错
+        ok_wb = bad_wb.replace(
+            "ws.append(['107726271.1'])",
+            "c = ws.cell(row=1, column=1, value='107726271.1')\n        c.number_format = '@'",
+        )
+        ok_wb_py = self.app_dir / "p_ok_wb.py"
+        ok_wb_py.write_text(ok_wb, encoding="utf-8")
+        self.assertNotIn("OPENPYXL_MISSING_TEXT_FORMAT", _codes(vf.validate_single_flow_file(ok_wb_py)))
+
+        missing_q_with_wb = ok_wb.replace("'RPA日期': \"'\" + tem_date", "'RPA日期': tem_date")
+        missing_q_py = self.app_dir / "p_missing_q_wb.py"
+        missing_q_py.write_text(missing_q_with_wb, encoding="utf-8")
+        self.assertIn("RPA_DATE_MISSING_QUOTE", _codes(vf.validate_single_flow_file(missing_q_py), "ERROR"))
+
+    def test_base_pack_buggy_api_blocked_and_safe_api_allowed(self):
+        anchor = "add_col = {'RPA日期': \"'\" + tem_date, '店铺名': shop_name, 'RPA账号': account}"
+        # 1) 直接导入 tran_dict 拦截 BASE_PACK_BUGGY_API ERROR
+        bad_tran = VALID_BASE_FLOW.replace(
+            "from a8509353705923231744.data_module import data_storage",
+            "from a8509353705923231744.data_module import data_storage, tran_dict",
+        ).replace(
+            anchor,
+            anchor + "\n        tran_dict(add_col, ['店铺名'], '文本')",
+        )
+        bad_tran_py = self.app_dir / "p_bad_tran.py"
+        bad_tran_py.write_text(bad_tran, encoding="utf-8")
+        self.assertIn("BASE_PACK_BUGGY_API", _codes(vf.validate_single_flow_file(bad_tran_py), "ERROR"))
+
+        # 2) 直接导入 ass_excel_data 拦截
+        bad_ass = VALID_BASE_FLOW.replace(
+            "from a8509353705923231744.excel_module import add_excel_col",
+            "from a8509353705923231744.excel_module import add_excel_col, ass_excel_data",
+        ).replace(
+            anchor,
+            "_ = ass_excel_data({'a': 'A'}, [{'a': 1}])\n        " + anchor,
+        )
+        bad_ass_py = self.app_dir / "p_bad_ass.py"
+        bad_ass_py.write_text(bad_ass, encoding="utf-8")
+        self.assertIn("BASE_PACK_BUGGY_API", _codes(vf.validate_single_flow_file(bad_ass_py), "ERROR"))
+
+        # 3) 模块别名调用 split_excel_col 拦截
+        bad_split = VALID_BASE_FLOW.replace(
+            "from a8509353705923231744.excel_module import add_excel_col",
+            "import a8509353705923231744.excel_module as em\nfrom a8509353705923231744.excel_module import add_excel_col",
+        ).replace(
+            anchor,
+            "em.split_excel_col(file_path, ['日期'], '-')\n        " + anchor,
+        )
+        bad_split_py = self.app_dir / "p_bad_split.py"
+        bad_split_py.write_text(bad_split, encoding="utf-8")
+        self.assertIn("BASE_PACK_BUGGY_API", _codes(vf.validate_single_flow_file(bad_split_py), "ERROR"))
+
+        # 4) 合法官方 API LIST_dic_list / judge_data_range 零误报且 0 ERROR, 0 WARN
+        ok_list = VALID_BASE_FLOW.replace(
+            "from a8509353705923231744.data_module import data_storage",
+            "from a8509353705923231744.data_module import data_storage, LIST_dic_list, judge_data_range",
+        ).replace(
+            anchor,
+            "_ = judge_data_range('全部', shop_name)\n        _ = LIST_dic_list(lst=[], dic_arr=['a'], col_arr=['A'], defed='', append={}, def_str='否')\n        " + anchor,
+        )
+        ok_list_py = self.app_dir / "p_ok_list.py"
+        ok_list_py.write_text(ok_list, encoding="utf-8")
+        self.assertEqual(vf.validate_single_flow_file(ok_list_py), [])
 
 
 if __name__ == "__main__":

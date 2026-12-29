@@ -43,6 +43,7 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
             tmp_dir = Path(tmp)
             cases = [
                 ("flow_http_export.py.tpl", "p_http_demo.py"),
+                ("flow_json_to_excel.py.tpl", "p_json_excel_demo.py"),
                 ("flow_ui_automation.py.tpl", "p_ui_demo.py"),
             ]
             for tpl_name, dst_name in cases:
@@ -113,10 +114,25 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
         self.assertLessEqual(rpa_lines, 155, f"xinge-rpa/SKILL.md 过长：{rpa_lines} 行")
 
     def test_templates_use_dynamic_yesterday_and_download_log(self):
-        for tpl_name in ("flow_http_export.py.tpl", "flow_ui_automation.py.tpl"):
+        for tpl_name in ("flow_http_export.py.tpl", "flow_json_to_excel.py.tpl", "flow_ui_automation.py.tpl"):
             text = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
             self.assertIn("datetime.timedelta(days=1)", text, f"{tpl_name} 测试桩应动态计算昨天")
             self.assertNotIn("start('2026-03-01'", text, f"{tpl_name} 不应写死过旧测试日期")
+            # 模式 A 连续 8 行中间不得夹杂模式 B 注释
+            idx_a = text.index("### 模式 A")
+            idx_b = text.index("### 模式 B")
+            mode_a_block = text[idx_a:idx_b]
+            for marker in (
+                "#import datetime",
+                "#import global_data",
+                "#global_data.config(['main.py'])",
+                "#GLV_Z.update(",
+                "#save_msg = lambda",
+                "#_d = (datetime.date.today()",
+                "#_ok = start(",
+                "#GLV_LOG.p().info(",
+            ):
+                self.assertIn(marker, mode_a_block, f"{tpl_name} 模式 A 连续块缺少 {marker}")
         http_tpl = (TEMPLATES_DIR / "flow_http_export.py.tpl").read_text(encoding="utf-8")
         self.assertIn("str(dl_res)[:300]", http_tpl)
         self.assertIn("status={file_resp.status_code}", http_tpl)
@@ -130,6 +146,28 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
                         _RE_REAL_BASE65.search(text),
                         f"{p.relative_to(REPO_ROOT)} 疑似包含真实 BASE65 长密文",
                     )
+
+    def test_no_misleading_r6_httpsend_clean_url_and_unused_main_zweb(self):
+        main_tpl = (TEMPLATES_DIR / "app_scaffold" / "main.py.tpl").read_text(encoding="utf-8")
+        self.assertNotIn("web = zweb()", main_tpl, "app_scaffold/main.py.tpl 不应残留未使用的顶层 web = zweb()")
+
+        conv_md = (SKILLS_DIR / "xinge-rpa" / "references" / "xinge-conventions.md").read_text(encoding="utf-8")
+        self.assertIn("dl_res = page.downlaod(", conv_md)
+        self.assertIn("str(dl_res)[:300]", conv_md)
+
+        for p in SKILLS_DIR.rglob("*"):
+            if p.is_file() and p.suffix in (".md", ".tpl"):
+                txt = p.read_text(encoding="utf-8")
+                self.assertNotIn(
+                    "url=clean_url, header=req_headers, filename=file_path",
+                    txt,
+                    f"{p.relative_to(REPO_ROOT)} 仍残留将无签名 clean_url 传给隔离域 page.httpsend 的误导写法",
+                )
+                self.assertNotIn(
+                    "底层即页面主世界 XHR",
+                    txt,
+                    f"{p.relative_to(REPO_ROOT)} 仍残留将隔离域 httpthissend 误称为页面主世界 XHR 的描述",
+                )
 
 
 if __name__ == "__main__":

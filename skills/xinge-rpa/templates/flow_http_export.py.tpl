@@ -74,15 +74,26 @@ def start(start_date, end_date, account, shop_name, flow_name):
             os.remove(file_path)
 
         # 4. 发起导出任务并轮询下载（或使用 page.downlaod / page.httpsend 借浏览器同源会话直下）
-        # [方式 A 示例] 同源 GET 直链下载（SDK 原生拼写固定为 downlaod；异步写盘需轮询 file_path 存在且大小 > 0）：
-        # dl_res = page.downlaod(url=direct_download_url, path=zd_directory, file_name=zd_file_name)
-        # GLV_LOG.p().info(f'{execute_tag}，[下载接口] 返回：{str(dl_res)[:300]}')
-        # [方式 B 示例] 同源会话发包/直落盘（也是 R6 破局通道：传不含签名的 clean_url 借页面原厂 XHR 拦截器自动挂签，调后清理 web_data 防污染 executescriptV3）：
+        # [方式 A 示例] 免签（R0）或已拼好签名的同源 GET 直链下载（SDK 原生拼写 downlaod 底层同调 httpsend，仅 sleep(1) 即返回，须在 finally 清理 web_data 并轮询落盘）：
         # try:
-        #     dl_res = page.httpsend(method='GET', func='httpthissend', url=clean_url, header=req_headers, filename=file_path, timeout=60)
+        #     dl_res = page.downlaod(url=direct_download_url, path=zd_directory, file_name=zd_file_name)
         # finally:
         #     page.web_data.pop('data', None)
         # GLV_LOG.p().info(f'{execute_tag}，[下载接口] 返回：{str(dl_res)[:300]}')
+        # for _ in range(60):
+        #     if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
+        #         break
+        #     time.sleep(1)
+        # [方式 B 示例] 免签（R0）或已拼好签名的同源会话发包直落盘（注意：httpthissend 由扩展隔离域代发，不会触发页面主世界 bdms/webmssdk 自动补签！R6 主世界挂签请见 browser-capture-workflow.md §3 用 page.executescriptV3）：
+        # try:
+        #     dl_res = page.httpsend(method='GET', func='httpthissend', url=signed_or_free_url, header=req_headers, filename=file_path, timeout=60)
+        # finally:
+        #     page.web_data.pop('data', None)
+        # GLV_LOG.p().info(f'{execute_tag}，[下载接口] 返回：{str(dl_res)[:300]}')
+        # for _ in range(60):
+        #     if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
+        #         break
+        #     time.sleep(1)
         # [方式 C 示例] 标准异步创建导出任务 -> 按精确 task_id 轮询 -> 流式下载落盘：
         ts_ms = int(time.time() * 1000)
         export_url = f'https://example.com/api/report/create_export?owner_co_id={tenant_id}&ts___={ts_ms}'
@@ -149,7 +160,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             raise ValueError(f"{execute_tag}，[下载落盘] 响应疑似错误报文而非表格文件：{head_bytes.decode('utf-8', errors='replace')}")
         GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
 
-        # 5. Excel 追加审计列（单日 'RPA日期' 须带前导 "'"；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
+        # 5. Excel 追加审计列（分天单日/累计快照用 "'" + 日期，区间范围用 f"'{start_date}~{end_date}"；平台原表含长 ID 防科学计数法可传 str_col=['订单号']；严禁无守卫传 flow_key=flow_name 或 end_excel=True）
         add_col = {
             'RPA日期': "'" + tem_date,
             '店铺名': shop_name,
@@ -182,16 +193,16 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
+### 测试（提交前保持全注释；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError）
+### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释即可直跑，零改业务正文）：
 #import datetime
 #import global_data
 #global_data.config(['main.py'])
-### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
 #GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
 #save_msg = lambda *a, **kw: True
-### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
-#from a8509353705923231744.param_module import paramItal
-#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
 #_d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 #_ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-HTTP数据导出')
 #GLV_LOG.p().info(f'单文件调试结果: {_ok}')
+### 模式 B（有后台 BASE65 调试参数测完整幂等与入库：将上方 GLV_Z.update 与 save_msg 两行替换为下方两行即可）：
+#from a8509353705923231744.param_module import paramItal
+#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')

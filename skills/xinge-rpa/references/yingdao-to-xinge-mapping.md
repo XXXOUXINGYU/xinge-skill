@@ -88,6 +88,8 @@ if "成功" in resp_text:
 | `web.browser.close(operation="close_specified", browser=b)` | `temp_page.close()` | 移入 `finally:` 块确保异常时必释放临时页签 |
 | `web.browser.execute_javascript(browser=..., code=...)` | • 简单取值：`page.executescript('return localStorage.getItem("msToken");')`<br/>• 复杂闭包 / `async fetch`：`page.executescriptV3("(() => { ... })()")` | 注意剥离影刀 `function (browser, input) { ... }` 外壳；`executescript` 返回值建议兼容单元素 `list`（`res[0] if isinstance(res, list) and res else res`） |
 | `web.browser.get_details(browser, operation="html"\|"text"\|"url")` | `page.get_html()` / `page.get_text()` / `page.executescript("return window.location.href;")` | — |
+| `web.browser.element_display` / `contains_element_or_text` | `page.exist_element(path, type=...)` / `keyword in page.get_text()` | 高频元素可见性与页面文本判定 |
+| `web.browser.start_monitor_network` / `stop_monitor_network` / `get_responses` | `page.start_listen_request(url=..., type='Fetch')` / `page.stop_listen_request()`（抖店/抖音亦可复用 `a8728973842398773248.opt_douyin_details.listen_request`） | 迁移时优先直调对应接口，仅强绑定前端动态态才保留监听 |
 | `web.get_cookies(...)` / `web.get_cookies_v2(...)` | `ck = page.get_cookies()` | `ck.str` 为请求头字符串，`ck.dic` 为键值字典 |
 | `web.element.click(browser, element=package.selector("..."), simulate=...)` | `page.get_element(path, type=...).click(type=ClickType.Interface\|Manual)` | `simulate=False`（真实鼠标）对应 `ClickType.Manual` |
 | `web.element.input(browser, element=..., text=val, ...)` | `page.get_element(path, type=...).input(val, mode=InputMode.Default\|Manual)` | 密码框或受风控输入框建议 `InputMode.Manual` |
@@ -165,6 +167,18 @@ if "成功" in resp_text:
 | `workflow.list_iterator(list=lst, ...)` | `for item in lst:`（带下标用 `enumerate(lst)`） | — |
 | `programing.sleep(random_number=False, seconds="5")` | `time.sleep(5)`（随机用 `time.sleep(random.randint(a, b))`） | — |
 | `programing.log(type="info"\|"warning"\|"error", text=msg)` | 跟随目标工程兄弟流程：`GLV_LOG.p().info(msg)` / `.warn(msg)` / `.error(msg)` 或 `zbot.log.info(msg)` / `.warning(msg)` / `.error(msg)` | 同应用内保持日志风格统一 |
+| `xbot_visual.decrypt(...)` | 从 `GLV_Z` / 上游账号入参读取（严禁还原硬编码明文密码或密钥） | 影刀加密字面量包装 |
+
+### 2.3b Excel 本地读写、文件操作与高频 `glv` 全局变量对照（基于全司 2,823 流实证）
+
+| 影刀 `xbot_visual` / `glv` 写法 | 信鸽标准迁移写法 | 说明与避坑 |
+| :--- | :--- | :--- |
+| `excel.launch` + `excel.write_data_to_workbook` + `excel.close`（全库 **1,500+ 次**，常配 `06LIST转数组` 构成占全司 24% 的原型 A） | 优先用基础包标配 `openpyxl.Workbook()` 建表写入（配合 `LIST_dic_list(..., def_str='否')`，逐格设 `'' if v is None else str(v)` + `cell.number_format = '@'` 防科学计数法），零 WPS 依赖；确需操作既有 `.xls`/复杂公式表时再用 `zbot.excel.excel(drive=ExcelDrive.WPS)`（必配 `try...finally: book.close(); app.quit()`） | 参见 `templates/flow_json_to_excel.py.tpl` |
+| `excel.read_data_from_workbook` / `get_sheet_name` / `get_row_count` / `get_first_free_row` / `remove_row` / `set_format` | `openpyxl.load_workbook(...)`（`ws.sheetnames`、`ws.max_row`、`ws.delete_rows(...)`、`cell.number_format = '@'`）或 `a8499646584401379328.excel.read_excel(...)` | 读导出 `.xlsx` 遇异常行数先调 `ws.reset_dimensions()` |
+| `file.remove` / `file.if_exist` / `file.rename` / `file.move` / `file.copy` / `file.get_file_parts` | `os.remove` / `os.path.exists` / `os.rename` / `shutil.move` / `shutil.copy2` / `os.path.splitext`（或 `zbot.file.*`） | 路径拼接一律 `os.path.join`（`MT001`） |
+| `glv['gvar_授权Token']`（全库 **2,973 次**） | **无需读取**：信鸽 `data_storage(glv=GLV_Z, ep_token='', ...)` 内部自动从 `GLV_Z` 获取 | 切勿盲目照搬 `GLV_Z['gvar_授权Token']` 致 `KeyError` |
+| `glv['glv_店铺ID']` / `glv['gvar_shopId']` / `glv['gvar_account_id']` | 优先接收 `start_execute.py` 透传参数（`shop_id`/`shop_num`/`cfg_data`），次选接口动态获取 | — |
+| `glv['_glv_userAgent']` | 直接用 `page.get_user_agent()` | 严禁写死 `Chrome/1xx`（`SC002`） |
 
 ### 2.4 `selectorsV2.xml` 元素库 → `PathType.XPATH` / `PathType.ZPATH`
 
@@ -185,11 +199,16 @@ if "成功" in resp_text:
 | `process6` | `02保存执行消息` | `message_module.save_msg(glv=GLV_Z, content=..., send='否', store='是', state='成功', sign=..., data_cnt=..., data_tms=...)` | 与 `deter_exe_msg` 的 `sign` 严格成对匹配 |
 | `process8` | `03创建文件夹` | `create_folder.folder_create(directory=..., date=..., data_platform=..., data_module=..., shop_sign=...)` | `date` 在第 2 位；无子店层级时 `shop_sign=None` |
 | `process9` | `03获取文件名称` | `tool.Tools.get_file_name(start_date=..., end_date=..., file_name=...)` | 核对兄弟流程 `file_name` 命名惯例 |
-| `process10` | `05表格新增列` | `zd_row_count, zd_gauge_data = excel_module.add_excel_col(file_path=..., add_col=..., glv=GLV_Z, str_col=..., sheet_name=..., excel_head_row=1, del_excel_before=0, del_excel_after=0, is_timestamp='否', time_year_no=4, open_pwd='')` | 1. **严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必崩）与 `end_excel=True`**；<br/>2. 单日 `'RPA日期'` 必须加前导 `\"'\"`；<br/>3. 必须解包双返回值并透传 `data_storage` |
+| `process10` | `05表格新增列` | `zd_row_count, zd_gauge_data = excel_module.add_excel_col(file_path=..., add_col=..., glv=GLV_Z, str_col=..., sheet_name=..., excel_head_row=1, del_excel_before=0, del_excel_after=0, is_timestamp='否', time_year_no=4, open_pwd='')` | 1. **严禁无守卫传 `flow_key=flow_name`（未配 `mteReplace` 必崩）与 `end_excel=True`**；<br/>2. 单日 `'RPA日期'` 必须加前导 `\"'\"`（高频审计列常见 `'RPA日期'`、`'店铺名'`、`'RPA店铺ID'`、`'RPA账号'`）；<br/>3. 必须解包双返回值并透传 `data_storage`；<br/>4. 底层已内置 `判断A1列` 校验且仅 `zd_row_count > 2` 时删表前/表后行 |
+| `process19` | `06LIST转数组`（全库 **682 次**） | `data_module.LIST_dic_list(lst=..., dic_arr=..., col_arr=..., defed='', append={}, def_str='否')` | `openpyxl` 写盘时 `def_str='否'` 并设 `cell.number_format = '@'`；WPS 写盘可用 `def_str='是'`；**严禁调有源码 Bug 的 `excel_module.ass_excel_data`** |
+| `process11` / `process15` | `06判断数据范围` / `06判断筛选KEY` | `data_module.judge_data_range(data_range, data_value)` / `data_module.judge_key(glv=GLV_Z, file_path=..., flow_key=...)` | — |
+| `process20` | `07获取网页内容` | `page.goto(url)` + `page.get_text()` +（淘系遇“被挤爆啦”调 `a8536964372896784384.tools.check_slider_info`）+ JSONP 剥壳 | 若需隔离上下文新开页则 `try...finally: temp_page.close()` |
 | `process23` / `process120` | `05表格另存为` / `20csv、xls转xlsx` | `excel_module.excel_save(s_file_path=..., suffix='xlsx', text=[])` | 返回 `(zd_folder_name, zd_file_name)` |
 | `process22` / `process31` / `process43` | `10切分Excel表格` / `05表格重复列` / `88结束Excel表格进程` | `excel_module.cut_excel` / `excel_repeat_col` / `end_excel` | — |
-| `process14` / `process95` | `08数据存储` / `08数据存储（高效）` | `data_module.data_storage(glv=GLV_Z, ep_token='', file_path=..., file_ident=f'{flow_name}_unique', field_ver='跳过', split_table=..., replace_char=..., table_row_sum=..., table_head_data=..., plat_name=..., shop_name=...)` | 丢弃影刀专属的 `扩展存储`、`全量清空`、`驱动类型`、`结束Excel进程` 参数；`field_ver` 固定传 `'跳过'` |
-| `process21` | `09获取邮箱验证码` | `tools_module.get_email_verify_code(...)` | 返回 `list[str]` |
+| `process36` / `process49` / `process47` | `05表格列拆分` / `05百分比转为小数` / `07复制excel列` | 使用原生 Python / `openpyxl` 按顺序内联实现 | **严禁调用 `excel_module.split_excel_col`（源码漏 `enumerate` 且写死第 2 行必崩）与 `data_module.tran_dict`（源码把 `=` 错写为 `==` 静默失效）** |
+| `process14` / `process95` | `08数据存储` / `08数据存储（高效）` | `data_module.data_storage(glv=GLV_Z, ep_token='', file_path=..., file_ident=f'{flow_name}_unique', field_ver='跳过', split_table=..., replace_char=..., table_row_sum=..., table_head_data=..., plat_name=..., shop_name=...)` | 丢弃影刀专属的 `扩展存储`、`全量清空`、`驱动类型`、`结束Excel进程` 参数；`field_ver` 固定传 `'跳过'`；`ep_token=''` 无需读 `glv['gvar_授权Token']` |
+| `process21` / `process78` / `process123` | `09获取邮箱验证码` / `14当前小时判定` / `82获取UserAgent值` | `tools_module.get_email_verify_code(...)` / `datetime.datetime.now().hour` / `page.get_user_agent()` | — |
+| `process112` | `19文件弹框下载` | 优先改用 `page.downlaod` / `page.httpsend(..., filename=file_path)`；仅纯 UI 另存为时调 `a8499646584401379328.change_chrome.handle_download_box` | — |
 | `process79` / `process93` | `15判断昨日数据更新` / `15判断当前是否补数` | `tools_module.judg_yesterday_data_update` / `judg_data_is_back` | — |
 | `process89` | `16获取日周月日期` | `tools_module.generate_date_data_dwm(day_type=..., stat_date=...)` | 信鸽不支持 `'scope'`，遇 `'scope'` 直接取 `(start_date, end_date)` |
 | `process107` | `18获取账号流程配置` | `param_module.get_flow_cfg(glvc=GLV_Z, account=account, flow_key=flow_name, default={}) or {}` | 务必加 `or {}` 防止 `None` |
@@ -224,16 +243,18 @@ if "成功" in resp_text:
 | `process29` | `06罗盘-获取成交金额（30天）` | 在罗盘页面会话下用 `page.httpsend(method='GET', func='httpthissend', ...)` 请求罗盘核心指标接口并解析近 30 天成交额（若工程已有现成辅助函数则直接复用） |
 | `process5` / `process12` | `01抖店-获取X-Bogus` / `01抖店-获取A-Bogus-去除版权符` | ① **先查目标信鸽工程**顶层 `a*` 包或同目录本地 `dy_sign.py`，有则直接 `import` 复用（严禁重复搬运）；② **仅目标工程缺失时**首次按 `locate_and_extract_yingdao.py` 定位出的源影刀扩展 `Tools.py` + `resources/new_AB_SIGN.js`（或 `xb_sign.js`）无损迁出 1 份：Python 包装统一落为 `dy_sign.py`（延迟 `import execjs` 并设 `execjs.get()._tempfile = True`），`.js` 文件**直接用文件拷贝命令原样复制到 `resources/`（严禁读取或改写 `.js` 内容）**；③ **仅当源影刀缺失 `xbot_extensions/` 源码/资源时**才留空 `# TODO` |
 
-### 3.4 淘系、拼多多、京东与其它常见扩展包对照表
+### 3.4 淘系、拼多多、京东与全平台企业扩展包对照表（基于 37 套企业指令集实证）
 
-| 影刀扩展包 | 中文指令 / 功能 | 信鸽标准迁移写法 |
+| 影刀扩展包 | 中文指令 / 功能（精确编号） | 信鸽标准迁移写法 |
 | :--- | :--- | :--- |
-| `activity_55c03fbd` / `activity_62d305bf.process15` | `01淘宝H5APISign`（`process1`） / `99淘宝获取H5API店铺信息`（`process11`） / 阿里滑块 | • 若目标工程已装 `a8536964372896784384`：`sign, t_ms = get_tb_H5APISign(page, app_key, data_json)` + `check_slider_info(resp_text)`（需运行机具备 `PyExecJS` + Node.js）；<br/>• 若工程已有本地 `taobao_utils`（如样本 `124` 的 `mtop_request`），直接复用本地封装 |
-| 拼多多扩展指令集 | 获取店铺信息、`anti_content` 风控串、动态字体文件数字解密 | 映射至 `a8744590730164502528`：`shop_info()`、`anti_info()`/`anti_info_v3()`/`anti_info_yx_v3()`、`obtain_font_object(font_path)` + `restore_font_data(font_map, text)`（`_lib.py` 依赖 `fonttools>=4.38.0`） |
-| `activity_1fb702bb.process7` | `01获取京东H5ST加签WEB` | ① 目标工程已装 **`a8787762173989027840`** 时直接调用 `a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)`；② 否则优先无损迁移源影刀扩展源码/资源；③ 仅源端缺失源码/资源时留空标注 `# TODO: 请开发者补充 h5st 加签逻辑` |
-| `activity_d38b4d9c` / `activity_228201ae` / `activity_7bca6d` / `activity_d46c23e1` | 纵道各平台登录扩展指令集 | 映射至 `a8509782927837839360`（通常在 `main.py` 执行，务必对照 `zbot-and-packs-api.md` §2.3 核实 `tuple` 与 `dict` 返回形态） |
+| `activity_55c03fbd` / `activity_62d305bf.process15` | `process1`/`13` `01淘宝H5APISign`；`process2`/`3` `dynamicToken`；`process7~9` `99淘宝滑块验证`；`process11`/`12` 店铺信息 | • MTOP 签名：已装 `a8536964372896784384` 时 `sign, t_ms = get_tb_H5APISign(page, app_key, data_json)`（或复用本地 `taobao_utils`）；<br/>• 滑块：`a8509353705923231744.captcha_module.ali_captche_base_v1(page)` / `a8536964372896784384.tools.check_slider_info(resp_text)`；<br/>• `dynamicToken`：目标工程缺失且源端带 `resources/dynamicToken.js` 时直接文件拷贝原样迁出 |
+| `activity_19db8723`（拼多多流程指令集） | `process1` `99获取ANTI`、`process2` `01获取店铺名称`、`process3`/`4` 字体解密、`process5`/`7`/`9` `ANTI V2/营销V3/V3` | 映射至 `a8744590730164502528`：`shop_info()`、`anti_info()`/`anti_info_v3()`/`anti_info_yx_v3()`、`obtain_font_object(font_path)` + `restore_font_data(font_map, text)`（`_lib.py` 依赖 `fonttools>=4.38.0`） |
+| `activity_1fb702bb`（京东流程指令集） | `process2` `01获取京东商智uuid`（**413 次**）；`process5` `user_mnp`（94 次）；`process6` `x_req_sign`；`process4`/`7` `H5ST加签`；`process8` `SHA256` | ① 目标工程已装 **`a8787762173989027840`** 时直接调用 `opt_mnp_sign.{get_uuid_sign, get_user_mnp_sign, get_x_req_sign}` 与 `opt_h5st_sign.get_h5st_sign(appid, code, body)`（`process8` 用 `hashlib.sha256`）；② 否则优先原样拷贝源端 `resources/*.js` 迁出 1 份；③ 仅源端缺源码时留 `# TODO` |
+| `activity_ae2d5c92`（快手） / `activity_b8662e7e`（小红书） / `activity_29a8b4df`（微店） | 快手 `process6` `NS_sig3` / 切店；小红书 `process3` `XS值` / `process5` GET；微店 `process1`/`2` `wx_v3` 加解密 | 优先复用目标工程既有 `ks_*` / `xhs_sign.py` / `a8509782927837839360.ks_login.ks_switch_shop`；缺失且源端应用或扩展自带 `resources/*.js`（`get_ks_NS_sig3.js`/`sign_xs.js`/`xs.js`/`wx_v3.js`）时直接原样拷贝迁出；GET 请求转 `page.httpsend(..., func='httpthissend')` |
+| `activity_f2cebb1a`（微盟） / `activity_212eef6d`（TikTok） / `activity_c426e288`（美团） / `activity_e3c10cf5`（虾皮） / `activity_17d70f33`（唯品） | 微盟 `bosId/key/token/merchantId/切店`；TikTok `GET/POST/ms_token/切店`；美团 `MTGSIG`/GET；虾皮与唯品切店/店铺信息 | 店铺/租户 ID 优先由 `start_execute.py` 透传或动态会话接口提取（首跳 `page.goto` 禁写死商户路径）；同源发包统一用 `page.httpsend(..., func='httpthissend')` 或 `a8509353705923231744.http_module.{opt_send_get, opt_send_post}`；美团 `MTGSIG` 无法复用/免签时留 `# TODO` |
+| `activity_d38b4d9c` / `activity_228201ae` / `activity_784ea274` / `activity_7bca6d` / `activity_d46c23e1` | 纵道各平台登录扩展指令集 | 映射至 `a8509782927837839360`（通常在 `main.py` 执行，务必对照 `zbot-and-packs-api.md` §2.3 核实 `tuple` 与 `dict` 返回形态） |
 | `activity_531848f2` | 纵道云雀 ERP 指令集 | 登录用 `a8509782927837839360.lark_erp_login.lark_login`；账单上传由 `data_storage` 或 `a8509353705923231744.larkerp_module` 处理 |
-| `activity_9b69dc` / `shadowbot_*` | URL 编解码 / 影刀市场通用小工具（正则、文件、剪贴板、压缩） | 直接替换为 Python 标准库（`urllib.parse.quote/unquote`、`re`、`os`、`shutil`、`zipfile`）或 `zbot.file` / `zbot.text` |
+| `activity_9b69dc` / `shadowbot_datatime` / `shadowbot_list` / `web_action` / `activity_efba473f.process2` | `process2` URL 编码（**421 次**）/ 常用日期（**358 次**）/ 多维↔一维列表转换 / 日期选择器 / 放假判定 | 直接替换为 Python 标准库（`urllib.parse.quote(str(v), safe='')`、列表推导式、`datetime`）或 `zbot.date.get_current_datetime()` |
 | `activity_f026eecc` | Json 数据递归提取 | 接口结构明确时直接 `json.loads` 按键路径读取，避免引入多余递归辅助函数 |
 | `activity_4db973e3` / `activity_4f0f15d7` / `activity_jfbym` | 各类 Web 滑块、点选验证码扩展 | 阿里 `nc_1_n1z` 滑块可用 `a8509353705923231744.captcha_module.ali_captche_base_v1` 或 `a8536964372896784384.tools.check_slider_info`；双图/点选用 `ele.screenshot` + `zbot.verification` + `zbot.win.zwin().moveRandomTo` |
 

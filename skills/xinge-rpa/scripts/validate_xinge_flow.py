@@ -87,6 +87,7 @@ _CLIENT_GATE_CRITICAL_CODES = {
     "UNCOMMENTED_BASE65_PARAM",
     "ADD_EXCEL_COL_FLOW_KEY_RISK",
     "ADD_EXCEL_COL_END_EXCEL_BUG",
+    "BASE_PACK_BUGGY_API",
     "ZBOT_WAIT_ELEMENT_BUG",
     "ZWEB_DOWNLOAD_TYPO",
     "FLOW_IMPLICIT_NONE_RETURN",
@@ -654,6 +655,68 @@ def _extract_project_dispatch_calls(
     return by_mod, all_calls, has_tristate_none
 
 
+_PARAM_ALIAS_GROUPS: Tuple[FrozenSet[str], ...] = (
+    frozenset({"start_date", "date_start", "s_date", "begin_date"}),
+    frozenset({"end_date", "date_end", "e_date"}),
+    frozenset({"account", "p_account", "act"}),
+    frozenset({"shop_name", "p_shop_name"}),
+    frozenset({"shop_id", "shop_num", "p_shop_id", "p_shop_num"}),
+    frozenset({"flow_name", "flow_key", "curr_process", "zd_opt_key", "process_name"}),
+    frozenset({"cfg_data", "p_config", "config", "flow_cfg"}),
+    frozenset({"data_range", "p_data_range"}),
+)
+
+
+def _entry_fn_compatible_with_start_execute_context(start_exec_path: Path, fn: ast.FunctionDef) -> bool:
+    """当新子流程尚未挂载进 `start_execute.py` 时，检查其必填形参是否均可由 `start_execute.py` 调度作用域提供。"""
+    if not start_exec_path.is_file():
+        return False
+    try:
+        tree = _parse_ast_quiet(start_exec_path.read_text(encoding="utf-8-sig"), filename=str(start_exec_path))
+    except Exception:
+        return False
+
+    se_fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "start"), None) or next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef)), None
+    )
+    if se_fn is None:
+        return False
+
+    for_targets = {
+        t.id
+        for sub in ast.walk(se_fn)
+        if isinstance(sub, ast.For)
+        for t in ast.walk(sub.target)
+        if isinstance(t, ast.Name)
+    }
+    se_vars: Set[str] = {
+        a.arg
+        for a in (
+            list(getattr(se_fn.args, "posonlyargs", []))
+            + list(se_fn.args.args)
+            + list(se_fn.args.kwonlyargs)
+        )
+    }
+    for sub in ast.walk(se_fn):
+        if isinstance(sub, ast.Assign):
+            for tgt in sub.targets:
+                if isinstance(tgt, ast.Name) and tgt.id not in for_targets:
+                    se_vars.add(tgt.id)
+
+    expanded_se_vars = set(se_vars)
+    for grp in _PARAM_ALIAS_GROUPS:
+        if se_vars & grp:
+            expanded_se_vars |= grp
+
+    posonly = [a.arg for a in getattr(fn.args, "posonlyargs", [])]
+    normal = [a.arg for a in fn.args.args]
+    all_pos = posonly + normal
+    num_req_pos = len(all_pos) - len(fn.args.defaults)
+    req_kw = [a.arg for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults) if d is None]
+    required_params = all_pos[:num_req_pos] + req_kw
+    return bool(required_params) and all(p in expanded_se_vars for p in required_params)
+
+
 def _validate_call_against_funcdef(
     call: ast.Call, fn: ast.FunctionDef
 ) -> Tuple[bool, str]:
@@ -862,11 +925,27 @@ def validate_single_flow_file(
     zweb_page_vars: Set[str] = {"page", "web_page", "webpage", "browser_page"}
     reported_type_accent = False
     has_zipfile_import = False
+    # 记录从 a8509353705923231744 导入的源码必崩/静默失效函数别名及模块别名
+    _BUGGY_BASE_PACK_APIS = {
+        ("a8509353705923231744.data_module", "tran_dict"): (
+            "`a8509353705923231744.data_module.tran_dict` 源码存在赋值写反 Bug（把 `=` 错写成 `==` 导致完全静默失效），请改用原生 Python 字典转换"
+        ),
+        ("a8509353705923231744.excel_module", "ass_excel_data"): (
+            "`a8509353705923231744.excel_module.ass_excel_data` 源码漏初始化 `zd_excel_list_data` 必抛 `NameError`，请改用 `data_module.LIST_dic_list` 或 `openpyxl`"
+        ),
+        ("a8509353705923231744.excel_module", "split_excel_col"): (
+            "`a8509353705923231744.excel_module.split_excel_col` 源码漏 `enumerate` 且写死 `last_row=2` 必崩，请改用原生 Python / `openpyxl` 实现"
+        ),
+    }
+    buggy_func_aliases: Dict[str, str] = {}
+    buggy_mod_aliases: Dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 mod = alias.name
                 root_mod = mod.split(".")[0]
+                if mod in ("a8509353705923231744.data_module", "a8509353705923231744.excel_module"):
+                    buggy_mod_aliases[alias.asname or mod] = mod
                 if root_mod == "zipfile":
                     has_zipfile_import = True
                 if root_mod in ("xbot", "xbot_visual", "xbot_extensions"):
@@ -904,6 +983,24 @@ def validate_single_flow_file(
             mod = node.module or ""
             root_mod = mod.split(".")[0] if mod else ""
             imported_names = [a.name for a in node.names]
+            if mod in ("a8509353705923231744.data_module", "a8509353705923231744.excel_module"):
+                for al in node.names:
+                    reason = _BUGGY_BASE_PACK_APIS.get((mod, al.name))
+                    if reason:
+                        buggy_func_aliases[al.asname or al.name] = reason
+                        diags.append(
+                            Diagnostic(
+                                "ERROR" if strict_new_flow else "WARN",
+                                "BASE_PACK_BUGGY_API",
+                                f_label,
+                                node.lineno,
+                                f"禁止导入公共包故障函数：{reason}",
+                            )
+                        )
+            elif mod == "a8509353705923231744":
+                for al in node.names:
+                    if al.name in ("data_module", "excel_module"):
+                        buggy_mod_aliases[al.asname or al.name] = f"a8509353705923231744.{al.name}"
             if root_mod == "zipfile":
                 has_zipfile_import = True
             if (
@@ -1261,7 +1358,9 @@ def validate_single_flow_file(
                         _validate_call_against_funcdef(sc_node, entry_fn)[0]
                         for _, sc_node in sibling_calls
                     )
-                    if not compat_any:
+                    if not compat_any and not _entry_fn_compatible_with_start_execute_context(
+                        file_path.parent / "start_execute.py", entry_fn
+                    ):
                         sample_fn, sample_call = sibling_calls[0]
                         diags.append(
                             Diagnostic(
@@ -1613,38 +1712,73 @@ def validate_single_flow_file(
     has_opt_diff_date = False
     has_deter_exe_msg_call = False
 
-    # 建立 Call -> 父 Assign 映射以便检查 `zd_row_count, zd_gauge_data = add_excel_col(...)`
+    # 建立 Call -> 父 Assign 映射以便检查 `zd_row_count, zd_gauge_data = add_excel_col(...)`，并收集 `add_col` 字典与变量以覆盖老工程 `'日期'` 键单引号检查
     call_assign_target_len: Dict[int, int] = {}
+    add_col_var_names: Set[str] = set()
+    add_col_dict_ids: Set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
             if len(node.targets) == 1 and isinstance(node.targets[0], (ast.Tuple, ast.List)):
                 call_assign_target_len[id(node.value)] = len(node.targets[0].elts)
             else:
                 call_assign_target_len[id(node.value)] = 1
+        if isinstance(node, ast.Call):
+            dn_c = _get_dotted_name(node.func)
+            if dn_c == "add_excel_col" or dn_c.endswith(".add_excel_col"):
+                ac_arg: Optional[ast.AST] = None
+                for kw in node.keywords:
+                    if kw.arg == "add_col":
+                        ac_arg = kw.value
+                        break
+                if ac_arg is None and len(node.args) >= 2:
+                    ac_arg = node.args[1]
+                if isinstance(ac_arg, ast.Dict):
+                    add_col_dict_ids.add(id(ac_arg))
+                elif isinstance(ac_arg, ast.Name):
+                    add_col_var_names.add(ac_arg.id)
+    if add_col_var_names:
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Dict)
+                and any(isinstance(t, ast.Name) and t.id in add_col_var_names for t in node.targets)
+            ):
+                add_col_dict_ids.add(id(node.value))
 
     for node in ast.walk(tree):
-        # 5a) 字典字面量 {'RPA日期': val}
-        if check_rpa_date and not has_openpyxl_text_format and isinstance(node, ast.Dict):
-            for dk, dv in zip(node.keys, node.values):
-                if isinstance(dk, ast.Constant) and dk.value == "RPA日期" and dv is not None:
-                    if not _expr_starts_with_single_quote(dv, quoted_vars) and not _expr_is_exempt_rpa_date(dv):
-                        diags.append(
-                            Diagnostic(
-                                rpa_date_level,
-                                "RPA_DATE_MISSING_QUOTE",
-                                f_label,
-                                dv.lineno,
-                                f"构造 `'RPA日期'` 列值 `{_short_expr(dv, 60)}` 缺少前导英文单引号 `\"'\"`（单日应写为 `\"'\" + date_var` 或 `f\"'{{date_var}}\"`，区间应写为 `f\"'{{start_date}}~{{end_date}}\"`，防止 Excel/WPS 自动转换格式）",
+        # 5a) 字典字面量 {'RPA日期': val}（及传给 add_excel_col 的 {'日期': val}）
+        if check_rpa_date and isinstance(node, ast.Dict):
+            is_add_col_dict = id(node) in add_col_dict_ids
+            if is_add_col_dict or not has_openpyxl_text_format:
+                for dk, dv in zip(node.keys, node.values):
+                    if (
+                        isinstance(dk, ast.Constant)
+                        and (dk.value == "RPA日期" or (dk.value == "日期" and is_add_col_dict))
+                        and dv is not None
+                    ):
+                        if not _expr_starts_with_single_quote(dv, quoted_vars) and not _expr_is_exempt_rpa_date(dv):
+                            diags.append(
+                                Diagnostic(
+                                    rpa_date_level,
+                                    "RPA_DATE_MISSING_QUOTE",
+                                    f_label,
+                                    dv.lineno,
+                                    f"构造 `'{dk.value}'` 列值 `{_short_expr(dv, 60)}` 缺少前导英文单引号 `\"'\"`（分天单日/累计快照写 `\"'\" + date_var`，区间范围写 `f\"'{{start_date}}~{{end_date}}\"`，防止 Excel/WPS 自动转换格式）",
+                                )
                             )
-                        )
 
         # 5b) 下标赋值 d['RPA日期'] = val & RP004-F execute_tag 顺序检查
         elif isinstance(node, ast.Assign):
-            if check_rpa_date and not has_openpyxl_text_format:
+            if check_rpa_date:
                 for t in node.targets:
                     if isinstance(t, ast.Subscript):
                         slc = _unwrap_slice(t.slice)
-                        if isinstance(slc, ast.Constant) and slc.value == "RPA日期":
+                        is_add_col_sub = isinstance(t.value, ast.Name) and t.value.id in add_col_var_names
+                        if not (is_add_col_sub or not has_openpyxl_text_format):
+                            continue
+                        if isinstance(slc, ast.Constant) and (
+                            slc.value == "RPA日期" or (slc.value == "日期" and is_add_col_sub)
+                        ):
                             if not _expr_starts_with_single_quote(node.value, quoted_vars) and not _expr_is_exempt_rpa_date(node.value):
                                 diags.append(
                                     Diagnostic(
@@ -1652,7 +1786,7 @@ def validate_single_flow_file(
                                         "RPA_DATE_MISSING_QUOTE",
                                         f_label,
                                         node.lineno,
-                                        f"赋值 `['RPA日期'] = {_short_expr(node.value, 60)}` 缺少前导英文单引号 `\"'\"`（单日写为 `f\"'{{date_var}}\"`，区间写为 `f\"'{{start_date}}~{{end_date}}\"`）",
+                                        f"赋值 `['{slc.value}'] = {_short_expr(node.value, 60)}` 缺少前导英文单引号 `\"'\"`（分天单日/累计快照写 `f\"'{{date_var}}\"`，区间范围写 `f\"'{{start_date}}~{{end_date}}\"`）",
                                     )
                                 )
             if strict_new_flow and role == "flow" and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -1681,6 +1815,29 @@ def validate_single_flow_file(
                 has_opt_diff_date = True
             elif fn_tail == "deter_exe_msg":
                 has_deter_exe_msg_call = True
+
+            # 公共包故障函数调用拦截（覆盖 import a8509353705923231744.xxx as m; m.buggy_fn(...) 等间接调用）
+            if fn_dotted:
+                buggy_reason: Optional[str] = None
+                if fn_dotted in buggy_func_aliases:
+                    buggy_reason = buggy_func_aliases[fn_dotted]
+                else:
+                    for mod_alias, full_mod in buggy_mod_aliases.items():
+                        if fn_dotted.startswith(f"{mod_alias}."):
+                            attr_name = fn_dotted[len(mod_alias) + 1 :]
+                            buggy_reason = _BUGGY_BASE_PACK_APIS.get((full_mod, attr_name))
+                            if buggy_reason:
+                                break
+                if buggy_reason and not (fn_dotted in buggy_func_aliases):
+                    diags.append(
+                        Diagnostic(
+                            "ERROR" if strict_new_flow else "WARN",
+                            "BASE_PACK_BUGGY_API",
+                            f_label,
+                            node.lineno,
+                            f"禁止调用公共包故障函数：{buggy_reason}",
+                        )
+                    )
 
             # 公共包必崩雷 1 & 2：add_excel_col(flow_key=非空) / add_excel_col(end_excel=True) + RP004-J 解包
             if fn_tail == "add_excel_col":
@@ -2117,6 +2274,8 @@ def validate_single_flow_file(
 
         unsafe_date_obj_lines: Set[int] = set()
         httpsend_call_lines: List[int] = []
+        downlaod_call_lines: List[int] = []
+        has_executescript_call = False
         covered_httpsend_ids: Set[int] = set()
         webdata_pops = 0
 
@@ -2146,6 +2305,10 @@ def validate_single_flow_file(
                                 unsafe_date_obj_lines.add(getattr(sub, "lineno", top_fn.lineno))
                         if sub.func.attr == "httpsend":
                             httpsend_call_lines.append(getattr(sub, "lineno", top_fn.lineno))
+                        elif sub.func.attr == "downlaod":
+                            downlaod_call_lines.append(getattr(sub, "lineno", top_fn.lineno))
+                        elif sub.func.attr in ("executescript", "executescriptV3"):
+                            has_executescript_call = True
                         if _is_webdata_pop_data_call(sub):
                             webdata_pops += 1
                 elif isinstance(sub, ast.Try) and sub.finalbody:
@@ -2160,7 +2323,7 @@ def validate_single_flow_file(
                                 if (
                                     isinstance(bn, ast.Call)
                                     and isinstance(bn.func, ast.Attribute)
-                                    and bn.func.attr == "httpsend"
+                                    and bn.func.attr in ("httpsend", "downlaod")
                                 ):
                                     covered_httpsend_ids.add(id(bn))
 
@@ -2175,8 +2338,10 @@ def validate_single_flow_file(
                 )
             )
 
-        httpsend_calls = len(httpsend_call_lines)
-        if httpsend_calls > 0 and webdata_pops < httpsend_calls:
+        tracked_attrs = ("httpsend", "downlaod") if has_executescript_call else ("httpsend",)
+        tracked_lines = httpsend_call_lines + (downlaod_call_lines if has_executescript_call else [])
+        required_pops = len(tracked_lines)
+        if required_pops > 0 and webdata_pops < required_pops:
             first_uncovered_ln: Optional[int] = None
             for top_fn in tree.body:
                 if not isinstance(top_fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2185,20 +2350,25 @@ def validate_single_flow_file(
                     if (
                         isinstance(sub, ast.Call)
                         and isinstance(sub.func, ast.Attribute)
-                        and sub.func.attr == "httpsend"
+                        and sub.func.attr in tracked_attrs
                         and id(sub) not in covered_httpsend_ids
                     ):
                         ln = getattr(sub, "lineno", top_fn.lineno)
                         if first_uncovered_ln is None or ln < first_uncovered_ln:
                             first_uncovered_ln = ln
-            report_ln = first_uncovered_ln if first_uncovered_ln is not None else min(httpsend_call_lines)
+            report_ln = first_uncovered_ln if first_uncovered_ln is not None else min(tracked_lines)
+            call_desc = (
+                "`page.httpsend(...)` / `page.downlaod(...)`（底层同调 `httpsend`）"
+                if (has_executescript_call and downlaod_call_lines)
+                else "`page.httpsend(...)`"
+            )
             diags.append(
                 Diagnostic(
                     "WARN",
                     "HTTPSEND_MISSING_WEBDATA_POP",
                     f_label,
                     report_ln,
-                    f"检测到 {httpsend_calls} 处 `page.httpsend(...)` 调用，但仅配对了 {webdata_pops} 处 `page.web_data.pop('data', None)`（建议每次 `httpsend` 后在 `finally` 中清理 `web_data`，防止字典残留污染后续调用）",
+                    f"检测到 {required_pops} 处 {call_desc} 调用，但仅配对了 {webdata_pops} 处 `page.web_data.pop('data', None)`（请在 `finally` 中清理 `web_data`，防止字典残留污染后续 `executescriptV3` 等调用）",
                 )
             )
 
@@ -2371,6 +2541,71 @@ def validate_single_flow_file(
                         f"`add_excel_col` 的 `add_col` 存在表结构漂移风险（{detail}；`add_col` 仅用于追加同工程标准审计列，勿混入页面筛选条件污染下游入库表结构）",
                     )
                 )
+
+        # (4) HARDCODED_TENANT_GOTO_URL：第一跳 page.goto 写死单商户/租户路径段预警
+        re_tenant_url = re.compile(
+            r"https?://[^/]+/(?:[^?#]*/\d{10,}/[A-Za-z0-9_-]{12,}/|[^?#]*(?:tenant|merchant|shop|org|company|store|corp|bos|sente)/\d{8,}(?:/|$))",
+            re.IGNORECASE,
+        )
+        str_const_vars: Dict[str, Tuple[int, str]] = {}
+        for sub in ast.walk(tree):
+            if (
+                isinstance(sub, ast.Assign)
+                and len(sub.targets) == 1
+                and isinstance(sub.targets[0], ast.Name)
+                and isinstance(sub.value, ast.Constant)
+                and isinstance(sub.value.value, str)
+            ):
+                str_const_vars[sub.targets[0].id] = (sub.lineno, sub.value.value)
+        reported_goto_lines: Set[int] = set()
+        for sub in ast.walk(tree):
+            if (
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "goto"
+            ):
+                url_arg: Optional[ast.AST] = sub.args[0] if sub.args else None
+                if url_arg is None:
+                    for kw in sub.keywords:
+                        if kw.arg == "url":
+                            url_arg = kw.value
+                            break
+                url_str = ""
+                report_ln = getattr(sub, "lineno", 1)
+                if isinstance(url_arg, ast.Constant) and isinstance(url_arg.value, str):
+                    url_str = url_arg.value
+                elif isinstance(url_arg, ast.Name) and url_arg.id in str_const_vars:
+                    report_ln, url_str = str_const_vars[url_arg.id]
+                if url_str and re_tenant_url.search(url_str) and report_ln not in reported_goto_lines:
+                    reported_goto_lines.add(report_ln)
+                    diags.append(
+                        Diagnostic(
+                            "WARN",
+                            "HARDCODED_TENANT_GOTO_URL",
+                            f_label,
+                            report_ln,
+                            "`page.goto(...)` 疑似写死了单商户/租户专属 URL 路径段；第一跳请优先跳转不含商户 ID 的通用入口/主域名，或优先接收 `start_execute.py` 透传参数 / 从当前页 `str(page.executescriptV3(...) or '')` 动态提取再拼接",
+                        )
+                    )
+
+        # (5) OPENPYXL_MISSING_TEXT_FORMAT：纯 JSON 使用 openpyxl.Workbook() 自建表时防科学计数法提醒
+        openpyxl_wb_line: Optional[int] = None
+        for sub in ast.walk(tree):
+            if isinstance(sub, ast.Call):
+                dn_wb = _get_dotted_name(sub.func)
+                if dn_wb in ("openpyxl.Workbook", "Workbook"):
+                    openpyxl_wb_line = getattr(sub, "lineno", 1)
+                    break
+        if openpyxl_wb_line is not None and not has_openpyxl_text_format:
+            diags.append(
+                Diagnostic(
+                    "WARN",
+                    "OPENPYXL_MISSING_TEXT_FORMAT",
+                    f_label,
+                    openpyxl_wb_line,
+                    "检测到使用 `openpyxl.Workbook()` 自建 Excel，但未设置单元格文本格式 `cell.number_format = '@'`（建议数据单元格统一转 `str(val)` 并设 `cell.number_format = '@'`，防止长数字/金额转为科学计数法污染 `varchar` 入库）",
+                )
+            )
 
     # RP004-J / RP004-K 联动核查
     if role == "flow" and add_excel_col_calls and data_storage_calls:
@@ -3430,6 +3665,9 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
     proj_add_col_counter: collections.Counter = collections.Counter()
     baseline_ordered_map: Dict[FrozenSet[str], List[str]] = {}
     flow_add_col_records: List[Tuple[Path, int, List[str]]] = []
+    def _norm_audit_col_key(k: str) -> str:
+        return "RPA日期" if k == "日期" else k
+
     for py_file in top_py_files:
         stem = py_file.stem
         is_temp = _is_temp_module_name(stem)
@@ -3450,7 +3688,7 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
         for ac_ln, ac_keys in calls_keys:
             flow_add_col_records.append((py_file, ac_ln, ac_keys))
         if not is_temp:
-            key_set = frozenset(calls_keys[0][1])
+            key_set = frozenset(_norm_audit_col_key(k) for k in calls_keys[0][1])
             proj_add_col_counter[key_set] += 1
             if key_set not in baseline_ordered_map:
                 baseline_ordered_map[key_set] = list(calls_keys[0][1])
@@ -3473,13 +3711,13 @@ def validate_xinge_project(raw_target: Path) -> List[Diagnostic]:
             )
             existing_drift_keys.add((str(py_file), ac_ln))
 
-    # 5b) 若工程内至少 >= 2 个既有非 temp 子流程共享同一主流审计列键集，对偏离该基线的额外列预警
+    # 5b) 若工程内至少 >= 2 个既有非 temp 子流程共享同一主流审计列键集（`'日期'` 与 `'RPA日期'` 等价），对偏离该基线的额外列预警
     if proj_add_col_counter:
         top_key_set, top_count = proj_add_col_counter.most_common(1)[0]
         if top_count >= 2:
             baseline_ordered = baseline_ordered_map[top_key_set]
             for py_file, ac_ln, ac_keys in flow_add_col_records:
-                extra_keys = [k for k in ac_keys if k not in top_key_set]
+                extra_keys = [k for k in ac_keys if _norm_audit_col_key(k) not in top_key_set]
                 if extra_keys and (str(py_file), ac_ln) not in existing_drift_keys:
                     diags.append(
                         Diagnostic(

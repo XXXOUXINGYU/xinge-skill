@@ -54,15 +54,37 @@ _RE_ANTIBOT_SIGN_TOKEN = re.compile(
     re.IGNORECASE,
 )
 
-# 常见影刀扩展包标识与积木关键词到信鸽 v2.0 的通用映射提示（不含任何项目敏感数据）
+# 常见影刀扩展包标识与积木关键词到信鸽 v3.0 的全量实证映射（不含任何项目敏感数据）
 _KNOWN_EXTENSION_PACKAGES: Dict[str, str] = {
     "activity_7d3d5b02": "纵道基础流程指令集",
-    "activity_62d305bf": "纵道基础工具指令集",
+    "activity_62d305bf": "纵道工具指令集",
+    "activity_4911ed60": "工具指令集",
+    "activity_228201ae": "纵道流程指令集",
+    "activity_a6565154": "纵道工具流程指令集",
     "activity_d38b4d9c": "纵道登录扩展指令集",
-    "activity_228201ae": "纵道登录扩展指令集",
-    "activity_4d679685": "抖音平台风控与加签扩展包",
+    "activity_784ea274": "纵道其他登录指令集",
+    "activity_4d679685": "纵道抖音流程指令集",
+    "activity_1fb702bb": "纵道京东流程指令集",
+    "activity_55c03fbd": "纵道淘宝流程指令集",
+    "activity_19db8723": "纵道拼多多流程指令集",
+    "activity_ae2d5c92": "纵道快手流程指令集",
+    "activity_b8662e7e": "纵道小红书流程指令集",
+    "activity_f2cebb1a": "纵道微盟流程指令集",
+    "activity_212eef6d": "纵道TikTok流程指令集",
+    "activity_c426e288": "纵道美团流程指令集",
+    "activity_29a8b4df": "纵道微店流程指令集",
+    "activity_e3c10cf5": "纵道虾皮流程指令集",
+    "activity_17d70f33": "纵道唯品流程指令集",
+    "activity_4106ba4e": "纵道有赞流程指令集",
+    "activity_531848f2": "纵道云雀ERP指令集",
+    "activity_efba473f": "纵道日期判断工具类",
+    "activity_5bd49bc8": "纵道电子税局指令集",
+    "activity_ee6183d4": "纵道其他流程指令集",
     "activity_f026eecc": "JSON 键值提取扩展包",
+    "activity_9b69dc": "影刀 URL 编解码扩展包",
     "shadowbot_datatime": "影刀日期时间扩展包",
+    "shadowbot_list": "影刀列表转换扩展包",
+    "web_action": "影刀网页动作扩展包",
 }
 
 
@@ -74,16 +96,47 @@ def _infer_xinge_extension_hint(
 ) -> str:
     """根据扩展包代码与中文积木名推断信鸽侧等价指令集或标准写法提示。"""
     label = f"{instruction_name} {sub_target}".lower()
-    if activity_code == "activity_1fb702bb" or "h5st" in label:
+    # 1. 京东平台指令集 (activity_1fb702bb -> a8787762173989027840)
+    if activity_code == "activity_1fb702bb" or any(k in label for k in ("h5st", "user_mnp", "x_req_sign", "京东商智uuid")):
+        if sub_target == "process2" or "uuid" in label:
+            return "京东商智 uuid 加签：已装 `a8787762173989027840` 时直接调用 `a8787762173989027840.opt_mnp_sign.get_uuid_sign(api_url, user_agent, href, type)`；否则按源端 `.js` 原样拷贝至 `resources/` 迁出"
+        if sub_target == "process5" or "user_mnp" in label:
+            return "京东商智 user_mnp 加签：已装 `a8787762173989027840` 时直接调用 `a8787762173989027840.opt_mnp_sign.get_user_mnp_sign(file_path, params)`；否则原样拷贝源端 `uuid&user_mnp.js` 迁出"
+        if sub_target == "process6" or "x_req_sign" in label:
+            return "京东商智 x_req_sign 加签：已装 `a8787762173989027840` 时直接调用 `a8787762173989027840.opt_mnp_sign.get_x_req_sign(file_path, data)`；否则原样拷贝源端 `js_x_req_sign.js` 迁出"
+        if sub_target == "process8" or "sha256" in label:
+            return "信鸽等价映射：Python 标准库 `hashlib.sha256(str(data).encode('utf-8')).hexdigest()`"
         return (
-            "平台加签指令（H5ST）：1) 先查目标信鸽工程（已装 `a8787762173989027840` 时直接复用 `a8787762173989027840.opt_h5st_sign.get_h5st_sign(...)` 或同目录既有 `*_sign.py`），有则直接复用绝不重复搬运；"
+            "平台加签指令（H5ST）：1) 先查目标信鸽工程（已装 `a8787762173989027840` 时直接复用 `a8787762173989027840.opt_h5st_sign.get_h5st_sign(appid, code, body)` 或同目录既有 `*_sign.py`），有则直接复用绝不重复搬运；"
             "2) 仅目标工程缺失时首次无损迁出源影刀实现（`.js` 资源直接用文件命令原样拷贝至 `resources/`，严禁读取或改写 `.js` 内容）；3) 仅源端缺源码时留空 `# TODO`"
         )
-    if "anti_content" in label or "anti_info" in label:
+    # 2. 拼多多平台指令集 (activity_19db8723 -> a8744590730164502528)
+    if activity_code == "activity_19db8723" or "anti_content" in label or "anti_info" in label or "获取anti" in label:
+        if sub_target == "process2" or "店铺名称" in instruction_name:
+            return "信鸽等价映射：`mall_id, mall_name = a8744590730164502528.get_shop_info.shop_info()`（拼多多流程指令集）"
+        if sub_target in ("process3", "process4") or "字体" in instruction_name:
+            return "信鸽等价映射：`a8744590730164502528.get_font_info.{obtain_font_object, restore_font_data}`（依赖 `fonttools`）"
+        if sub_target == "process7" or "营销" in instruction_name:
+            return "信鸽等价映射：`a8744590730164502528.get_anti_info.anti_info_yx_v3()`（拼多多流程指令集）"
+        if sub_target == "process9" or "v3" in label:
+            return "信鸽等价映射：`a8744590730164502528.get_anti_info.anti_info_v3()`（拼多多流程指令集）"
         return "信鸽等价映射：`a8744590730164502528.get_anti_info.{anti_info, anti_info_v3, anti_info_yx_v3}`（拼多多流程指令集）"
+    # 3. 淘宝平台指令集 (activity_55c03fbd -> a8536964372896784384)
+    if activity_code == "activity_55c03fbd":
+        if sub_target in ("process1", "process13") or "h5apisign" in label:
+            return "信鸽等价映射：`sign, t_ms = a8536964372896784384.H5APISign.get_tb_H5APISign(page, app_key, data_json)`（或复用工程本地 `taobao_utils`）"
+        if sub_target in ("process2", "process3") or "dynamictoken" in label:
+            return "淘宝 dynamicToken 加签：优先查目标工程已有 `*_sign.py` / `resources/dynamicToken.js`；缺失且源影刀附带 `resources/dynamicToken.js` 时直接文件拷贝至 `resources/` 并迁出单份封装"
+        if sub_target in ("process7", "process8", "process9") or "滑块" in instruction_name:
+            return "信鸽等价映射：`a8509353705923231744.captcha_module.ali_captche_base_v1(page)` 或 `a8536964372896784384.tools.check_slider_info(resp_text)`"
+    # 4. 抖音平台指令集 (activity_4d679685 -> a8728973842398773248 / dy_sign.py)
     if activity_code == "activity_4d679685" or any(
         k in label for k in ("a-bogus", "a_bogus", "x-bogus", "x_bogus", "_token", "_lid", "ttwid", "加签")
     ):
+        if sub_target == "process6" or "_lid" in label:
+            return "信鸽等价映射：已装 `a8728973842398773248` 时调 `a8728973842398773248.opt_by_auth.generate_auth_lid()`；未安装时直接内联 `f\"{str(int(time.time() * 1000))[5:]}{random.randint(1000, 9999)}\"`"
+        if sub_target == "process14" or "罗盘店铺信息" in instruction_name:
+            return "信鸽等价映射：`_, shop_id, shop_name = a8728973842398773248.opt_by_base.fxg_shop_info('电商罗盘')`"
         if has_local_source:
             return (
                 "平台加签/令牌指令（源影刀含完整实现）：1) 先查目标信鸽工程顶层 `a*` 包或同目录本地模块（如 `generate_auth_lid`/`dy_sign.py`），**有则直接 `import` 复用，严禁重复搬运**；"
@@ -93,6 +146,33 @@ def _infer_xinge_extension_hint(
             "平台加签/令牌指令：1) 先查目标信鸽工程顶层 `a*` 包或同目录本地模块是否有现成封装，有则直接复用；"
             "2) 若源影刀未附带 `xbot_extensions/` 源码且目标工程也无现成实现，严禁 AI 盲猜编造算法或退化为 UI 点击，留空变量标注 `# TODO: 请开发者补充加签逻辑` 并搭齐完整顺序框架"
         )
+    # 5. 快手 / 小红书 / 微盟 / 微店 / 美团 / TikTok / 虾皮 / 唯品平台扩展
+    if activity_code == "activity_ae2d5c92":
+        if sub_target == "process6" or "sig" in label:
+            return "快手 NS_sig3/ks_sig 加签：优先复用目标工程既有 `ks_*` 签名模块；缺失且源影刀自带 `resources/get_ks_NS_sig3.js`（或 `get_ks_sig.js`）时直接原样拷贝至 `resources/` 迁出"
+        if sub_target in ("process3", "process4") or "切换" in instruction_name:
+            return "信鸽等价映射：已装 `a8509782927837839360` 时核对 `ks_login.ks_switch_shop(...)` 或按当前工程 `main.py` 切店写法对齐"
+    if activity_code == "activity_b8662e7e":
+        if sub_target == "process3" or "xs" in label:
+            return "小红书 XS 加签：优先复用目标工程同目录既有 `xhs_sign.py`；缺失且源影刀自带 `resources/sign_xs.js` / `xs.js` 时直接原样拷贝至 `resources/` 迁出"
+        if sub_target == "process5" or "get请求" in label:
+            return "信鸽等价映射：`page.httpsend(method='GET', func='httpthissend', url=..., header=...)` 或 `a8509353705923231744.http_module.opt_send_get(...)`"
+    if activity_code == "activity_f2cebb1a":
+        return "微盟平台授权/切店指令：动态提取 `bosId`/`key`/`merchantId`/`Authorization`（商户 ID 优先由 `start_execute.py` 透传，第一跳 `page.goto('https://master.weimob.com/')` 严禁写死商户路径段）"
+    if activity_code == "activity_29a8b4df":
+        return "微店加解密指令：目标工程缺失且源影刀自带 `resources/wx_v3.js` 时，直接原样拷贝至 `resources/` 并迁出单份 `vdian_sign.py`"
+    if activity_code == "activity_212eef6d":
+        if sub_target in ("process4", "process5") or "发起" in instruction_name:
+            return "信鸽等价映射：`a8509353705923231744.http_module.{opt_send_get, opt_send_post}` 或 `page.httpsend(..., func='httpthissend')`（带 `finally: page.web_data.pop('data', None)`）"
+        return "TikTok 店铺信息/切店指令：复用当前登录页会话 `page.httpsend(..., func='httpthissend')` 动态获取店铺与 `ms_token`/`seller_id`"
+    if activity_code == "activity_c426e288":
+        if sub_target == "process9" or "mtgsig" in label:
+            return "美团 MTGSIG 加签：优先复用目标工程既有签名模块或验证页面主世界 `R6/R5` 自动挂签，无法直接取得时留空 `# TODO`"
+        if sub_target == "process13" or "get请求" in label:
+            return "信鸽等价映射：`page.httpsend(method='GET', func='httpthissend', url=..., header=...)`"
+    if activity_code in ("activity_e3c10cf5", "activity_17d70f33"):
+        return "平台店铺信息/切换子店指令：由 `main.py` 统一调度切店或子流程内通过 `page.httpsend(..., func='httpthissend')` 动态查询当前店铺元数据"
+    # 6. 纵道基础流程指令集 (activity_7d3d5b02 -> a8509353705923231744)
     if "cookie" in label:
         return "信鸽等价映射：`ck = page.get_cookies()`（取 `ck.str` 字符串或 `ck.dic` 字典）"
     if "创建文件夹" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process8"):
@@ -101,20 +181,65 @@ def _infer_xinge_extension_hint(
         return "信鸽等价映射：`a8509353705923231744.tool.Tools.get_file_name(...)`"
     if "表格新增列" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process10"):
         return "信鸽等价映射：`zd_row_count, zd_gauge_data = a8509353705923231744.excel_module.add_excel_col(...)`（严禁无守卫传 `flow_key=flow_name` 或 `end_excel=True`，`'RPA日期'` 单日值加前导 `\"'\"`）"
-    if "数据存储" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process14"):
-        return "信鸽等价映射：`a8509353705923231744.data_module.data_storage(...)`"
-    if "判断执行消息" in instruction_name:
+    if "数据存储" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target in ("process14", "process95")):
+        return "信鸽等价映射：`a8509353705923231744.data_module.data_storage(glv=GLV_Z, ep_token='', file_path=..., file_ident=f'{flow_name}_unique', table_row_sum=zd_row_count, table_head_data=zd_gauge_data)`（无需读取 `glv['gvar_授权Token']`）"
+    if "判断执行消息" in instruction_name or "判断子流程执行" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target in ("process2", "process24")):
         return "信鸽等价映射：`a8509353705923231744.message_module.deter_exe_msg(...)` / `dete_exec_msg_sub(...)`"
-    if "保存执行消息" in instruction_name:
+    if "保存执行消息" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process6"):
         return "信鸽等价映射：`a8509353705923231744.message_module.save_msg(..., store='是', sign=...)`"
+    if "list转数组" in label or (activity_code == "activity_7d3d5b02" and sub_target == "process19"):
+        return "信鸽等价映射：`a8509353705923231744.data_module.LIST_dic_list(lst=..., dic_arr=..., col_arr=..., defed='', append={}, def_str='否')` + `openpyxl.Workbook()` 全文本设 `cell.number_format = '@'` 防科学计数法（严禁调用有源码 Bug 的 `excel_module.ass_excel_data`）"
+    if "判断数据范围" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process11"):
+        return "信鸽等价映射：`a8509353705923231744.data_module.judge_data_range(data_range, data_value)`"
+    if "判断筛选key" in label or (activity_code == "activity_7d3d5b02" and sub_target == "process15"):
+        return "信鸽等价映射：`a8509353705923231744.data_module.judge_key(glv=GLV_Z, file_path=..., flow_key=...)`"
+    if "获取网页内容" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process20"):
+        return "信鸽等价映射：`page.goto(url)` + `page.get_text()`（遇淘系“被挤爆啦”调 `a8536964372896784384.tools.check_slider_info`）+ 按需剥离 JSONP 外壳"
+    if "切分excel" in label or (activity_code == "activity_7d3d5b02" and sub_target == "process22"):
+        return "信鸽等价映射：`a8509353705923231744.excel_module.cut_excel(table_path, sheet_list)`"
+    if "表格另存为" in instruction_name or "转xlsx" in label or (activity_code == "activity_7d3d5b02" and sub_target in ("process23", "process120")):
+        return "信鸽等价映射：`a8509353705923231744.excel_module.excel_save(s_file_path=..., suffix='xlsx', text=[])`"
+    if "表格重复列" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process31"):
+        return "信鸽等价映射：`a8509353705923231744.excel_module.excel_repeat_col(...)`"
+    if "表格列拆分" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process36"):
+        return "信鸽等价映射：请用原生 Python / `openpyxl` 顺序改写列拆分逻辑（**严禁调用 `a8509353705923231744.excel_module.split_excel_col`，源码漏 `enumerate` 且写死第 2 行必崩**）"
+    if "百分比转为小数" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process49"):
+        return "信鸽等价映射：请用原生 Python / `openpyxl` 顺序改写百分比转换（**严禁调用 `a8509353705923231744.data_module.tran_dict`，源码把 `=` 错写成 `==` 静默失效**）"
+    if "当前小时判定" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process78"):
+        return "信鸽等价映射：Python 标准库 `datetime.datetime.now().hour` 原生判断"
+    if "昨日数据更新" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process79"):
+        return "信鸽等价映射：`a8509353705923231744.tools_module.judg_yesterday_data_update(file_path=..., col_name=..., judg_date=..., end_date=...)`"
+    if "日周月日期" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process89"):
+        return "信鸽等价映射：`a8509353705923231744.tools_module.generate_date_data_dwm(day_type=..., stat_date=...)`（`'scope'` 直接取 `(start_date, end_date)`）"
+    if "当前是否补数" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process93"):
+        return "信鸽等价映射：`a8509353705923231744.tools_module.judg_data_is_back(glv_c=GLV_Z, start_date=...)`"
+    if "获取账号流程配置" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process107"):
+        return "信鸽等价映射：`a8509353705923231744.param_module.get_flow_cfg(glvc=GLV_Z, account=account, flow_key=flow_name, default={}) or {}`"
+    if "文件弹框下载" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process112"):
+        return "信鸽等价映射：优先改用 `page.downlaod` / `page.httpsend(..., filename=file_path)`；仅纯 UI 触发系统另存为弹窗时调 `a8499646584401379328.change_chrome.handle_download_box`"
+    if "useragent" in label or (activity_code == "activity_7d3d5b02" and sub_target == "process123"):
+        return "信鸽等价映射：`page.get_user_agent()`"
+    # 7. 纵道工具 / 日期工具 / 市场高频通用扩展
+    if activity_code == "activity_efba473f":
+        if sub_target == "process3" or "拆分" in instruction_name:
+            return "信鸽等价映射：`a8499646584401379328.other.split_date_range(start_date, end_date, split_threshold)`"
+        if sub_target == "process1" or "范围" in instruction_name:
+            return "信鸽等价映射：`a8499646584401379328.other.judge_date_range(type='day', sdate=..., days=...)`"
+        return "信鸽等价映射：Python `datetime` / 节假日判断逻辑内联"
+    if activity_code == "activity_9b69dc" or "url 编码" in label or "url转码" in label:
+        return "信鸽等价映射：Python 标准库 `urllib.parse.quote(str(val), safe='')` / `urllib.parse.unquote(...)`"
+    if activity_code == "shadowbot_list" or "列表转" in instruction_name:
+        return "信鸽等价映射：Python 原生列表推导式（扁平化/分组切块）"
+    if "解压文件" in instruction_name or (activity_code == "activity_62d305bf" and sub_target == "process10"):
+        return "信鸽等价映射：`zbot.file.unzip(zip_path, dst_dir)` 或 Python 标准库 `zipfile.ZipFile`"
     if "读取excel" in label:
         return "信鸽等价映射：`a8499646584401379328.excel.read_excel(...)` 或 `openpyxl.load_workbook(...)`"
     if activity_code == "activity_f026eecc" or "json" in label:
         return "信鸽等价映射：Python 标准库 `json.loads(...)` 字典取值"
-    if activity_code in ("activity_d38b4d9c", "activity_228201ae") or "登录" in instruction_name:
+    if activity_code in ("activity_d38b4d9c", "activity_228201ae", "activity_784ea274") or "登录" in instruction_name:
         return "信鸽等价映射：顶层 `a8509782927837839360` 登录扩展指令集（通常由 `main.py` 统一调度）"
     if activity_code == "shadowbot_datatime":
-        return "信鸽等价映射：Python 标准库 `datetime` / `timedelta` 或 `zbot.date`"
+        return "信鸽等价映射：`zbot.date.get_current_datetime()` 或 Python 标准库 `datetime` / `timedelta`"
     return "请结合 `inspect_xinge_env.py` 输出的顶层 `a*` 指令集与本地工具模块映射等价函数"
 
 
@@ -2098,8 +2223,48 @@ def _parse_yingdao_flow(
     }
 
 
-def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists: bool) -> None:
-    """统计整棵流程树中同应用子流程调用频次并汇总信鸽 v2.0 迁移架构提示。"""
+def _collect_app_resource_files(project_root: Path, robot_dir: Path) -> List[Dict[str, Any]]:
+    """定向扫描影刀主应用目录的 `resources/` 下 `.js` 等签名脚本资产（仅扫 2 层，绝不读 `.js` 内容）。"""
+    seen_paths: Set[str] = set()
+    found: List[Dict[str, Any]] = []
+    cand_dirs: List[Path] = []
+    for base in (project_root, robot_dir):
+        rdir = base / "resources"
+        if rdir.is_dir() and str(rdir.resolve()) not in seen_paths:
+            seen_paths.add(str(rdir.resolve()))
+            cand_dirs.append(rdir)
+    for rdir in cand_dirs:
+        try:
+            for item in sorted(rdir.iterdir(), key=lambda p: p.name):
+                if item.is_file() and item.suffix.lower() == ".js":
+                    found.append(
+                        {
+                            "file_name": item.name,
+                            "file_path": str(item.resolve()),
+                            "byte_size": item.stat().st_size,
+                        }
+                    )
+                elif item.is_dir():
+                    for sub in sorted(item.iterdir(), key=lambda p: p.name):
+                        if sub.is_file() and sub.suffix.lower() == ".js":
+                            found.append(
+                                {
+                                    "file_name": f"{item.name}/{sub.name}",
+                                    "file_path": str(sub.resolve()),
+                                    "byte_size": sub.stat().st_size,
+                                }
+                            )
+        except OSError:
+            continue
+    return found
+
+
+def _annotate_subflow_counts_and_hints(
+    root_flow: Dict[str, Any],
+    ext_dir_exists: bool,
+    app_resource_files: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """统计整棵流程树中同应用子流程调用频次并汇总信鸽 v3.0 迁移架构提示。"""
     proc_counts: Dict[str, int] = {}
     has_send_by_web = False
     has_save_to_file_web = False
@@ -2109,6 +2274,10 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
     custom_mod_labels: List[str] = []
 
     antibot_source_assets: List[str] = []
+    for arf in app_resource_files or []:
+        ap = arf.get("file_path") or arf.get("file_name")
+        if ap and str(ap) not in antibot_source_assets:
+            antibot_source_assets.append(str(ap))
 
     def _collect(flow_obj: Dict[str, Any], active_names: Set[str]) -> None:
         nonlocal has_send_by_web, has_save_to_file_web, has_js_exec, has_fallback_ext
@@ -2181,14 +2350,19 @@ def _annotate_subflow_counts_and_hints(root_flow: Dict[str, Any], ext_dir_exists
         hints.append(
             "扩展包目录缺省降级：当前影刀导出目录未包含 `xbot_extensions/`，工具已自动从调用点 `_block` 提取中文积木名及完整出入参映射。"
         )
-    if antibot_signals:
+    if antibot_signals or (app_resource_files and len(app_resource_files) > 0):
         asset_note = (
             f"（已定位源影刀加签实现/资源：{', '.join(f'`{a}`' for a in antibot_source_assets[:6])}）"
             if antibot_source_assets
             else ""
         )
+        sig_desc = (
+            ", ".join(f"`{s}`" for s in antibot_signals[:5])
+            if antibot_signals
+            else f"应用根目录 resources/*.js ({len(app_resource_files or [])} 个)"
+        )
         hints.append(
-            f"检测到接口加签特征（{', '.join(f'`{s}`' for s in antibot_signals[:5])}）{asset_note}："
+            f"检测到接口加签特征（{sig_desc}）{asset_note}："
             "1) **先查信鸽目标工程**：优先用 `inspect_xinge_env.py` 复用目标工程顶层企业 `a*` 包或同目录本地模块（如 `dy_sign.py`），**已有则直接 `import` 复用，严禁重复搬运**；"
             "2) **仅目标工程确实缺失时首次无损迁出 1 份**（见上方路径或 `extension_calls[].local_assets` / `custom_module_calls`）：Python 包装统一落为 `<平台前缀>_sign.py`（抖店/罗盘用 `dy_sign.py`，延迟 `import execjs` 且设 `execjs.get()._tempfile = True`，仅清理 Python 包装内调试样例），**`.js` 资源文件必须直接用文件拷贝命令原样复制到 `resources/<原文件名>`（严禁读取或改写大体积/混淆 `.js` 内容）**，确保原影刀能跑通的加签迁移后继续可运行，严禁倒退为 `# TODO`；"
             "3) 仅当目标工程无封装且源影刀缺失源码/资源或闭源不可得时，才严禁盲猜编造或退化 UI，留空签名参数标注 `# TODO` 并搭齐 100% 顺序框架！"
@@ -2399,6 +2573,12 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
     lines.append(
         f"- **全局变量写入 (`glv`)**：{', '.join(f'`{k}`' for k in flow['glv_writes']) if flow['glv_writes'] else '无'}"
     )
+    app_res = report.get("app_resource_files") or flow.get("app_resource_files") or []
+    if app_res:
+        res_desc = ", ".join(f"`{r['file_path']}` ({r.get('byte_size', 0):,} bytes)" for r in app_res[:8])
+        lines.append(
+            f"- **主应用 `resources/*.js` 资源资产**：{res_desc}（目标工程缺失时直接用文件拷贝命令原样复制到 `resources/`，严禁读取或改写 `.js` 内容）"
+        )
     lines.append("")
 
     lines.append("## 2. 出入参契约 (`args`)")
@@ -2644,19 +2824,24 @@ def _resolve_yingdao_apps_dirs(root_arg: Optional[str]) -> Tuple[Path, List[Path
                             apps_dirs.append(cand)
         except OSError:
             pass
-    # 5. 若仍为空，检查 base 直接子目录是否包含 xbot_robot/package.json
+    # 5. 若仍为空，检查 base 直接子目录是否包含 xbot_robot/package.json 或平铺 package.json（兼容全库导出目录）
     if not apps_dirs:
         try:
             with os.scandir(base) as it:
                 for ent in it:
-                    if ent.is_dir(follow_symlinks=False) and (Path(ent.path) / "xbot_robot" / "package.json").is_file():
+                    if ent.is_dir(follow_symlinks=False) and (
+                        (Path(ent.path) / "xbot_robot" / "package.json").is_file()
+                        or (Path(ent.path) / "package.json").is_file()
+                    ):
                         apps_dirs.append(base)
                         break
         except OSError:
             pass
 
     if not apps_dirs:
-        raise FileNotFoundError(f"在 `{base}` 下未检测到任何影刀 `apps/<UUID>/xbot_robot/package.json` 目录")
+        raise FileNotFoundError(
+            f"在 `{base}` 下未检测到任何影刀 `apps/<UUID>/xbot_robot/package.json` 或平铺 `<应用目录>/package.json`"
+        )
     return base, apps_dirs
 
 
@@ -2683,9 +2868,13 @@ def _find_yingdao_apps_and_flows(
             if not ent.is_dir(follow_symlinks=False):
                 continue
             app_dir = Path(ent.path)
-            robot_dir = app_dir / "xbot_robot"
-            pkg_path = robot_dir / "package.json"
-            if not pkg_path.is_file():
+            if (app_dir / "xbot_robot" / "package.json").is_file():
+                robot_dir = app_dir / "xbot_robot"
+                pkg_path = robot_dir / "package.json"
+            elif (app_dir / "package.json").is_file():
+                robot_dir = app_dir
+                pkg_path = app_dir / "package.json"
+            else:
                 continue
             scanned_apps += 1
             try:
@@ -2966,7 +3155,9 @@ def main() -> int:
             req_counter=req_counter,
             dump_dir=dump_dir,
         )
-        _annotate_subflow_counts_and_hints(flow_report, ext_resolver.ext_dir_exists)
+        app_resource_files = _collect_app_resource_files(project_root, robot_dir)
+        flow_report["app_resource_files"] = app_resource_files
+        _annotate_subflow_counts_and_hints(flow_report, ext_resolver.ext_dir_exists, app_resource_files)
 
         flow_name_map = {
             k: str(v.get("name") or k) for k, v in pkg_flows_by_filename.items()
@@ -2986,6 +3177,7 @@ def main() -> int:
             "project_root": str(project_root),
             "robot_dir": str(robot_dir),
             "xbot_extensions_dir_present": ext_resolver.ext_dir_exists,
+            "app_resource_files": app_resource_files,
             "dump_payloads_dir": str(dump_dir) if dump_dir else None,
             "upstream_flow_keys": upstream_flow_keys,
             "target_flow": flow_report,

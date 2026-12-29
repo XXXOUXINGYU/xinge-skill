@@ -55,12 +55,19 @@ _SKIP_LOCAL_SUBDIRS = {
     "temp",
 }
 _FLOW_ENTRY_FUNC_NAMES = {"start", "collect"}
-_SIGN_SUBSTR_KWS = ("sign", "bogus", "encrypt", "token", "signature", "h5st")
+_SIGN_SUBSTR_KWS = ("sign", "sigin", "bogus", "encrypt", "token", "signature", "h5st")
+_IDEMPOTENT_SIGN_NOISE = ("shop_sign", "range_sign", "flow_sign", "exe_sign", "exec_sign", "msg_sign", "task_sign")
+_SIGN_PARAM_KWS = ("signer", "bogus", "h5st", "cipher")
+_HASH_CALL_NAMES = {"md5", "sha1", "sha256", "sha512"}
+_SIGN_DICT_KEYS = {"sign", "signature", "a_bogus", "x_bogus", "x-bogus", "x-s", "h5st", "anti_content", "_signature"}
+_JS_SIGN_ASSET_KWS = ("sign", "sigin", "bogus", "h5", "encrypt", "xb_", "ab_", "token")
 
 
 def _is_sign_symbol(name: str) -> bool:
-    """判断文件名、函数名或类名是否与接口加签/令牌加密相关。"""
-    low = name.lower()
+    """判断文件名、函数名或类名是否与接口加签/令牌加密相关（排除信鸽幂等标记 `shop_sign`/`range_sign`）。"""
+    low = name.lower().lstrip("_")
+    if low in _IDEMPOTENT_SIGN_NOISE or low.endswith(("_shop_sign", "_range_sign", "_exe_sign")):
+        return False
     if any(kw in low for kw in _SIGN_SUBSTR_KWS):
         return True
     # 将下划线与驼峰拆分后再匹配短词元 `xs`，避免误命中 extra / exists 等普通词
@@ -68,7 +75,89 @@ def _is_sign_symbol(name: str) -> bool:
     return "xs" in tokens
 
 
-def _check_local_debug_preflight(app_dir: Path, inspected_modules: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+def _func_computes_signature(fn: ast.FunctionDef) -> bool:
+    """基于 AST 识别函数名未带 `sign` 但内部实际承担加签计算的封装函数（如 `dw_h5.h5_request`）。"""
+    arg_names = [
+        a.arg
+        for a in (
+            list(getattr(fn.args, "posonlyargs", []))
+            + list(fn.args.args)
+            + list(fn.args.kwonlyargs)
+        )
+    ]
+    signer_param_names = {
+        a for a in arg_names
+        if any(k in a.lower() for k in _SIGN_PARAM_KWS)
+        or (a.lower() in ("sign", "sign_fn") and a.lower() not in _IDEMPOTENT_SIGN_NOISE)
+    }
+
+    has_hash_call = False
+    has_sign_dict_key = False
+
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Call):
+            if isinstance(sub.func, ast.Attribute):
+                recv = sub.func.value
+                attr = sub.func.attr
+                if isinstance(recv, ast.Name) and recv.id == "execjs":
+                    return True
+                if isinstance(recv, ast.Name) and recv.id == "hmac" and attr == "new":
+                    has_hash_call = True
+                if isinstance(recv, ast.Name) and recv.id in signer_param_names and attr in ("call", "eval"):
+                    return True
+                if attr.lower() in _HASH_CALL_NAMES:
+                    has_hash_call = True
+            elif isinstance(sub.func, ast.Name) and sub.func.id.lower() in _HASH_CALL_NAMES:
+                has_hash_call = True
+        elif isinstance(sub, ast.Dict):
+            for k in sub.keys:
+                if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.lower() in _SIGN_DICT_KEYS:
+                    has_sign_dict_key = True
+        elif (
+            isinstance(sub, ast.Assign)
+            and len(sub.targets) == 1
+            and isinstance(sub.targets[0], ast.Subscript)
+            and isinstance(sub.targets[0].slice, ast.Constant)
+            and isinstance(sub.targets[0].slice.value, str)
+            and sub.targets[0].slice.value.lower() in _SIGN_DICT_KEYS
+        ):
+            has_sign_dict_key = True
+
+    return has_hash_call and (has_sign_dict_key or bool(signer_param_names))
+
+
+def _scan_local_js_assets(app_dir: Path) -> List[str]:
+    """扫描当前应用顶层与 `resources/`（含 1 层非隐藏子目录）下的 `.js` 脚本相对路径清单。"""
+    assets: List[str] = []
+    scan_dirs: List[Path] = [app_dir]
+    for sub_name in ("resources", "resource"):
+        sub_dir = app_dir / sub_name
+        if sub_dir.is_dir():
+            scan_dirs.append(sub_dir)
+            try:
+                for child in sorted(sub_dir.iterdir(), key=lambda p: p.name):
+                    if child.is_dir() and not child.name.startswith("."):
+                        scan_dirs.append(child)
+            except OSError:
+                pass
+
+    for sdir in scan_dirs:
+        try:
+            with os.scandir(sdir) as it:
+                for ent in sorted(it, key=lambda e: e.name):
+                    if ent.is_file() and ent.name.lower().endswith(".js"):
+                        rel = Path(ent.path).relative_to(app_dir).as_posix()
+                        assets.append(rel)
+        except OSError:
+            pass
+    return assets
+
+
+def _check_local_debug_preflight(
+    app_dir: Path,
+    inspected_modules: List[Dict[str, Any]],
+    local_js_assets: Optional[List[str]] = None,
+) -> List[Dict[str, str]]:
     """毫秒级非阻塞本机单测环境预检（WPS COM 注册状态 & Node >= v22 与 execjs 兼容性）。"""
     alerts: List[Dict[str, str]] = []
     # 1. Windows 下检查 WPS 表格 COM 组件（ket.Application）是否已注册
@@ -91,30 +180,8 @@ def _check_local_debug_preflight(app_dir: Path, inspected_modules: List[Dict[str
 
     # 2. 仅当工程顶层或 resources/(含直接子目录) 存在 .js 文件，或本地模块导入了 execjs 时，检查默认 Node 版本兼容性
     try:
-        has_js_or_execjs = any(m.get("uses_execjs") for m in inspected_modules)
-        if not has_js_or_execjs:
-            scan_dirs = [app_dir]
-            for sub_name in ("resources", "resource"):
-                sub_dir = app_dir / sub_name
-                if sub_dir.is_dir():
-                    scan_dirs.append(sub_dir)
-                    try:
-                        for child in sub_dir.iterdir():
-                            if child.is_dir() and not child.name.startswith("."):
-                                scan_dirs.append(child)
-                    except Exception:
-                        pass
-            for sdir in scan_dirs:
-                try:
-                    with os.scandir(sdir) as it:
-                        for ent in it:
-                            if ent.is_file() and ent.name.lower().endswith(".js"):
-                                has_js_or_execjs = True
-                                break
-                except Exception:
-                    pass
-                if has_js_or_execjs:
-                    break
+        js_list = local_js_assets if local_js_assets is not None else _scan_local_js_assets(app_dir)
+        has_js_or_execjs = bool(js_list) or any(m.get("uses_execjs") for m in inspected_modules)
 
         if has_js_or_execjs:
             node_exe = shutil.which("node")
@@ -143,36 +210,62 @@ def _check_local_debug_preflight(app_dir: Path, inspected_modules: List[Dict[str
 def _detect_current_mcp_host() -> str:
     """毫秒级识别当前调用脚本的宿主客户端（优先匹配具体 CLI 子宿主，防止嵌套调用被父宿主环境变量遮蔽）。"""
     env_keys = set(os.environ.keys())
-    if any(k.startswith("CODEX_") for k in env_keys):
+    if "CODEX_CI" in env_keys or any(k.startswith("CODEX_") for k in env_keys):
         return "codex"
-    if any(k.startswith("CODEBUDDY_") for k in env_keys):
+    if "CODEBUDDY" in env_keys or any(k.startswith("CODEBUDDY_") for k in env_keys):
         return "codebuddy"
-    if any(k.startswith("WORKBUDDY_") for k in env_keys):
+    if "WORKBUDDY" in env_keys or any(k.startswith("WORKBUDDY_") for k in env_keys):
         return "workbuddy"
-    if any(k.startswith("ZCODE_") for k in env_keys):
+    if "ZCODE" in env_keys or any(k.startswith("ZCODE_") for k in env_keys):
         return "zcode"
-    if "CLAUDE_CODE" in env_keys or any(k.startswith("CLAUDE_") for k in env_keys):
+    if "CLAUDECODE" in env_keys or "CLAUDE_CODE" in env_keys or any(k.startswith("CLAUDE_") for k in env_keys):
         return "claude"
     if any(k.startswith("CURSOR_") for k in env_keys):
         return "cursor"
+    for hint_var in ("ACP_AGENT", "MCP_CLIENT_NAME", "AGENT_NAME", "TERM_PROGRAM"):
+        val = str(os.environ.get(hint_var) or "").lower()
+        if not val:
+            continue
+        for marker in ("codebuddy", "workbuddy", "codex", "claude", "zcode", "cursor"):
+            if marker in val:
+                return marker
     if "GEMINI_CLI" in env_keys or any(k.startswith("ANTIGRAVITY_") for k in env_keys):
         return "antigravity"
     return "unknown"
 
 
-def _probe_json_mcp_file(path: Path, servers_key_path: Tuple[str, ...] = ("mcpServers",)) -> Tuple[bool, Optional[str]]:
-    """只读检查 JSON MCP 配置文件是否启用了 `chrome-devtools`。"""
+def _srv_has_npx_missing_yes(srv: Any) -> bool:
+    """检查 JSON MCP 配置项是否通过 npx 启动 chrome-devtools-mcp 但漏传 `-y`/`--yes`。"""
+    if not isinstance(srv, dict):
+        return False
+    cmd = str(srv.get("command") or "").strip().lower()
+    raw_args = srv.get("args")
+    args = [str(a).strip() for a in raw_args if a is not None] if isinstance(raw_args, list) else []
+    tokens = ([cmd] if cmd else []) + args
+    low_tokens = [t.lower() for t in tokens]
+    uses_npx = any(t == "npx" or t.endswith(("/npx", "\\npx", "npx.cmd", "npx.exe")) for t in low_tokens)
+    if not uses_npx:
+        return False
+    if not any("chrome-devtools-mcp" in t for t in low_tokens):
+        return False
+    return not any(t in ("-y", "--yes") for t in low_tokens)
+
+
+def _probe_json_mcp_file(
+    path: Path, servers_key_path: Tuple[str, ...] = ("mcpServers",)
+) -> Tuple[bool, Optional[str], bool]:
+    """只读检查 JSON MCP 配置文件是否启用了 `chrome-devtools`（同时检查 npx 是否漏 `-y`）。"""
     if not path.is_file():
-        return False, None
+        return False, None, False
     try:
         data = _read_json(path)
     except Exception:
-        return False, str(path)
+        return False, str(path), False
     if not isinstance(data, dict):
-        return False, str(path)
+        return False, str(path), False
     disabled = data.get("disabledMcpServers")
     if isinstance(disabled, list) and "chrome-devtools" in disabled:
-        return False, str(path)
+        return False, str(path), False
     curr: Any = data
     for k in servers_key_path:
         if isinstance(curr, dict) and k in curr:
@@ -183,11 +276,11 @@ def _probe_json_mcp_file(path: Path, servers_key_path: Tuple[str, ...] = ("mcpSe
     if isinstance(curr, dict) and "chrome-devtools" in curr:
         srv = curr["chrome-devtools"]
         if isinstance(srv, dict) and srv.get("disabled") is True:
-            return False, str(path)
+            return False, str(path), False
         if isinstance(srv, dict) and srv.get("enabled") is False:
-            return False, str(path)
-        return True, str(path)
-    return False, str(path)
+            return False, str(path), False
+        return True, str(path), _srv_has_npx_missing_yes(srv)
+    return False, str(path), False
 
 
 def _probe_codex_toml(path: Path) -> Dict[str, Any]:
@@ -290,21 +383,43 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
     if host == "codebuddy":
         paths = [home / ".codebuddy" / ".mcp.json", home / ".codebuddy" / "mcp.json"]
         for p in paths:
-            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
             if ok:
-                return {"host": host, "configured": True, "source": src, "checked_paths": [str(x) for x in paths]}
+                return {
+                    "host": host,
+                    "configured": True,
+                    "source": src,
+                    "checked_paths": [str(x) for x in paths],
+                    "npx_missing_yes": miss_y,
+                }
         return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "workbuddy":
         paths = [home / ".workbuddy" / ".mcp.json", home / ".workbuddy" / "mcp.json"]
         for p in paths:
-            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
             if ok:
-                return {"host": host, "configured": True, "source": src, "checked_paths": [str(x) for x in paths]}
+                return {
+                    "host": host,
+                    "configured": True,
+                    "source": src,
+                    "checked_paths": [str(x) for x in paths],
+                    "npx_missing_yes": miss_y,
+                }
         return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "claude":
-        p = home / ".claude.json"
-        ok, src = _probe_json_mcp_file(p, ("mcpServers",))
-        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)]}
+        cwd_mcp = Path.cwd() / ".mcp.json"
+        paths = ([cwd_mcp] if cwd_mcp.is_file() else []) + [home / ".claude.json"]
+        for p in paths:
+            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
+            if ok:
+                return {
+                    "host": host,
+                    "configured": True,
+                    "source": src,
+                    "checked_paths": [str(x) for x in paths],
+                    "npx_missing_yes": miss_y,
+                }
+        return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "antigravity":
         plug_dir = home / ".gemini" / "config" / "plugins" / "chrome-devtools-plugin"
         paths = [
@@ -315,20 +430,26 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
         if plug_dir.is_dir():
             return {"host": host, "configured": True, "source": str(plug_dir), "checked_paths": [str(x) for x in paths]}
         for p in paths[1:]:
-            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
+            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
             if ok:
-                return {"host": host, "configured": True, "source": src, "checked_paths": [str(x) for x in paths]}
+                return {
+                    "host": host,
+                    "configured": True,
+                    "source": src,
+                    "checked_paths": [str(x) for x in paths],
+                    "npx_missing_yes": miss_y,
+                }
         return {"host": host, "configured": False, "source": None, "checked_paths": [str(x) for x in paths]}
     if host == "zcode":
         p = home / ".zcode" / "cli" / "config.json"
-        ok, src = _probe_json_mcp_file(p, ("mcp", "servers"))
+        ok, src, miss_y = _probe_json_mcp_file(p, ("mcp", "servers"))
         if not ok:
-            ok, src = _probe_json_mcp_file(p, ("mcpServers",))
-        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)]}
+            ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
+        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)], "npx_missing_yes": miss_y}
     if host == "cursor":
         p = home / ".cursor" / "mcp.json"
-        ok, src = _probe_json_mcp_file(p, ("mcpServers",))
-        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)]}
+        ok, src, miss_y = _probe_json_mcp_file(p, ("mcpServers",))
+        return {"host": host, "configured": ok, "source": src, "checked_paths": [str(p)], "npx_missing_yes": miss_y}
     return {"host": host, "configured": False, "source": None, "checked_paths": []}
 
 
@@ -372,6 +493,7 @@ def _check_chrome_devtools_mcp_preflight() -> Dict[str, Any]:
             "source": host_probe.get("source"),
             "checked_paths": host_probe.get("checked_paths", []),
             "approval_mode_approved": host_probe.get("approval_mode_approved"),
+            "npx_missing_yes": bool(host_probe.get("npx_missing_yes", False)),
             "install_command": None if configured else _get_mcp_install_hint(detected_host),
             "devtools_active_port": devtools_port_info,
         }
@@ -613,6 +735,9 @@ def _inspect_python_module(
         "public_functions": [],
         "exported_constants": {},
         "pack_imports": [],
+        "local_imports": [],
+        "private_sign_helpers": [],
+        "inline_sign_clues": [],
         "add_col_keys": [],
         "uses_execjs": False,
         "syntax_ok": True,
@@ -630,6 +755,8 @@ def _inspect_python_module(
     info["docstring_title"] = _first_doc_line(ast.get_docstring(tree))
 
     pack_imps: Set[str] = set()
+    local_imps: Set[str] = set()
+    priv_sign_helpers: List[str] = []
     top_pub_funcs: List[Dict[str, Any]] = []
     top_pub_classes: List[Dict[str, Any]] = []
     prev_top_str: str = ""
@@ -647,19 +774,24 @@ def _inspect_python_module(
             fn_doc = _first_doc_line(ast.get_docstring(node) or prev_top_str)
             prev_top_str = ""
             sig = _format_func_signature(node)
-            if _is_flow_entry_name(node.name):
+            is_entry = _is_flow_entry_name(node.name)
+            if is_entry:
                 info["entry_functions"].append(sig)
                 info["has_flow_entry"] = True
                 if node.name == "start":
                     info["has_standard_start"] = True
-            if not node.name.startswith("_"):
+            is_sign_fn = (not is_entry) and (_is_sign_symbol(node.name) or _func_computes_signature(node))
+            if node.name.startswith("_"):
+                if is_sign_fn:
+                    priv_sign_helpers.append(f"{node.name}()")
+            else:
                 top_pub_funcs.append(
                     {
                         "name": node.name,
                         "signature": sig,
                         "doc": fn_doc,
                         "kind": "function",
-                        "is_sign_entry": _is_sign_symbol(node.name),
+                        "is_sign_entry": is_sign_fn,
                     }
                 )
             continue
@@ -694,15 +826,20 @@ def _inspect_python_module(
                 root_m = alias.name.split(".")[0]
                 if root_m == "execjs":
                     info["uses_execjs"] = True
-                if _RE_PACK_DIR.match(root_m):
+                elif _RE_PACK_DIR.match(root_m):
                     pack_imps.add(alias.name)
+                else:
+                    local_imps.add(alias.name)
         elif isinstance(node, ast.ImportFrom) and node.module:
             root_m = node.module.split(".")[0]
             if root_m == "execjs":
                 info["uses_execjs"] = True
-            if _RE_PACK_DIR.match(root_m):
+            elif _RE_PACK_DIR.match(root_m):
                 for alias in node.names:
                     pack_imps.add(f"{node.module}.{alias.name}")
+            else:
+                for alias in node.names:
+                    local_imps.add(f"{node.module}.{alias.name}")
 
     # 若函数体内延迟 import execjs（如 dy_sign._require_execjs），也一并识别
     if not info["uses_execjs"]:
@@ -724,6 +861,8 @@ def _inspect_python_module(
     top_pub_classes.sort(key=lambda item: -item.get("sign_score", 0))
     info["public_functions"] = top_pub_funcs + top_pub_classes
     info["pack_imports"] = sorted(pack_imps)
+    info["local_imports"] = sorted(local_imps)
+    info["private_sign_helpers"] = priv_sign_helpers
     if not is_temp:
         info["add_col_keys"] = _extract_add_col_keys(tree)
     return info
@@ -1042,6 +1181,13 @@ def _inspect_start_execute(
             pos_strs = [_short_expr(a) for a in node.args]
             kw_names = [kw.arg for kw in node.keywords if kw.arg]
             kw_strs = [f"{kw.arg}={_short_expr(kw.value)}" for kw in node.keywords if kw.arg]
+            arg_name_ids = {
+                n.id
+                for a in (list(node.args) + [kw.value for kw in node.keywords if kw.value is not None])
+                for n in ast.walk(a)
+                if isinstance(n, ast.Name)
+            }
+            active_enum_vars = set(_loop_vars_at(node.lineno).keys())
             call_item = {
                 "line": node.lineno,
                 "module": mod_name,
@@ -1050,6 +1196,8 @@ def _inspect_start_execute(
                 "keyword_names": kw_names,
                 "arg_count": len(node.args) + len(node.keywords),
                 "call_signature": f"{mod_name}.{fn_attr}({', '.join(pos_strs + kw_strs)})",
+                "passes_account": "account" in arg_name_ids or "account" in kw_names,
+                "uses_enum_loop_var": bool(arg_name_ids & active_enum_vars),
             }
             if _is_flow_entry_name(fn_attr) or (mod_name, fn_attr) in idempotent_dispatched_pairs:
                 dispatched_set.add(mod_name)
@@ -1071,24 +1219,86 @@ def _inspect_start_execute(
     dispatched_list = [m for m in local_mods if m in dispatched_set]
     helper_mod_list = [m for m in local_mods if m not in dispatched_set]
 
-    # 归纳当前工程的子流程入口签名契约（动态兼容 5/6/7/9/11 参及关键字调用）
+    # 提取 start_execute.py 自身可用于传递给子流程的调度上下文变量（排除内层枚举 for 循环目标）
+    se_entry_fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "start"), None) or next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef)), None
+    )
+    se_avail_vars: List[str] = []
+    if se_entry_fn is not None:
+        for_targets = {
+            t.id
+            for fn_sub in ast.walk(se_entry_fn)
+            if isinstance(fn_sub, ast.For)
+            for t in ast.walk(fn_sub.target)
+            if isinstance(t, ast.Name)
+        }
+        raw_ctx: Set[str] = {
+            a.arg
+            for a in (
+                list(getattr(se_entry_fn.args, "posonlyargs", []))
+                + list(se_entry_fn.args.args)
+                + list(se_entry_fn.args.kwonlyargs)
+            )
+        }
+        for fn_sub in ast.walk(se_entry_fn):
+            if isinstance(fn_sub, ast.Assign):
+                for tgt in fn_sub.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id not in for_targets:
+                        raw_ctx.add(tgt.id)
+        preferred_order = [
+            "start_date",
+            "end_date",
+            "date_start",
+            "date_end",
+            "account",
+            "shop_name",
+            "shop_id",
+            "shop_num",
+            "zd_opt_key",
+            "cfg_data",
+            "p_config",
+            "config",
+            "data_range",
+        ]
+        se_avail_vars = [v for v in preferred_order if v in raw_ctx]
+
+    # 归纳当前工程的子流程入口签名契约（动态兼容 5/6/7/9/11 参；混合签名工程优先推荐含 account 的合规调用防 RP004-F 缺失）
     entry_convention: Dict[str, Any] = {}
     if flow_calls:
         fn_counts = collections.Counter(fc["function"] for fc in flow_calls)
         arg_counts = collections.Counter(fc["arg_count"] for fc in flow_calls)
         dominant_fn = fn_counts.most_common(1)[0][0]
-        dominant_argc = arg_counts.most_common(1)[0][0]
         uses_kwargs = any(bool(fc["keyword_names"]) for fc in flow_calls)
+
+        candidate_calls = [fc for fc in flow_calls if fc["function"] == dominant_fn] or list(flow_calls)
+        if "account" in se_avail_vars and len(arg_counts) > 1:
+            acct_non_enum = [
+                fc for fc in candidate_calls if fc.get("passes_account") and not fc.get("uses_enum_loop_var")
+            ]
+            acct_any = [fc for fc in candidate_calls if fc.get("passes_account")]
+            if acct_non_enum:
+                candidate_calls = acct_non_enum
+            elif acct_any:
+                candidate_calls = acct_any
+
+        cand_arg_counts = collections.Counter(fc["arg_count"] for fc in candidate_calls)
+        dominant_argc = cand_arg_counts.most_common(1)[0][0]
         sample_call = next(
-            (fc["call_signature"] for fc in flow_calls if fc["function"] == dominant_fn and fc["arg_count"] == dominant_argc),
-            flow_calls[0]["call_signature"],
+            (fc["call_signature"] for fc in candidate_calls if fc["arg_count"] == dominant_argc),
+            candidate_calls[0]["call_signature"],
         )
+        # 清理内部辅助布尔标记，保持对外 JSON 结构整洁
+        for fc in flow_calls:
+            fc.pop("passes_account", None)
+            fc.pop("uses_enum_loop_var", None)
+
         entry_convention = {
             "dominant_entry_function": dominant_fn,
             "dominant_arg_count": dominant_argc,
             "arg_count_distribution": dict(arg_counts),
             "call_style": "keyword" if uses_kwargs else "positional",
             "sample_dispatch_call": sample_call,
+            "available_context_vars": se_avail_vars,
             "return_protocol": "tristate_none" if has_tristate_none_check else "boolean",
             "has_shop_unique_tag": has_shop_unique_tag,
         }
@@ -1206,7 +1416,7 @@ def _scan_pack_ast_signatures(pack_dir: Path) -> Tuple[Dict[str, List[str]], Lis
     return module_sigs, skipped_nested_packs
 
 
-def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
+def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = None) -> Dict[str, Any]:
     """执行顶层轻量级信鸽工程环境探查。"""
     t0 = time.perf_counter()
     raw_path = Path(raw_xinge_arg).expanduser()
@@ -1347,6 +1557,44 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
                 }
             )
 
+    # 标注兄弟业务流程内联的加签/鉴权参考线索（便于“最多只读 1 个兄弟流程”精准命中含加签实现的兄弟流）
+    local_sign_mod_funcs: Dict[str, Set[str]] = {}
+    has_local_sign_entry = False
+    for tm in reusable_tool_modules:
+        s_fns = {
+            it["name"]
+            for it in (tm.get("public_functions") or [])
+            if it.get("is_sign_entry") or it.get("sign_score", 0) > 0
+        }
+        if s_fns:
+            has_local_sign_entry = True
+            local_sign_mod_funcs[tm["module_import"]] = s_fns
+
+    for bf in business_flows:
+        clues: List[str] = []
+        if bf.get("uses_execjs"):
+            clues.append("execjs")
+        for limp in bf.get("local_imports") or []:
+            parts = limp.split(".")
+            mod_key = parts[0]
+            sym_key = parts[-1] if len(parts) > 1 else ""
+            if mod_key in local_sign_mod_funcs:
+                if sym_key and sym_key in local_sign_mod_funcs[mod_key]:
+                    clues.append(f"{mod_key}.{sym_key}")
+                elif not sym_key:
+                    clues.append(mod_key)
+        for p_helper in bf.get("private_sign_helpers") or []:
+            if p_helper not in clues:
+                clues.append(p_helper)
+        for p_imp in bf.get("pack_imports") or []:
+            low_p = p_imp.lower()
+            if any(k in low_p for k in ("sign", "auth", "h5st", "bogus", "encrypt")):
+                clues.append(p_imp)
+        # 清理内部辅助列表，只保留紧凑的 inline_sign_clues
+        bf.pop("local_imports", None)
+        bf.pop("private_sign_helpers", None)
+        bf["inline_sign_clues"] = clues[:3]
+
     # 读取 _tools.json
     tools_meta: Dict[str, Dict[str, Any]] = {}
     tools_json_path = app_dir / "_tools.json"
@@ -1440,7 +1688,40 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
     dominant_add_col_keys = list(add_col_counter.most_common(1)[0][0]) if add_col_counter else []
     is_blank_new_app = len(business_flows) == 0
     has_base_flow_pack = any(p["pack_id"] == "a8509353705923231744" for p in packs_report)
-    local_debug_preflight = _check_local_debug_preflight(app_dir, inspected_top_modules + inspected_pkg_modules)
+    installed_local_pack_ids = {p["pack_id"] for p in packs_report if p.get("local_dir_present")}
+    missing_core_packs = [
+        pid
+        for pid in ("a8509353705923231744", "a8499646584401379328")
+        if pid not in installed_local_pack_ids
+    ]
+    is_registered_xinge_app = bool(
+        (app_dir.name.isdigit() and len(app_dir.parent.name) == 19 and app_dir.parent.name.isdigit())
+        or (len(app_dir.name) == 19 and app_dir.name.isdigit())
+    )
+    local_js_assets = _scan_local_js_assets(app_dir)
+    local_debug_preflight = _check_local_debug_preflight(
+        app_dir,
+        inspected_top_modules + inspected_pkg_modules,
+        local_js_assets=local_js_assets,
+    )
+    cross_app_sign_assets: List[Dict[str, Any]] = []
+    if not has_local_sign_entry and not local_js_assets:
+        mounted_text = " ".join(
+            k for mp in (start_exec_info.get("mounted_processes") or []) for k in mp.get("expanded_keys", [])
+        )
+        file_names_text = " ".join(p.name for p in top_py_files)
+        target_name_text = target_py.name if target_py else ""
+        primary_hint_corpus = f"{target_name_text} {' '.join(inferred_prefixes)} {file_names_text} {mounted_text}".strip()
+        if not _match_platform_group_indices(primary_hint_corpus):
+            pack_names_text = " ".join(str(p.get("name") or "") for p in packs_report)
+            platform_hint_corpus = f"{app_dir.name} {primary_hint_corpus} {pack_names_text}"
+        else:
+            platform_hint_corpus = primary_hint_corpus
+        cross_app_sign_assets = _discover_cross_app_sign_assets(
+            app_dir=app_dir,
+            platform_corpus=platform_hint_corpus,
+            project_root_arg=project_root,
+        )
     mcp_preflight = _check_chrome_devtools_mcp_preflight()
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 
@@ -1451,6 +1732,8 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
         "elapsed_ms": elapsed_ms,
         "is_blank_new_app": is_blank_new_app,
         "has_base_flow_pack": has_base_flow_pack,
+        "is_registered_xinge_app": is_registered_xinge_app,
+        "missing_core_packs": missing_core_packs,
         "framework_files_present": framework_files_present,
         "pip_requirements": pip_requirements,
         "scaffold_initialized": all(
@@ -1460,6 +1743,8 @@ def probe_xinge_environment(raw_xinge_arg: str) -> Dict[str, Any]:
         "conventions": {
             "dominant_add_col_keys": dominant_add_col_keys,
         },
+        "local_js_assets": local_js_assets,
+        "cross_app_sign_assets": cross_app_sign_assets,
         "local_debug_preflight": local_debug_preflight,
         "mcp_preflight": mcp_preflight,
         "naming_convention": {
@@ -1492,6 +1777,20 @@ def _render_markdown(data: Dict[str, Any]) -> str:
         f"- **框架入口文件**：`{', '.join(data['framework_files_present']) or '无'}`"
         f"（骨架完整度：`{'已初始化' if data['scaffold_initialized'] else '未完整初始化'}`）"
     )
+    if data.get("is_registered_xinge_app") is False:
+        lines.append(
+            "- **[非信鸽注册目录提醒]** 当前路径非信鸽客户端注册的 19 位数字 ID 应用目录（`<19位ID>/<版本号>`）；"
+            "信鸽客户端不会识别或同步手动新建的本地文件夹，全新应用须先在信鸽客户端「新建项目」拿到 19 位目录后再开发。"
+        )
+    missing_packs = data.get("missing_core_packs") or []
+    if missing_packs:
+        pack_labels = ", ".join(
+            f"`{pid}`（{_KNOWN_PUBLIC_PACK_NAMES.get(pid, pid)}）" for pid in missing_packs
+        )
+        lines.append(
+            f"- **[缺失核心基础包提醒]** 本地缺少核心基础指令集：{pack_labels}；"
+            "信鸽新建空白项目默认仅含空 `_tools.json`（`[]`），请先在信鸽客户端安装基础流程/工具指令集，否则单独运行子流程将报 `ModuleNotFoundError`。"
+        )
     if data.get("pip_requirements"):
         lines.append(f"- **额外 Python 依赖声明 (`_lib.py`)**：{', '.join(f'`{r}`' for r in data['pip_requirements'])}")
     lc = data["logging_convention"]
@@ -1537,6 +1836,10 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                     '- **[Codex 审批提示]** 当前 `[mcp_servers.chrome-devtools]` 未设置 `default_tools_approval_mode = "approve"`；'
                     '若无头/自动会话报 `MCP tool call requires approval`，请立即停在只读阶段提示用户在 `~/.codex/config.toml` 的 `[mcp_servers.chrome-devtools]` 下添加 `default_tools_approval_mode = "approve"`，严禁改用其他工具或退化 UI 点击流。'
                 )
+            if mp.get("npx_missing_yes"):
+                lines.append(
+                    '- **[MCP 启动参数提醒]** 当前 `chrome-devtools` 配置调用 `npx` 未传 `"-y"`，包更新时可能弹出交互确认阻塞 stdio 握手，建议在 `args` 的 `"npx"` 后补充 `"-y"`。'
+                )
         else:
             summary_items = mp.get("all_hosts_summary") or []
             if summary_items:
@@ -1563,16 +1866,27 @@ def _render_markdown(data: Dict[str, Any]) -> str:
     )
     ec = se.get("entry_convention") or {}
     if ec:
+        ctx_vars = ec.get("available_context_vars") or []
+        mixed_note = (
+            f"（存量含混合参数个数，`start_execute.py` 可传变量 `{ctx_vars}`；新流程务必包含 `account` 以满足官方 `RP004-F` `execute_tag` 规范）"
+            if len(ec.get("arg_count_distribution") or {}) > 1 and ctx_vars
+            else ""
+        )
         lines.append(
             f"- **当前工程子流程入口契约（动态适配，切勿盲目写死 5 参数）**：主流入口函数 `{ec['dominant_entry_function']}`，"
-            f"传参方式 `{ec['call_style']}`，主流实参数 `{ec['dominant_arg_count']}` 个（分布: `{ec['arg_count_distribution']}`），"
-            f"调度示例：`{ec['sample_dispatch_call']}`"
+            f"传参方式 `{ec['call_style']}`，推荐实参数 `{ec['dominant_arg_count']}` 个（存量分布: `{ec['arg_count_distribution']}`），"
+            f"推荐调度示例：`{ec['sample_dispatch_call']}`{mixed_note}"
         )
     dom_add_col = (data.get("conventions") or {}).get("dominant_add_col_keys") or []
     if dom_add_col:
+        date_col_note = (
+            "；存量 `'日期'` 与规范 `'RPA日期'` 属同义日期列，无论沿用 `'日期'` 或写 `'RPA日期'` 其值均须带前导英文单引号 `\"'\"`"
+            if ("日期" in dom_add_col and "RPA日期" not in dom_add_col)
+            else ""
+        )
         lines.append(
             f"- **主流 Excel 审计列键集 (`add_col`)**：`{dom_add_col}`"
-            "（新增流程须保持同构，严禁擅自把页面筛选条件塞进 `add_col` 污染下游表结构）"
+            f"（新增流程须保持同构，严禁擅自把页面筛选条件塞进 `add_col` 污染下游表结构{date_col_note}）"
         )
     if data["existing_temp_files"]:
         lines.append(
@@ -1595,7 +1909,13 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                 tags.append("未挂载")
             sigs = ", ".join(f"`{s}`" for s in bf["entry_functions"]) or "无标准入口"
             title_part = f" — {bf['docstring_title']}" if bf["docstring_title"] else ""
-            lines.append(f"  - `{bf['filename']}` [{', '.join(tags)}]{title_part} | 入口: {sigs}")
+            clues_list = bf.get("inline_sign_clues") or []
+            clue_part = (
+                f" | **[含加签/鉴权参考: {', '.join(f'`{c}`' for c in clues_list)}]**"
+                if clues_list
+                else ""
+            )
+            lines.append(f"  - `{bf['filename']}` [{', '.join(tags)}]{title_part} | 入口: {sigs}{clue_part}")
     else:
         lines.append("- **业务子流程清单**：当前目录暂无既有业务子流程 `.py`（全新空白应用）。")
         lines.append(
@@ -1620,6 +1940,11 @@ def _render_markdown(data: Dict[str, Any]) -> str:
     lines.append("")
 
     lines.append("## 3. 本地可复用工具与加签模块（优先直接 `import` 复用，严禁重复造 `*_utils.py`）")
+    if data.get("local_js_assets"):
+        js_str = ", ".join(f"`{j}`" for j in data["local_js_assets"])
+        lines.append(
+            f"- **当前应用既有本地 `.js` 加签/脚本资产**：{js_str}（同应用已就绪，优先复用；严禁重复拷贝或直接读取大体积混淆 `.js` 源码）"
+        )
     if not data.get("reusable_tool_modules"):
         lines.append("- 当前工程顶层无独立本地工具/加签模块（请优先使用下方顶层 `a*` 公共指令集与 `zbot` 原生 API）。")
     else:
@@ -1649,6 +1974,17 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                         lines.append(f"  - `{cls_item['signature']}`{doc_part}")
             else:
                 lines.append("  - （常量/内部封装模块，无顶层公开函数）")
+    if data.get("cross_app_sign_assets"):
+        lines.append(
+            "- **本机其他信鸽应用可参考的同平台加签兜底资产**（当前应用尚无加签模块；新建流程请先走 `R0/R6/R5` 浏览器免依赖方案，**仅当 `R0/R6/R5` 均不可用、准备留 `# TODO` 前**，才按需用系统复制命令把对应 `*_sign.py` 与 `.js` 原样拷入当前应用复用并核对 `_lib.py`，**严禁读取大体积混淆 `.js`**）："
+        )
+        for ca in data["cross_app_sign_assets"]:
+            parts_desc: List[str] = []
+            if ca["sign_py_files"]:
+                parts_desc.append("Python 加签: " + ", ".join(f"`{p}`" for p in ca["sign_py_files"]))
+            if ca["js_assets"]:
+                parts_desc.append("JS 资产: " + ", ".join(f"`{j}`" for j in ca["js_assets"]))
+            lines.append(f"  - [{ca['platform_label']}] 源目录 `{ca['app_dir']}` → {' | '.join(parts_desc)}")
     lines.append("")
 
     lines.append("## 4. `start_execute.py` 调度挂载现状（默认增量接通目标，只增不改存量块）")
@@ -1710,18 +2046,186 @@ def _render_markdown(data: Dict[str, Any]) -> str:
 
 _PLATFORM_SYNONYMS: List[Tuple[str, ...]] = [
     ("小红书", "xhs", "xiaohongshu", "千帆", "蒲公英", "聚光"),
-    ("抖音", "抖店", "飞鸽", "罗盘", "千川", "dy", "douyin", "fxg", "compass"),
-    ("淘宝", "天猫", "淘系", "生意参谋", "万相台", "品销宝", "tb", "taobao", "tmall", "sycm", "wxt"),
+    ("抖音", "抖店", "飞鸽", "罗盘", "千川", "巨量", "dy", "douyin", "fxg", "compass", "qianchuan"),
+    ("淘宝", "天猫", "淘系", "生意参谋", "万相台", "品销宝", "tb", "taobao", "tmall", "sycm", "wxt", "wanxiangtai"),
     ("快手", "快手小店", "磁力", "ks", "kuaishou"),
     ("拼多多", "多多", "pdd", "pinduoduo"),
     ("京东", "京准通", "商智", "jd", "jzt"),
     ("聚水潭", "jst", "jushuitan"),
-    ("得物", "dw", "dewu"),
+    ("得物", "dw", "dewu", "stark"),
     ("唯品会", "vip", "vph"),
     ("有赞", "yz", "youzan"),
-    ("微信", "视频号", "微信小店", "wx", "sph"),
+    ("微信", "视频号", "微信小店", "wx", "sph", "wechat"),
     ("天猫超市", "天超", "tmcs"),
 ]
+
+
+def _match_platform_group_indices(text: str) -> Set[int]:
+    """根据文件名/前缀/流程 KEY/平台包名匹配所属平台同义词组下标。"""
+    low = text.lower()
+    matched: Set[int] = set()
+    for idx, group in enumerate(_PLATFORM_SYNONYMS):
+        for term in group:
+            tl = term.lower()
+            if tl.isascii():
+                if re.search(rf"(?:^|[^a-z0-9]){re.escape(tl)}(?:$|[^a-z0-9])", low):
+                    matched.add(idx)
+                    break
+            else:
+                if tl in low:
+                    matched.add(idx)
+                    break
+    return matched
+
+
+def _discover_cross_app_sign_assets(
+    app_dir: Path,
+    platform_corpus: str,
+    project_root_arg: Optional[str] = None,
+    limit: int = 3,
+) -> List[Dict[str, Any]]:
+    """当目标应用自身无加签模块与 `.js` 时，毫秒级轻扫本机 `Xinge/project` 其他应用的同平台现成加签资产（零业务源码读取）。"""
+    proj_root: Optional[Path] = None
+    if project_root_arg and project_root_arg.strip():
+        cand = Path(project_root_arg).expanduser().resolve()
+        if (cand / "project").is_dir():
+            cand = cand / "project"
+        if cand.is_dir():
+            proj_root = cand
+    elif app_dir.name.isdigit() and app_dir.parent.parent.is_dir():
+        proj_root = app_dir.parent.parent.resolve()
+    else:
+        try:
+            proj_root = _resolve_xinge_project_root(None)
+        except Exception:
+            proj_root = None
+
+    if proj_root is None or not proj_root.is_dir():
+        return []
+
+    target_groups = _match_platform_group_indices(platform_corpus)
+    resolved_cur = app_dir.resolve()
+    candidates: List[Tuple[Tuple[int, int, int, int], Tuple[Tuple[str, ...], Tuple[str, ...]], Dict[str, Any]]] = []
+
+    try:
+        proj_entries = sorted(os.scandir(proj_root), key=lambda e: e.name)
+    except OSError:
+        return []
+
+    for ent in proj_entries:
+        if not ent.is_dir(follow_symlinks=False):
+            continue
+        pdir = Path(ent.path)
+        ver_dirs: List[Tuple[int, Path]] = []
+        try:
+            with os.scandir(pdir) as vit:
+                for vent in vit:
+                    if vent.is_dir(follow_symlinks=False) and vent.name.isdigit():
+                        ver_dirs.append((int(vent.name), Path(vent.path)))
+        except OSError:
+            continue
+        if not ver_dirs:
+            continue
+        ver_dirs.sort(key=lambda x: x[0], reverse=True)
+        latest_ver, latest_dir = ver_dirs[0]
+        if latest_dir.resolve() == resolved_cur:
+            continue
+        # 跳过公共指令集源码工程（本身通过 a<ID> 指令集引入）
+        if (latest_dir / "_config.json").is_file() and not (latest_dir / "start_execute.py").is_file():
+            continue
+
+        top_py_names: List[str] = []
+        sign_py_files: List[str] = []
+        try:
+            with os.scandir(latest_dir) as fit:
+                for fent in sorted(fit, key=lambda e: e.name):
+                    if not fent.is_file() or not fent.name.endswith(".py") or fent.name in _FRAMEWORK_PY_FILES:
+                        continue
+                    if "(" in fent.name or fent.name.endswith("_temp.py"):
+                        continue
+                    top_py_names.append(fent.name)
+                    stem = fent.name[:-3]
+                    if _is_sign_symbol(stem):
+                        sign_py_files.append(fent.name)
+        except OSError:
+            continue
+
+        raw_js = _scan_local_js_assets(latest_dir)
+        js_assets = [
+            j for j in raw_js
+            if "(" not in j and any(k in Path(j).name.lower() for k in _JS_SIGN_ASSET_KWS)
+        ]
+        if not sign_py_files and not js_assets:
+            continue
+
+        # 优先按应用自身的代码文件名与加签资产路径识别平台，避免未使用的冗余 _tools.json 平台包串台（如小红书工程误挂抖音包）
+        code_corpus = f"{' '.join(top_py_names)} {' '.join(js_assets)}"
+        app_groups = _match_platform_group_indices(code_corpus)
+        if not app_groups:
+            tjson = latest_dir / "_tools.json"
+            if tjson.is_file():
+                try:
+                    tdata = _read_json(tjson)
+                    if isinstance(tdata, list):
+                        pack_names = [str(it["name"]) for it in tdata if isinstance(it, dict) and it.get("name")]
+                        app_groups = _match_platform_group_indices(" ".join(pack_names))
+                except Exception:
+                    pass
+
+        if target_groups:
+            overlap = target_groups & app_groups
+            if not overlap:
+                continue
+            # 过滤明确带有其他平台前缀的跨平台加签文件
+            sign_py_files = [
+                sf for sf in sign_py_files
+                if not _match_platform_group_indices(sf) or (_match_platform_group_indices(sf) & target_groups)
+            ]
+            js_assets = [
+                jf for jf in js_assets
+                if not _match_platform_group_indices(jf) or (_match_platform_group_indices(jf) & target_groups)
+            ]
+            if not sign_py_files and not js_assets:
+                continue
+            grp_idx = sorted(overlap)[0]
+        else:
+            grp_idx = sorted(app_groups)[0] if app_groups else -1
+
+        plat_label = _PLATFORM_SYNONYMS[grp_idx][0] if grp_idx >= 0 else "通用"
+        # 每个平台组优先只保留排名最高的 1 个权威成熟应用（避免多个测试副本重复列出）
+        dedup_fp = (plat_label,) if grp_idx >= 0 else (tuple(sign_py_files), tuple(sorted(Path(j).name.lower() for j in js_assets)))
+        rank_key = (
+            1 if (sign_py_files and js_assets) else 0,
+            1 if sign_py_files else 0,
+            latest_ver,
+            len(top_py_names),
+        )
+        candidates.append(
+            (
+                rank_key,
+                dedup_fp,
+                {
+                    "platform_label": plat_label,
+                    "project_id": ent.name,
+                    "version": str(latest_ver),
+                    "app_dir": str(latest_dir),
+                    "sign_py_files": sign_py_files,
+                    "js_assets": js_assets,
+                },
+            )
+        )
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    seen_fps: Set[Tuple[Any, ...]] = set()
+    deduped: List[Dict[str, Any]] = []
+    for _, fp, info in candidates:
+        if fp in seen_fps:
+            continue
+        seen_fps.add(fp)
+        deduped.append(info)
+        if len(deduped) >= max(1, limit):
+            break
+    return deduped
 
 _RE_CURR_PROCESS = re.compile(r"curr_process\s*=\s*['\"]([^'\"]+)['\"]")
 _RE_FLOW_CALL_QUICK = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\.(start|collect|[a-zA-Z_][a-zA-Z0-9_]*)\s*\(")

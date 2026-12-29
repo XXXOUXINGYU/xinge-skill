@@ -139,16 +139,16 @@ def start(start_date, end_date, account, shop_name, flow_name):
     return _zd_flow_result
 
 
-### 测试（信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError；提交前保持全注释）
+### 测试（提交前保持全注释；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格防 IndentationError）
+### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释即可直跑，零改业务正文）：
 #import datetime
 #import global_data
 #global_data.config(['main.py'])
-### 模式 A（免后台 param 仅测下载与补列，无需注释上方业务正文里的 data_storage/save_msg）：
 #GLV_Z.update({'_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
 #save_msg = lambda *a, **kw: True
-### 模式 B（有后台 BASE65 调试参数，测完整幂等与入库时注释上方两行并启用下方两行）：
-#from a8509353705923231744.param_module import paramItal
-#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
 #_d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 #_ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-网页UI自动化导出')
 #GLV_LOG.p().info(f'单文件调试结果: {_ok}')
+### 模式 B（有后台 BASE65 调试参数测完整幂等与入库：将上方 GLV_Z.update 与 save_msg 两行替换为下方两行即可）：
+#from a8509353705923231744.param_module import paramItal
+#paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>')
