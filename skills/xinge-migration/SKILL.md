@@ -32,8 +32,8 @@ description: >-
 
 ### 红线 2：无歧义直出并接通，仅高风险/歧义时条件确认（零废话停顿）
 
-1. **默认零停顿直出并安全增量接通**：源/目标定位齐备、目标正式 `.py` 尚不存在且无业务歧义时，直接完成只读解包与环境探测 → 生成正式模块 `.py` → 单文件 AST 自检清零 → 安全增量接通 `start_execute.py`（只增不改存量块）→ 全工程 AST 联调校验 → 输出三段式交付卡片。
-2. **仅以下 3 类场景停留在只读阶段，输出【第五节 · 模板 B】确认 1 次**：① 覆写已有正式 `.py`；② 空白新应用需初始化骨架；③ 中文子流程名多候选、原影刀存在明显错漏/口径分歧，或用户要求先看方案 / 开启 `/plan`。
+1. **默认零停顿一气呵成直出（含空白新应用自动补齐骨架）**：源/目标定位齐备、目标正式 `.py` 尚不存在且无业务歧义时，直接完成只读解包与环境探测 → 空白目录缺 `main.py`/`global_data.py`/`start_execute.py` 时自动基于 `templates/app_scaffold/` 补齐缺失骨架（绝不覆盖已有文件）→ 生成正式模块 `.py` → 单文件 AST 自检清零 → 安全增量接通 `start_execute.py` → 全工程 AST 联调校验 → 输出三段式交付卡片。**严禁因“空白目录是否初始化骨架”或“缺少基础指令集”中途暂停询问**（基础包由信鸽客户端云端安装，仅在最终交付卡片第 ② 段提醒即可）。
+2. **仅以下 2 类高风险/真歧义场景停留在只读阶段，输出【第五节 · 模板 B】确认 1 次**：① 覆写已有正式 `.py`；② 中文子流程名多候选、原影刀存在明显错漏/口径分歧，或用户显式要求先看方案 / 开启 `/plan`。
 
 ### 红线 3：`start_execute.py` 只增不改安全接通、禁碰 `a<19位数字>` 公共包、禁擅建 `*_utils.py`
 
@@ -63,7 +63,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
 | `<CORE_DIR>/templates/flow_http_export.py.tpl` | **空白新应用（`is_blank_new_app: true`）HTTP 文件导出时强制必读**：唯一真相源单函数黄金骨架 |
 | `<CORE_DIR>/templates/flow_json_to_excel.py.tpl` | **空白新应用且 API JSON 拉取写表（全司 24% 主力原型，如 `06LIST转数组` + 写 Excel）时强制必读**：`LIST_dic_list` + `openpyxl` 全文本写盘黄金骨架 |
 | `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | **空白新应用且纯 UI 交互时强制必读**：单函数 `zbot.zweb` (`XPATH`/`ZPATH`) 交互导出模板 |
-| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 空白目录缺 `global_data.py`/`start_execute.py` 且经模板 B 确认初始化骨架时读取 |
+| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 空白目录缺 `main.py`/`global_data.py`/`start_execute.py` 时自动读取并补齐缺失骨架（无需确认） |
 
 ---
 
@@ -72,7 +72,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
 - **Step 1 · 入参门禁**：核对「源影刀定位」+「目标信鸽定位」，缺项立即输出【模板 A】并终止。
 - **Step 2 · 只读解包与目标环境探测**：
   1. 并行运行 `locate_and_extract_yingdao.py`（带 `--dump-payloads "<临时目录>"`）与 `inspect_xinge_env.py --xinge "<目标路径>"`（`--name` 模糊命中多候选时列出请用户确认）。
-  2. **【空白新应用黄金骨架对齐】**：若 `is_blank_new_app: true`，**按业务形态读取对应模板**（`flow_http_export.py.tpl` / `flow_json_to_excel.py.tpl` / `flow_ui_automation.py.tpl`），**对齐其外层单函数骨架、地道变量名（`_zd_flow_result` / `zd_directory` / `tem_date` / `execute_tag` / `zd_file_name` / `add_col`）与紧贴 `#` 双模式免 `param` 测试桩；内部取数、拼表与循环形态完全按源影刀真实逻辑灵活编写（勿生搬硬套分页或多余转换）**；若同时缺骨架或基础包 `a8509353705923231744`，经 Step 3 模板 B 询问初始化。
+  2. **【空白新应用黄金骨架对齐与自动初始化】**：若 `is_blank_new_app: true`，**按业务形态读取对应模板**（`flow_http_export.py.tpl` / `flow_json_to_excel.py.tpl` / `flow_ui_automation.py.tpl`），**对齐其外层单函数骨架、地道变量名（`_zd_flow_result` / `zd_directory` / `tem_date` / `execute_tag` / `zd_file_name` / `add_col`）与紧贴 `#` 双模式免 `param` 测试桩；内部取数、拼表与循环形态完全按源影刀真实逻辑灵活编写（勿生搬硬套分页或多余转换）**；若缺 `main.py`/`global_data.py`/`start_execute.py`，直接自动基于 `templates/app_scaffold/` 补齐（绝不覆盖已有文件，无需暂停询问）；若缺 `a8509353705923231744` 基础包，照常落盘所有代码并仅在最终交付卡片第 ② 段提醒用户在客户端安装。
   3. 分段读取源 `processN.py`、脚本追踪出的被调 `processM.py` / `moduleN.py` / `magic_activities/*.py` 与 `references/` 手册（同目录兄弟流最多只读 1 个，禁翻 `a*` 公共包源码）。
 - **Step 3 · 条件确认闸门**：无红线 2 高风险/歧义直接跳过进入 Step 4；命中则输出【模板 B】等待确认 1 次。
 - **Step 4 · 单函数顺序直写生成（v3.0 纵道原生风格，细则见 `xinge-conventions.md` 与 `yingdao-to-xinge-mapping.md`）**：
@@ -107,10 +107,10 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
 ### 模板 B：条件确认单模板（仅命中红线 2 高风险/歧义条件时输出）
 
 ```markdown
-### 迁移前确认（命中：<覆写已有正式文件 / 需独立迁出共享加签模块或初始化空白骨架 / 存在歧义需拍板>）
+### 迁移前确认（命中：<覆写已有正式文件 / 存在多候选或口径分歧需拍板>）
 
 - **路径映射**：`<源影刀 processN.py 完整路径（原中文流程名）>` → `<目标信鸽落盘完整路径>`
-- **待确认事项**：<1~2 行明确列出需拍板的点，例如：是否覆写已有正式 `.py` / 是否独立迁出百行加签模块或初始化应用骨架 / 多个候选流程择一>
+- **待确认事项**：<1~2 行明确列出需拍板的点，例如：是否覆写已有正式 `.py` / 多个候选流程择一 / 源影刀错漏口径拍板>
 - **拟迁移概要**（单 `start()` 从上至下直写）：
   1. <入口与会话：对齐目标工程 N 参数签名，复用已登录页凭证或本地既有工具模块，创建下载目录>
   2. <循环、拍平与下载：幂等校验、单次辅助流拍平内联、下载落盘、补列入库与回写 save_msg>

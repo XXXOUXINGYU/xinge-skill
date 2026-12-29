@@ -168,6 +168,16 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
                     txt,
                     f"{p.relative_to(REPO_ROOT)} 仍残留将隔离域 httpthissend 误称为页面主世界 XHR 的描述",
                 )
+                self.assertNotIn(
+                    "询问是否一并初始化四层骨架",
+                    txt,
+                    f"{p.relative_to(REPO_ROOT)} 不应要求空白新应用暂停询问骨架初始化",
+                )
+                self.assertNotIn(
+                    "经模板 B 确认初始化",
+                    txt,
+                    f"{p.relative_to(REPO_ROOT)} 不应要求空白新应用经模板 B 确认初始化",
+                )
 
 
 if __name__ == "__main__":

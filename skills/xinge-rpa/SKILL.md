@@ -38,8 +38,8 @@ user-invocable: false
 
 ### 红线 2：无歧义直出并接通，仅高风险/歧义时条件确认
 
-- `/xinge-migration` 与 `/xinge-create` 在最小入参齐备、目标正式 `.py` 不存在且无歧义时，**零停顿直出正式模块 → `--mode file` 清零 → 安全增量接通 `start_execute.py`（只增不改存量块）→ `--mode project` 联调校验 → 输出三段式交付卡片**。
-- 仅 ① 覆写已有正式文件、② 空白目录初始化骨架或独立迁出百行以上共享加签模块、③ 多候选/口径分歧或用户要求先看方案时，输出【模板 B】确认 1 次。
+- `/xinge-migration` 与 `/xinge-create` 在最小入参齐备、目标正式 `.py` 不存在且无歧义时，**零停顿一气呵成直出（空白目录缺 `main.py`/`global_data.py`/`start_execute.py` 直接自动补齐骨架，绝不覆盖已有文件，严禁中途询问初始化骨架或基础包；抓包遇懒加载组件须自动滚动/操作抓全）→ 正式模块生成 → `--mode file` 清零 → 安全增量接通 `start_execute.py` → `--mode project` 联调校验 → 输出三段式交付卡片**。
+- 仅 ① 覆写已有正式文件、② 多候选/互斥入口/口径分歧或用户显式要求先看方案时，输出【模板 B】确认 1 次。
 
 ### 红线 3：抓接口唯一锁定 `chrome-devtools` MCP & `R0/R6/R5/R1` 四级去 `# TODO` 破局阶梯
 
@@ -74,7 +74,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 | `templates/flow_http_export.py.tpl` | **空白新应用（`is_blank_new_app: true`）HTTP 文件导出强制必读**：唯一真相源单函数黄金骨架 |
 | `templates/flow_json_to_excel.py.tpl` | **空白新应用且 API JSON 拉取写表强制必读**：`LIST_dic_list` + `openpyxl` 全文本写盘黄金骨架 |
 | `templates/flow_ui_automation.py.tpl` | **空白新应用且纯 UI 交互时强制必读**：单函数 `zbot.zweb` 交互导出模板 |
-| `templates/app_scaffold/*.tpl` | 显式初始化骨架或空白目录经确认初始化时读取 |
+| `templates/app_scaffold/*.tpl` | 空白目录缺 `main.py`/`global_data.py`/`start_execute.py` 时自动读取补齐缺失骨架（无需确认） |
 
 ---
 
@@ -99,7 +99,7 @@ python "<SKILL_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<信
 - **检查缺参**：追问目标信鸽路径（应用目录或 `.py`）。
 
 ### 模板 B：条件确认单模板（仅命中红线 2 高风险/歧义时输出）
-列出 **路径映射**、**待确认事项**（覆写/初始化骨架或独立迁出加签模块/歧义拍板）与 **2~3 行单 `start()` 拟执行概要**，提示用户回复**确认**后一次性落盘、增量接通 `start_execute.py` 并完成双模自检。
+列出 **路径映射**、**待确认事项**（覆写已有正式文件 / 多候选或口径歧义拍板）与 **2~3 行单 `start()` 拟执行概要**，提示用户回复**确认**后一次性落盘、增量接通 `start_execute.py` 并完成双模自检。
 
 ### 模板 C：紧凑三段式交付卡片模板
 - **① 落盘路径与 `start_execute.py` 接通摘要**：正式模块路径（`--mode file` `0 ERROR, 0 WARN`）、`start_execute.py` 增量挂载行号与 `curr_process`（`--mode project` 通过）、自动加固摘要与 `# TODO`（若有，标明行号及已排除层级）。

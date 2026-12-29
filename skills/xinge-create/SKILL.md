@@ -32,8 +32,8 @@ description: >-
 
 ### 红线 2：无歧义直出并接通，仅高风险/歧义时条件确认（零废话停顿）
 
-1. **默认零停顿直出并安全增量接通**：最小入参齐备、目标正式 `.py` 尚不存在且无业务歧义时，直接完成探测/抓包 → 生成正式模块 `.py` → 单文件 AST 自检清零 → 安全增量接通 `start_execute.py`（只增不改存量块）→ 全工程 AST 联调校验 → 输出三段式交付卡片。
-2. **仅以下 3 类场景停留在只读阶段，输出【第五节 · 模板 B】确认 1 次**：① 覆写已有正式 `.py`；② 目标为空白新应用需询问是否一并初始化四层骨架；③ 页面存在互斥导出入口/口径分歧，或用户要求先看方案 / 开启 `/plan`。
+1. **默认零停顿一气呵成直出（含空白新应用自动补齐骨架）**：最小入参齐备、目标正式 `.py` 尚不存在且无业务歧义时，直接完成探测与完整抓包 → 空白目录缺 `main.py`/`global_data.py`/`start_execute.py` 时自动基于 `templates/app_scaffold/` 补齐缺失骨架（绝不覆盖已有文件）→ 生成正式模块 `.py` → 单文件 AST 自检清零 → 安全增量接通 `start_execute.py` → 全工程 AST 联调校验 → 输出三段式交付卡片。**严禁因“空白目录是否初始化骨架”或“缺少基础指令集”中途停下向用户确认**（基础包由信鸽客户端云端安装，仅在最终交付卡片第 ② 段一句话提醒即可）；**更严禁未抓到目标组件真实请求（如还需滚动页面/切换 Tab 触发加载）就中途停车交半成品**！
+2. **仅以下 2 类高风险/真歧义场景停留在只读阶段，输出【第五节 · 模板 B】确认 1 次**：① 覆写已有正式 `.py`；② 页面存在互斥导出入口/口径分歧，或用户显式要求先看方案 / 开启 `/plan`。
 
 ### 红线 3：接口抓取唯一锁定 `chrome-devtools` MCP & `R0/R6/R5/R1` 四级去 `# TODO` 破局阶梯
 
@@ -54,7 +54,7 @@ description: >-
 
 1. **安全增量接通 `start_execute.py`**：目标存在 `start_execute.py` 且用户未要求暂不挂载时，通过 `--mode file` 后定点读顶部 `import` 与末尾 1 个调度块，**100% 沿用真实变量名、分隔线与实参签名**，只增不改存量块，并跑 `--mode project` 联调校验。
 2. **目录洁净红线**：严禁触碰 `a<19位数字>` 目录及导入 `a<数字>.a<数字>.*`；严禁擅建 `*_utils.py`、`tests/` 离线单测或遗留 `tmp*` 临时目录（离线验证一律在系统临时目录进行并清理）。
-3. **落盘与骨架边界**：默认直出正式模块 `<前缀>_<英文语义>.py`（仅显式声明暂不挂载时加 `_create_temp.py`）；仅用户显式要求或空白目录经模板 B 确认同意时，才基于 `templates/app_scaffold/` 初始化四层骨架（绝不覆盖既有文件）。
+3. **落盘与骨架边界**：默认直出正式模块 `<前缀>_<英文语义>.py`（仅显式声明暂不挂载时加 `_create_temp.py`）；目标目录缺少 `main.py`/`global_data.py`/`start_execute.py` 时**直接自动基于 `templates/app_scaffold/` 补齐缺失骨架（绝不覆盖已有文件，无需询问确认）**。
 
 ---
 
@@ -75,7 +75,7 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
 | `<CORE_DIR>/templates/flow_http_export.py.tpl` | **空白新应用（`is_blank_new_app: true`）HTTP 文件导出时强制必读**：唯一真相源单函数黄金骨架 |
 | `<CORE_DIR>/templates/flow_json_to_excel.py.tpl` | **空白新应用且 API JSON 拉取转 Excel（数据看板/分页明细）时强制必读**：`LIST_dic_list` + `openpyxl` 全文本写盘黄金骨架 |
 | `<CORE_DIR>/templates/flow_ui_automation.py.tpl` | **空白新应用且纯 UI 交互时强制必读**：单函数 `zbot.zweb` (`XPATH`/`ZPATH`) 交互导出模板 |
-| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 显式初始化应用框架，或空白目录经模板 B 确认初始化时读取 |
+| `<CORE_DIR>/templates/app_scaffold/*.tpl` | 空白目录缺 `main.py`/`global_data.py`/`start_execute.py` 时自动读取并补齐缺失骨架（无需确认） |
 
 ---
 
@@ -84,8 +84,8 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
 - **Step 1 · 入参门禁**：核对「目标信鸽定位」+「页面/需求或实现依据」，缺项立即输出【模板 A】并终止。
 - **Step 2 · 只读环境探测与需求采集**：
   1. 运行 `inspect_xinge_env.py --xinge "<目标路径>"` 获取既有前缀、实际入口签名、主流日志风格、已装 `a*` 包与本地工具/加签模块（若提示非信鸽 19 位注册目录或缺少 `a8509353705923231744` 核心基础包，须在交付卡片中明确提醒先在信鸽客户端新建空项目/安装基础指令集）。
-     - **【空白新应用黄金骨架对齐】**：若 `is_blank_new_app: true`，**按业务形态读取对应模板**（`flow_http_export.py.tpl` / `flow_json_to_excel.py.tpl` / `flow_ui_automation.py.tpl`），**对齐其外层单函数骨架、地道变量名（`_zd_flow_result` / `zd_directory` / `tem_date` / `execute_tag` / `zd_file_name` / `add_col`）与模式 A 连续成块的紧贴 `#` 测试桩；内部取数、拼表与循环形态完全按真实接口灵活编写（勿生搬硬套分页或多余转换）**；若同时缺 `global_data.py`/`start_execute.py` 或基础包 `a8509353705923231744`，经 Step 3 模板 B 询问初始化。
-  2. 按依据采集契约：**分支 A（`chrome-devtools` 抓包）**读 `browser-capture-workflow.md`，未装/连不上/被拦截立即停在只读阶段用红线 3 精确 1~2 句回报，成功接管后真实操作 UI 触发查询与导出，遇加签走 `R0/R6/R5/R1` 四级破局；**分支 B（参考兄弟流/给定报文）**对齐签名并清除写死时间戳与租户 ID；**分支 C（纯网页 UI 点击）**仅用户明确要求或客观无导出接口且经确认时允许，严禁因抓包受阻擅自降级。
+     - **【空白新应用黄金骨架对齐与自动初始化】**：若 `is_blank_new_app: true`，**按业务形态读取对应模板**（`flow_http_export.py.tpl` / `flow_json_to_excel.py.tpl` / `flow_ui_automation.py.tpl`），**对齐其外层单函数骨架、地道变量名（`_zd_flow_result` / `zd_directory` / `tem_date` / `execute_tag` / `zd_file_name` / `add_col`）与模式 A 连续成块的紧贴 `#` 测试桩；内部取数、拼表与循环形态完全按真实接口灵活编写（勿生搬硬套分页或多余转换）**；若缺 `main.py`/`global_data.py`/`start_execute.py`，直接自动基于 `templates/app_scaffold/` 补齐（绝不覆盖已有文件，无需暂停询问）；若缺 `a8509353705923231744` 基础包，照常落盘所有代码并仅在最终交付卡片第 ② 段提醒用户在客户端安装。
+  2. 按依据采集契约：**分支 A（`chrome-devtools` 抓包）**读 `browser-capture-workflow.md`，未装/连不上/被拦截立即停在只读阶段用红线 3 精确 1~2 句回报，成功接管后真实操作 UI（含滚动页面/切换 Tab/点刷新触发懒加载组件，**未抓全目标组件真实请求前严禁中途停车交半成品**）触发查询与导出，遇加签走 `R0/R6/R5/R1` 四级破局；**分支 B（参考兄弟流/给定报文）**对齐签名并清除写死时间戳与租户 ID；**分支 C（纯网页 UI 点击）**仅用户明确要求或客观无导出接口且经确认时允许，严禁因抓包受阻擅自降级。
 - **Step 3 · 条件确认闸门**：无红线 2 高风险/歧义直接跳过进入 Step 4；命中则输出【模板 B】等待确认 1 次。
 - **Step 4 · 单函数顺序直写生成（v3.0 纵道原生风格，细则见 `xinge-conventions.md` §3~§5）**：
   1. **去模型口音 & 原生减法**：禁 `from __future__ import annotations`、`typing`、类型注解、冗余 `class`、嵌套 `def` 闭包、`if __name__ == '__main__':`、开头网关式入参体检、`zipfile` 验 `.xlsx`、`NamedTemporaryFile`、密集 `isinstance(..., bool)`、过度 `try...except` 与裸 `except: pass`（`PY002`）；导出不依赖前置查询时不硬塞 `list` 查询；顶层极简（仅实际用到 `import` 防 `MT002`、`web = zweb()` 与可选 `FLOW_NAME`）；`<250` 行单函数按 `# 1.`~`# 6.` 顺序直写，失败直抛带 `[阶段名]` 与 `[:200]` 截断的 `ValueError`。
@@ -116,10 +116,10 @@ python "<CORE_DIR>/scripts/validate_xinge_flow.py" --mode project --xinge "<目�
 ### 模板 B：条件确认单模板（仅命中红线 2 高风险/歧义条件时输出）
 
 ```markdown
-### 开发前确认（命中：<覆写已有正式文件 / 空白目录是否初始化应用骨架 / 存在口径分歧需拍板>）
+### 开发前确认（命中：<覆写已有正式文件 / 存在互斥入口或口径分歧需拍板>）
 
 - **路径映射**：`<实现依据简述（如 chrome-devtools 真实抓包 / 参考兄弟流程 / 接口报文）>` → `<目标信鸽落盘完整路径>`
-- **待确认事项**：<1~2 行明确列出需拍板的点，例如：是否覆写已有正式 `.py` / 是否一并初始化四层应用骨架 / 导出入口或日期口径择一>
+- **待确认事项**：<1~2 行明确列出需拍板的点，例如：是否覆写已有正式 `.py` / 导出入口或日期口径择一>
 - **拟开发概要**（单 `start()` 从上至下直写）：
   1. <入口与会话：对齐目标工程 N 参数签名，复用已登录页凭证或本地既有工具模块，创建标准下载目录>
   2. <循环、下载与入库：按粒度循环幂等校验、发起下载落盘（无现成加签留空 `# TODO`）、补列入库与回写 save_msg>

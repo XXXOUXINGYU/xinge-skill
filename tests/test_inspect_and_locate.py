@@ -40,6 +40,8 @@ class TestInspectXingeEnv(unittest.TestCase):
         md = ixe._render_markdown(report)
         self.assertIn("[非信鸽注册目录提醒]", md)
         self.assertIn("[缺失核心基础包提醒]", md)
+        self.assertIn("严禁因此中途暂停或询问用户确认", md)
+        self.assertNotIn("请触发条件确认单询问用户", md)
 
         # 模拟信鸽客户端已注册 19 位 ID 目录且已安装两套基础包目录
         reg_dir = self.root / "8826148399400681472" / "1"

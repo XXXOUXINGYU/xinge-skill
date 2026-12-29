@@ -1919,23 +1919,23 @@ def _render_markdown(data: Dict[str, Any]) -> str:
     else:
         lines.append("- **业务子流程清单**：当前目录暂无既有业务子流程 `.py`（全新空白应用）。")
         lines.append(
-            "- **[空白新应用强制风格引导]**：当前工程无任何既有兄弟子流程代码可参考！生成代码前**必须强制读取** "
-            "`<CORE_DIR>/templates/flow_http_export.py.tpl`（或 `flow_ui_automation.py.tpl`）并严格复刻 `SKILL.md` 内嵌的"
-            "「信鸽标准单函数黄金代码骨架」（默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`，"
-            "顶层仅 `web = zweb()`，地道变量名 `_zd_flow_result`/`zd_directory`/`execute_tag`/`zd_file_name`），"
-            "严禁按通用 Python 习惯拆分 `_xxx` 私有函数或抽离顶层全局常量！"
+            "- **[空白新应用骨架对齐引导]**：当前工程无任何既有兄弟子流程代码可参考！生成代码前请按业务形态读取 "
+            "`<CORE_DIR>/templates/flow_http_export.py.tpl` / `flow_json_to_excel.py.tpl` / `flow_ui_automation.py.tpl`，"
+            "对齐外层单函数骨架（默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`，"
+            "顶层仅 `web = zweb()`，地道变量名 `_zd_flow_result`/`zd_directory`/`execute_tag`/`zd_file_name` 与模式 A 连续 8 行调试桩），"
+            "内部取数、拼表与循环形态完全按真实接口灵活编写（勿生搬硬套分页或冗余转换）！"
         )
         missing_fw = [f for f in ("main.py", "global_data.py", "start_execute.py") if f not in data["framework_files_present"]]
         if missing_fw or not data.get("has_base_flow_pack"):
             fw_hint = f"缺少框架文件 `{', '.join(missing_fw)}`" if missing_fw else "框架入口已就绪"
             pack_hint = (
-                "未检测到纵道基础流程指令集 `a8509353705923231744`"
+                "未检测到纵道基础流程指令集 `a8509353705923231744`（该包只能由信鸽客户端云端安装，Agent 不可自建或中途询问安装，仅在最终交付卡片第 ② 段提醒用户安装）"
                 if not data.get("has_base_flow_pack")
                 else "已检测到基础流程指令集"
             )
             lines.append(
-                f"- **[空白新应用骨架与指令集提醒]**：检测到当前目录{fw_hint}，且{pack_hint}。"
-                "请触发条件确认单询问用户：是否需要基于 `<CORE_DIR>/templates/app_scaffold/` 一并初始化四层应用入口骨架，并提醒在信鸽 IDE 引入基础流程指令集。"
+                f"- **[空白新应用自动初始化指引]**：检测到当前目录{fw_hint}，且{pack_hint}。"
+                "**严禁因此中途暂停或询问用户确认**：请直接基于 `<CORE_DIR>/templates/app_scaffold/` 自动补齐缺失的四层入口文件（绝不覆盖已有文件）并挂载新业务子流程，一气呵成交付！"
             )
     lines.append("")
 
