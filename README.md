@@ -30,6 +30,11 @@
 3. 执行以下命令自检，确认 Python 3.8+ 环境、入口与模板均验证通过后告知安装路径：
    python -B "<skills目录>/xinge-rpa/scripts/inspect_xinge_env.py" --help
    python -B "<skills目录>/xinge-rpa/scripts/validate_xinge_flow.py" --mode file --path "<skills目录>/xinge-rpa/templates/flow_json_to_excel.py.tpl"
+4. 检查当前客户端是否已配置 chrome-devtools MCP 且包含 --autoConnect 参数：
+   - 若已就绪，直接说明即可；
+   - 若未配置或缺少 --autoConnect，请询问我是否需要自动增量配置（用于 /xinge-create 接管已登录 Chrome 抓包）；
+     我确认后先备份原配置再增量写入（Windows 用 cmd /c npx -y chrome-devtools-mcp@latest --autoConnect），
+     并提醒我重载 MCP / 新开会话及在 Chrome 打开 chrome://inspect/#remote-debugging 勾选允许远程调试。
 ```
 
 ### 方式二：使用 `npx skills` 命令行安装
@@ -104,7 +109,7 @@ git clone https://gitee.com/ouxingyudee/xinge-skill.git
 
 ## 三、联机抓包配置（仅 `/xinge-create` 在线采集需要）
 
-已有报文、离线迁移影刀或做审查时**无需配置**。需接管本机已登录业务后台的日常 Chrome 时，统一使用 `chrome-devtools` MCP（无需命令行重启浏览器）：
+已有报文、离线迁移影刀或做审查时**无需配置**。在线接管本机已登录 Chrome 时统一使用 `chrome-devtools` MCP（免命令行重启浏览器）：
 
 1. **开启 Chrome 远程调试**：在已登录 Chrome 地址栏打开 `chrome://inspect/#remote-debugging`，勾选允许当前实例远程调试（需 Chrome 144+）。
 2. **配置 MCP（必须带 `--autoConnect`）**：缺少 `--autoConnect` 会拉起全新空白浏览器而非接管已登录窗口。Windows 标准配置如下（macOS / Linux 将 `command` 改为 `"npx"` 并去掉 `"/c"` 与 `"npx"`）：
@@ -126,8 +131,8 @@ git clone https://gitee.com/ouxingyudee/xinge-skill.git
 
 ## 四、核心工程保障
 
-- **空白工程一键装配，零多余打断**：新建空白项目自动通过 `--init-scaffold --ensure-packs` 补齐三文件骨架及本机缓存中的核心 `a*` 指令集与 `_tools.json` 登记（失败自动回滚，不改公共包源码），直出正式模块并增量挂载 `start_execute.py`。
-- **严守四类口径与全文本入库**：覆盖**分天、区间、昨日累计快照、日周月（DWM 各周期独立落盘，幂等键含实际起止区间）**；自建 Excel 全文本 `'@'` 写入防科学计数法，按界面还原百分比与金额精度，`RPA日期` 前置 `'`，`日期类型` 仅入业务列。
+- **空白工程一键装配，零多余打断**：空白项目自动通过 `--init-scaffold --ensure-packs` 补齐三文件骨架及核心 `a*` 指令集与 `_tools.json` 登记（失败自动回滚，不改公共包源码），直出正式模块并增量挂载 `start_execute.py`。
+- **严守四类口径与全文本入库**：覆盖**分天、区间、昨日累计快照、日周月（DWM 各周期独立落盘，幂等键含起止区间）**；自建 Excel 全文本 `'@'` 写入防科学计数法，按界面还原百分比与金额精度，`RPA日期` 前置 `'`，`日期类型` 仅入业务列。
 - **双模式安全 IDE 调试桩**：底部预置全注释 **模式 A**（连续 19 行，免后台参数、无 WPS 自动降级 `openpyxl` 模拟补列）与 **模式 B**（默认覆写 `save_msg`/`data_storage`、置 `way=0` 并 `GLV_Z.pop('_glv_robotId', None)`，防污染线上幂等与正式表）。
 - **去口音与底层排雷**：静态拦截嵌套 `def`、类型注解等 AI 口音，排雷 `page.downlaod` 拼写、`page.httpsend` 未序列化 `body` / 非法 MIME 头 / 漏清 `page.web_data.pop('data', None)` 及 `GLV_Z['_glv_日期对象']` 补数漏日。
 - **极简统一交付**：结束时固定按 **`产物 / 调试 / 待完成`** 三块编号短句输出重点，拒绝过程噪音。
