@@ -414,6 +414,10 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
 
         readme_md = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("├── _tools.json.tpl", readme_md)
+        self.assertNotIn("交给客户端安装", readme_md)
+        self.assertIn("发给 AI Agent 自动安装", readme_md)
+        self.assertIn("https://github.com/XXXOUXINGYU/xinge-skill.git", readme_md)
+        self.assertIn("https://gitee.com/ouxingyudee/xinge-skill.git", readme_md)
         self.assertIn("flow_json_to_excel.py.tpl", readme_md)
         self.assertNotIn("传无签名 `clean_url` 走 `page.httpsend", readme_md)
 
