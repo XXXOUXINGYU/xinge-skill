@@ -5,6 +5,7 @@ import os
 import time
 import json
 import zbot.date
+from decimal import Decimal
 from openpyxl import Workbook
 from zbot.zweb import zweb
 from zbot.by import GLV_Z, GLV_LOG, DateOptType, DateOptMode
@@ -32,6 +33,9 @@ web = zweb()
 '''
 def start(start_date, end_date, account, shop_name, flow_name):
     _zd_flow_result = True
+    days = zbot.date.opt_difference_date(start_date, end_date)
+    if days < 0:
+        raise ValueError(f'{flow_name}，开始日期 {start_date} 晚于结束日期 {end_date}')
 
     # 1. 获取当前已登录网页并跳转通用入口页（严禁写死含商户/租户 ID 的路径段；动态读取 UA 防 SC002）
     page = web.get_current_page()
@@ -46,7 +50,6 @@ def start(start_date, end_date, account, shop_name, flow_name):
         data_platform='示例平台',
         data_module='数据看板'
     )
-    days = zbot.date.opt_difference_date(start_date, end_date)
     for lp_day in range(days + 1):
         tem_date = zbot.date.opt_increment_datetime(
             date_str=start_date,
@@ -82,6 +85,8 @@ def start(start_date, end_date, account, shop_name, flow_name):
         all_rows = []
         page_num = 1
         page_size = 100
+        last_page = None
+        total = None
         while True:
             payload = {
                 'startDate': tem_date,
@@ -101,20 +106,35 @@ def start(start_date, end_date, account, shop_name, flow_name):
             finally:
                 page.web_data.pop('data', None)
 
-            resp_text = raw_resp if isinstance(raw_resp, str) else json.dumps(raw_resp, ensure_ascii=False)
-            # 非文件下载接口必打截断响应摘要（首轮、每 5 页或异常时打印，防 MT003 刷屏）
-            if page_num == 1 or page_num % 5 == 0:
-                GLV_LOG.p().info(f'{execute_tag}，[第{page_num}页查询] 响应：{resp_text[:300]}')
-            resp_json = json.loads(resp_text) if isinstance(raw_resp, str) else raw_resp
-            if not isinstance(resp_json, dict) or resp_json.get('code') not in (0, 200, '0', '200'):
-                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 接口返回异常：{resp_text[:200]}')
-
-            data_obj = resp_json.get('data') or {}
-            page_items = data_obj.get('list') or []
+            if not raw_resp:
+                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 响应为空，请核实登录与接口状态')
+            resp_json = json.loads(raw_resp) if isinstance(raw_resp, str) else raw_resp
+            if not isinstance(resp_json, dict) or str(resp_json.get('code')) not in ('0', '200'):
+                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 业务状态异常')
+            data_obj = resp_json.get('data')
+            if not isinstance(data_obj, dict) or not isinstance(data_obj.get('list'), list):
+                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 缺少预期明细列表')
+            page_items = data_obj['list']
+            if data_obj.get('total') is not None:
+                if total is not None and total != int(data_obj['total']):
+                    raise ValueError(f'{execute_tag}，[分页核对] 查询期间总数变化，请核对筛选条件或数据快照')
+                total = int(data_obj['total'])
+            if page_num == 1 or page_num % 5 == 0 or not page_items or len(page_items) < page_size:
+                GLV_LOG.p().info(f'{execute_tag}，[第{page_num}页查询] 返回 {len(page_items)} 条，总数={total}')
+            if page_items and page_items == last_page:
+                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 连续两页重复，核实分页参数')
             all_rows.extend(page_items)
-            total = int(data_obj.get('total') or 0)
-            if not page_items or len(page_items) < page_size or (total > 0 and len(all_rows) >= total):
+            if len(all_rows) > 1048575:
+                raise ValueError(f'{execute_tag}，明细超过单张 Excel 可写行数，请按业务分段')
+            if total is not None:
+                if len(all_rows) > total or (not page_items and len(all_rows) < total):
+                    raise ValueError(f'{execute_tag}，[分页核对] 已取 {len(all_rows)} 条，与总数 {total} 不符')
+                if len(all_rows) == total:
+                    break
+            elif not page_items:
+                # 无总数且未证实短页就是末页时，以空页为止，防止服务端缩小 pageSize 导致漏数。
                 break
+            last_page = page_items
             page_num += 1
             time.sleep(0.5)
 
@@ -123,10 +143,16 @@ def start(start_date, end_date, account, shop_name, flow_name):
             save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)
             continue
 
-        # 5. 使用官方 LIST_dic_list（对应影刀 06LIST转数组）映射表头，并用 openpyxl 全文本格式落盘防科学计数法
-        # 注：openpyxl 写盘时 LIST_dic_list 传 def_str='否'，再统一转 str 并设 cell.number_format = '@'（绝不露字面单引号，MySQL varchar 与观远 BI 通吃）
-        field_keys = ['stat_date', 'item_id', 'item_name', 'pay_amt', 'pay_cnt']
-        header_cols = ['统计日期', '商品ID', '商品名称', '成交金额', '成交件数']
+        # 5. 对照页面 UI 展示格式还原每列值（选项 B 入库友好口径：百分比 0.3637 -> '36.37%'、金额补齐界面固定小数位如 '12345.00' / 分转元、去掉千分位 ',' 与 '¥' 方便数据库/观远 BI 计算）
+        # 注：禁止直接把 API 原始未格式化比例小数或裸 str(float) 塞入表格（Python 对 <1e-4 调 str() 会产生 '4.47e-05' 科学计数法！）
+        for row_item in all_rows:
+            if row_item.get('pay_amt') not in (None, ''):
+                row_item['pay_amt'] = f"{Decimal(str(row_item['pay_amt'])):.2f}"
+            if row_item.get('pay_rate') not in (None, ''):
+                row_item['pay_rate'] = f"{Decimal(str(row_item['pay_rate'])) * 100:.2f}%"
+
+        field_keys = ['stat_date', 'item_id', 'item_name', 'pay_amt', 'pay_cnt', 'pay_rate']
+        header_cols = ['统计日期', '商品ID', '商品名称', '成交金额', '成交件数', '成交转化率']
         table_rows = LIST_dic_list(
             lst=all_rows,
             dic_arr=field_keys,
@@ -139,7 +165,9 @@ def start(start_date, end_date, account, shop_name, flow_name):
         ws = wb.active
         for row_idx, row_vals in enumerate(table_rows, start=1):
             for col_idx, val in enumerate(row_vals, start=1):
-                cell = ws.cell(row=row_idx, column=col_idx, value='' if val is None else str(val))
+                cell_text = '' if val is None else (format(Decimal(str(val)), 'f') if isinstance(val, float) else str(val))
+                cell = ws.cell(row=row_idx, column=col_idx, value=cell_text)
+                cell.data_type = 's'
                 cell.number_format = '@'
         wb.save(file_path)
         wb.close()
@@ -181,15 +209,28 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 
 ### 测试（提交前保持全注释防 PY008；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格）
-### 模式 A（免后台 param 仅测拉取、建表与补列：选中下方连续 8 行一键取消注释直跑；外层 __main__ 防 main.py 导入误执行）：
+### 模式 A（免后台 param 仅测拉取、建表与补列：选中下方模式 A 整块一键取消注释直跑；本机无 WPS 时自动降级 openpyxl 模拟补列）：
 #if __name__ == '__main__':
-#    import datetime, global_data
+#    import datetime, global_data, time, winreg, openpyxl
 #    global_data.config(['main.py'])
 #    GLV_Z.update({'_glv_directory': GLV_Z.get('_glv_directory', r'C:\RPA下载'), '_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
-#    save_msg = lambda *a, **kw: True
+#    save_msg = lambda *a, **kw: True; data_storage = lambda *a, **kw: None
+#    try: winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, 'ket.Application').Close()
+#    except OSError:
+#        def add_excel_col(file_path, add_col, glv, sheet_name='', excel_head_row=1, del_excel_before=0, del_excel_after=0, **kw):
+#            wb = openpyxl.load_workbook(file_path); ws = wb[sheet_name] if sheet_name else wb.active
+#            if del_excel_before > 0 and ws.max_row > del_excel_before + excel_head_row: ws.delete_rows(1, del_excel_before)
+#            if del_excel_after > 0 and ws.max_row > del_excel_after + excel_head_row: ws.delete_rows(ws.max_row - del_excel_after + 1, del_excel_after)
+#            hdr = [ws.cell(excel_head_row, c).value for c in range(1, ws.max_column + 1)]; base = ws.max_column + 1
+#            for i, (k, v) in enumerate(list(dict(add_col, 时间戳=time.strftime('%Y-%m-%d %H:%M:%S')).items()) if ws.max_row > excel_head_row and '时间戳' not in hdr else []):
+#                sv = v[1:] if isinstance(v, str) and v.startswith("'") else ('' if v is None else str(v))
+#                for r in range(excel_head_row, ws.max_row + 1): ws.cell(r, base + i, k if r == excel_head_row else sv).number_format = '@'
+#            wb.save(file_path); rc = ws.max_row; wb.close(); return rc, (hdr[0] if len(hdr) == 1 else hdr)
 #    _d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 #    _ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-数据看板-API分页拉取转Excel')
 #    GLV_LOG.p().info(f'单文件调试结果: {_ok}')
-### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认免查线上幂等、保留 save_msg 覆写与 way=0 防污染正式库，真测入库再删）：
+### 模式 B（真实账号调试）用下方两行替换模式 A 的 GLV_Z.update 行。默认禁写，保留所有保护。
+### 明确授权真入库且 WPS 可用时，保留 paramItal，同步移除三处保护（含两项函数覆写）。
+### 删除整行 save_msg / data_storage 覆写，删除 way=0 覆写，删除 GLV_Z.pop('_glv_robotId', None)。
 #    from a8509353705923231744.param_module import paramItal
 #    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}; GLV_Z.pop('_glv_robotId', None)

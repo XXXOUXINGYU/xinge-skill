@@ -48,9 +48,8 @@ def main(args):
             continue
 
         # 4. 执行平台登录
-        single_login = p_config.get('单个店铺', '否')
         # TODO: 按当前工程登录指令集函数签名直接解包（二元组或三元组），例如：
-        # zd_login_result, login_page = tb_login(account=p_account, password=p_password, single=single_login)
+        # zd_login_result, login_page = tb_login(account=p_account, password=p_password)
         zd_login_result, login_page = False, None
 
         if not zd_login_result:

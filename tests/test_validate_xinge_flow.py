@@ -369,6 +369,218 @@ class TestValidateSingleFlowFile(unittest.TestCase):
             _codes(self._write_and_validate("p_payload_date_ok.py", ok_payload_date)),
         )
 
+    def test_dwm_nested_periods_and_multihop_dates(self):
+        import textwrap
+        prefix, body = VALID_BASE_FLOW.split("        execute_tag =", 1)
+        for target in ("zd_start_date, zd_end_date", "[zd_start_date, zd_end_date]"):
+            loop = (
+                "        for loop_date_type in ('day', 'week', 'month'):\n"
+                f"            {target} = generate_date_data_dwm(day_type=loop_date_type, stat_date=tem_date)\n"
+                "            if zd_start_date:\n"
+                "                first = zd_start_date.replace('-', '')\n"
+                "            else:\n"
+                "                first = zd_end_date\n"
+                "            second = first\n"
+                "            window = f'{second}~{zd_end_date}'\n"
+            )
+            original = "        execute_tag =" + body
+            source = (
+                "from a8509353705923231744.tools_module import generate_date_data_dwm\n"
+                + prefix + loop + textwrap.indent(
+                    original.partition("    return _zd_flow_result")[0].replace(
+                        "-{flow_name}-{tem_date}'", "-{flow_name}-{loop_date_type}-{window}'"
+                    ), "    "
+                ) + "    return _zd_flow_result\n"
+            )
+            self.assertEqual(self._write_and_validate("periods.py", source), [])
+            repeated = source.replace("{loop_date_type}-{window}", "{loop_date_type}-{window}-{tem_date}")
+            self.assertIn("DWM_KEY_INCLUDES_ANCHOR_DAY", _codes(self._write_and_validate("periods.py", repeated), "WARN"))
+            for period_key in ("日期类型", "日期粒度"):
+                added = source.replace("'RPA日期':", f"'{period_key}': loop_date_type, 'RPA日期':")
+                self.assertIn("ADD_COL_SCHEMA_DRIFT", _codes(self._write_and_validate("periods.py", added), "WARN"))
+            for suffix in ("{loop_date_type}", "{account}"):
+                broken = source.replace("{loop_date_type}-{window}", suffix)
+                self.assertIn("DAILY_EXEC_TAG_MISSING_DATE", _codes(self._write_and_validate("periods.py", broken)))
+            overwritten = source.replace("            execute_tag =", "            window = 'constant'\n            execute_tag =")
+            self.assertIn("DAILY_EXEC_TAG_MISSING_DATE", _codes(self._write_and_validate("periods.py", overwritten)))
+            no_save = source.replace("save_msg(glv=GLV_Z, content='操作成功',", "save_msg(glv=GLV_Z, state='失败',")
+            self.assertIn("RP004_DAILY_LOOP_CONTRACT", _codes(self._write_and_validate("periods.py", no_save)))
+        # 使用 datetime.timedelta 的分日循环同样需要日期键。
+        simple = (
+            "import datetime\n"
+            "def start(start_date, end_date, account, shop_name, flow_name):\n"
+            "    for n in range(3):\n"
+            "        d = (start_date + datetime.timedelta(days=n)).strftime('%Y-%m-%d')\n"
+            "        execute_tag = f'{account}-{shop_name}-{flow_name}'\n"
+            "    return True\n"
+        )
+        self.assertIn("DAILY_EXEC_TAG_MISSING_DATE", _codes(self._write_and_validate("td.py", simple)))
+        self.assertNotIn("DAILY_EXEC_TAG_MISSING_DATE", _codes(
+            self._write_and_validate("td.py", simple.replace("{flow_name}'", "{flow_name}-{d}'"))
+        ))
+
+    def test_scope_imports_and_chained_logger_exceptions(self):
+        for prefix in ("from unrelated import *\n", "def helper():\n    import datetime\n",
+                       "if __name__ == '__main__':\n    import datetime\n"):
+            snippet = prefix + "def start(a, b, c, d, e):\n    return datetime.date.today()\n"
+            self.assertIn("PY001_UNIMPORTED_SYMBOL", _codes(self._write_and_validate("imports.py", snippet)))
+        src = VALID_BASE_FLOW.replace("GLV_LOG.p().info(", "zbot.log.info(")
+        self.assertIn("PY001_UNIMPORTED_SYMBOL", _codes(self._write_and_validate("imports.py", src)))
+        self.assertNotIn("PY001_UNIMPORTED_SYMBOL", _codes(self._write_and_validate("imports.py", "import zbot.log\n" + src)))
+        src = "from zbot.by import *\ndef start(a,b,c,d,e):\n    return GLV_Z\n"
+        self.assertNotIn("PY001_UNIMPORTED_SYMBOL", _codes(self._write_and_validate("imports.py", src)))
+        for catch in ("Exception", "(ValueError, Exception)", "BaseException"):
+            sample = VALID_BASE_FLOW.replace("    _zd_flow_result = True", (
+                "    try:\n        _zd_flow_result = True\n"
+                f"    except {catch} as exc:\n        GLV_LOG.p().error(str(exc))"
+            ))
+            self.assertIn("PY002_SILENT_EXCEPT", _codes(self._write_and_validate("log.py", sample), "ERROR"))
+            for action in ("raise", "return False", "recover()"):
+                safe = sample.replace("error(str(exc))", f"error(str(exc))\n        {action}")
+                self.assertNotIn("PY002_SILENT_EXCEPT", _codes(self._write_and_validate("log.py", safe)))
+
+    def test_file_and_storage_positional_contracts(self):
+        source = VALID_BASE_FLOW.replace(
+            "        zd_file_name = get_file_name(",
+            "        clean_store_name = shop_name.strip()\n        flow_key = flow_name\n        zd_file_name = get_file_name(",
+        ).replace("start_date=tem_date, end_date=tem_date, file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'",
+                  "tem_date, tem_date, f'示例平台-{flow_key}-{clean_store_name}.xlsx'")
+        self.assertEqual(self._write_and_validate("name.py", source), [])
+        reversed_name = source.replace("{flow_key}-{clean_store_name}", "{clean_store_name}-{flow_key}")
+        self.assertIn("RP004_FILE_NAME_ORDER", _codes(self._write_and_validate("name.py", reversed_name)))
+        pre, rest = VALID_BASE_FLOW.split("        data_storage(", 1)
+        post = rest[rest.index("        save_msg("):]
+        args = ["GLV_Z", "''", "file_path", "flow_name", "'跳过'", "'否'", "[]", "zd_row_count", "zd_gauge_data"]
+        for count in (6, 7, 8, 9):
+            src = pre + "        data_storage(" + ", ".join(args[:count]) + ")\n" + post
+            codes = _codes(self._write_and_validate("pair.py", src), "ERROR")
+            self.assertEqual("RP004_ADD_COL_AND_STORAGE_PAIR" in codes, count < 9)
+
+    def test_add_col_literal_unpack_subscript_and_duplicate_header(self):
+        original = """add_col = {'RPA日期': "'" + tem_date, '店铺名': shop_name, 'RPA账号': account}"""
+        valid = VALID_BASE_FLOW.replace(original, (
+            "base_col = {}\n        base_col['店铺名'] = shop_name\n"
+            "        if tem_date:\n            quoted = \"'\" + tem_date\n"
+            "        else:\n            quoted = \"'\" + start_date\n"
+            "        alias = quoted\n        add_col = {**base_col, 'RPA日期': alias}"
+        ))
+        self.assertEqual(self._write_and_validate("columns.py", valid), [])
+        for bad in ("add_col = {}", "add_col = {}\n        add_col['RPA日期'] = \"'\" + tem_date",
+                    "add_col = {'店铺名': shop_name}"):
+            src = VALID_BASE_FLOW.replace(original, bad)
+            self.assertIn("RP004_ADD_COL_REQUIRED_KEYS", _codes(self._write_and_validate("columns.py", src)))
+        src = VALID_BASE_FLOW.replace(original, (
+            "add_col = dict(店铺名=shop_name)\n        add_col.update({'RPA日期': \"'\" + tem_date})"
+        ))
+        self.assertEqual(self._write_and_validate("columns.py", src), [])
+        book = "from openpyxl import Workbook\n" + valid.replace("        base_col = {}", (
+            "        wb = Workbook()\n        ws = wb.active\n        headers = ['金额', '店铺名']\n"
+            "        ws.append(headers)\n        ws['A1'].number_format = '@'\n        wb.save(file_path)\n"
+            "        base_col = {}"
+        ))
+        self.assertIn("ADD_COL_DUPLICATE_HEADER", _codes(self._write_and_validate("columns.py", book), "WARN"))
+        self.assertEqual(self._write_and_validate("columns.py", book.replace("'金额', '店铺名'", "'金额', '日期类型'")), [])
+
+    def test_workbook_identity_default_sheet_and_ratio_field(self):
+        src = "from openpyxl import Workbook\n" + VALID_BASE_FLOW.replace("        add_col = {", (
+            "        wb = Workbook()\n        ws = wb.create_sheet('明细')\n"
+            "        ws.append(['成交占比'])\n        ws['A1'].number_format = '@'\n"
+            "        ws.append([item.get('memberPercent')])\n        cents = amount * 100\n"
+            "        discard = [1]\n        discard.remove(1)\n        del item['temp']\n"
+            "        wb.save(file_path)\n        add_col = {"
+        ))
+        warnings = _codes(self._write_and_validate("wb.py", src), "WARN")
+        self.assertIn("UI_API_RAW_RATIO_UNFORMATTED", warnings)
+        self.assertIn("MULTI_SHEET_SILENT_DROP", warnings)
+        src = src.replace("item.get('memberPercent')", "format(item.get('memberPercent'), '.2%')")
+        src = src.replace("        ws = wb.create_sheet", "        wb.remove(wb.active)\n        ws = wb.create_sheet")
+        self.assertEqual(self._write_and_validate("wb.py", src), [])
+        second = src.replace("        wb.save(file_path)", (
+            "        wb.save(file_path)\n        other = Workbook()\n        del other['Sheet']\n"
+            "        other.create_sheet('说明')\n        other.save('other.xlsx')"
+        ))
+        self.assertNotIn("MULTI_SHEET_SILENT_DROP", _codes(self._write_and_validate("wb.py", second)))
+        self.assertIn("MULTI_SHEET_SILENT_DROP", _codes(
+            self._write_and_validate("wb.py", second.replace("wb.remove(wb.active)", "pass"))
+        ))
+
+    def test_bounded_polling_session_and_logging_are_local_to_loop(self):
+        import textwrap
+        src = VALID_BASE_FLOW.replace("import time", "import time, requests")
+        def check(loop, extra="", url="export_list"):
+            code = (
+                "session = requests.Session()\n" + loop + ":\n"
+                "    time.sleep(1)\n    ts = int(time.time() * 1000)\n"
+                f"    resp = session.get('https://example.com/{url}', timeout=30)\n"
+                "    first = resp.json().get('datas')[0]\n"
+                "    GLV_LOG.p().info('下载文件')\n" + extra
+            )
+            return self._write_and_validate("poll.py", src.replace("        add_col = {",
+                textwrap.indent(code, "        ") + "\n        add_col = {"))
+        for loop in ("for i in range(0, 180, 5)", "for i in range(120, 0, -5)", "for i in range(10)"):
+            found = check(loop)
+            self.assertNotIn("RP001_UNBOUNDED_POLL_LOOP", _codes(found))
+            self.assertEqual(sum(d.code == "DQ002_BLIND_FIRST_TASK_MATCH" for d in found), 1)
+        for loop in ("while True", "for i in range(0, 350, 2)"):
+            self.assertIn("RP001_UNBOUNDED_POLL_LOOP", _codes(check(loop)))
+        safe = check("while True", "    if time.monotonic() > deadline:\n        break\n", "page_list")
+        self.assertNotIn("RP001_UNBOUNDED_POLL_LOOP", _codes(safe))
+        self.assertNotIn("DQ002_BLIND_FIRST_TASK_MATCH", _codes(safe))
+        match = check("for i in range(1, 30)", "    if first.get('id') == task_id:\n        break\n")
+        self.assertNotIn("DQ002_BLIND_FIRST_TASK_MATCH", _codes(match))
+
+    def test_per_call_cleanup_and_browser_close(self):
+        src = VALID_BASE_FLOW.replace("        add_col = {", (
+            "        try:\n            page.httpsend(url='https://example.com')\n"
+            "        finally:\n            page.web_data.pop('data', None)\n"
+            "            page.web_data.pop('data', None)\n"
+            "        page.httpsend(url='https://example.com/second')\n"
+            "        add_col = {"
+        ))
+        self.assertIn("HTTPSEND_MISSING_WEBDATA_POP", _codes(self._write_and_validate("clean.py", src)))
+        src = src.replace("        page.httpsend(url='https://example.com/second')\n", "")
+        self.assertNotIn("HTTPSEND_MISSING_WEBDATA_POP", _codes(self._write_and_validate("clean.py", src)))
+        other = src.replace("page.web_data.", "other.web_data.")
+        self.assertIn("HTTPSEND_MISSING_WEBDATA_POP", _codes(self._write_and_validate("clean.py", other)))
+        bad = "from openpyxl import Workbook\n" + src.replace(
+            "page = web.get_current_page()", "page = web.open('https://example.com')\n    wb = Workbook()\n    wb.close()"
+        )
+        self.assertIn("WEB_OPEN_WITHOUT_CLOSE", _codes(self._write_and_validate("clean.py", bad)))
+
+    def test_single_flow_diagnostic_matrix(self):
+        anchor = "    _zd_flow_result = True"
+        self.assertEqual(self._write_and_validate("case.py", VALID_BASE_FLOW), [])
+        cases = [
+            ("YINGDAO_IMPORT_RESIDUE", "import xbot_visual\n", ""),
+            ("YINGDAO_SYMBOL_RESIDUE", "", "xbot_visual.process.run()"),
+            ("NESTED_PACK_IMPORT", "import a123.a456.foo\n", ""),
+            ("PY008_DUP_FUNC_DEF", "def start(): pass\n", ""),
+            ("EXCESSIVE_SINGLE_USE_HELPERS", "def _first(): pass\ndef _second(): pass\n", ""),
+            ("EXCESSIVE_TOPLEVEL_CONSTANTS", "KEY_A = 1\nKEY_B = 2\nKEY_C = 3\n", ""),
+            ("MODEL_ACCENT_OVER_TRY_EXCEPT", "", "try:\n        run()\n    except ValueError:\n        raise\n    " * 4),
+            ("PY001_BAD_EXCEPT_NAME", "", "try:\n        run()\n    except ValueErroe:\n        raise"),
+            ("PY006_COMPARE_STMT", "", "account == 'unused'"),
+            ("ZBOT_WAIT_ELEMENT_BUG", "", "web.get_current_page().wait_element(path='//div', wait=1)"),
+            ("REQUESTS_MISSING_TIMEOUT", "import requests\n", "requests.get('https://example.com')"),
+            ("MT001_BACKSLASH_PATH_JOIN", "", r"path = f'{account}\\{shop_name}'"),
+            ("HARDCODED_PRIVATE_KEY", "", "label = 'PRIVATE KEY'"),
+            ("UNCOMMENTED_BASE65_PARAM", "", "param = 'BASE65:" + "X" * 30 + "'"),
+            ("SC002_HARDCODED_CHROME_UA", "", "ua = 'Chrome/123.4.5.6'"),
+            ("HARDCODED_TIMESTAMP", "", "url = '?ts___=1234567890'"),
+            ("HARDCODED_TENANT_ID", "", "url = '?owner_co_id=123456'"),
+        ]
+        for code, header, statement in cases:
+            with self.subTest(rule=code):
+                src = header + VALID_BASE_FLOW.replace(anchor, anchor + "\n    " + statement)
+                self.assertIn(code, _codes(self._write_and_validate("case.py", src)))
+        for code, pattern, replacement in (
+            ("FLOW_RETURNS_NONE", "return _zd_flow_result", "return None"),
+            ("RP004_EXEC_TAG_ORDER", "{account}-{shop_name}-{flow_name}", "{shop_name}-{flow_name}-{account}"),
+        ):
+            src = VALID_BASE_FLOW.replace(pattern, replacement)
+            self.assertIn(code, _codes(self._write_and_validate("case.py", src)))
+        self.assertIn("FILE_NOT_FOUND", _codes(vf.validate_single_flow_file(self.tmp_dir / "missing.py")))
+
     def test_cli_subprocess_smoke_exit_code_and_json(self):
         ok_file = self.tmp_dir / "p_cli_ok.py"
         ok_file.write_text(VALID_BASE_FLOW, encoding="utf-8")
@@ -419,6 +631,167 @@ class TestValidateXingeProject(unittest.TestCase):
 
     def _write_start_execute(self, code):
         (self.app_dir / "start_execute.py").write_text(code, encoding="utf-8")
+
+    def _dispatch_code(self, suffix="", fail_alert=""):
+        return (
+            "import p_demo\n"
+            "from zbot.by import GLV_Z\n"
+            "from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg\n"
+            "def start(account, shop_name, data_range, app_process):\n"
+            "    start_date = end_date = 'd'\n"
+            "    shop_unique_tag = f'{account}-{shop_name}'\n"
+            "    r = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='报表A')\n"
+            "    key = r['zd_opt_key']\n"
+            "    if not r['zd_opt_result']:\n"
+            "        ok = p_demo.start(start_date, end_date, account, shop_name, key)\n"
+            "        if ok == True:\n"
+            "            save_msg(glv=GLV_Z, store='是', sign=f'{shop_unique_tag}-{key}')\n"
+            + fail_alert + suffix +
+            "    return True\n"
+        )
+
+    def test_fail_alert_does_not_replace_success_and_nested_dispatch_boundary(self):
+        import textwrap
+        unit = "    r =" + self._dispatch_code().split("    r =", 1)[1].split("    return True")[0]
+        unit_b = textwrap.indent(unit.replace("报表A", "报表B"), "    ")
+        for alert in ("save_msg(glv=GLV_Z, store='否', send='是', state='失败', content='failed')",
+                      "save_msg(GLV_Z, 'failed', '是', '否', '失败')"):
+            fail = f"        else:\n            {alert}\n"
+            for head, tail in [("if data_range == '全部':", ""), ("try:", "    finally:\n        pass\n")]:
+                with self.subTest(head=head, alert=alert):
+                    self._write_start_execute(self._dispatch_code("    " + head + "\n" + unit_b + tail, fail))
+                    ds = vf.validate_xinge_project(self.app_dir)
+                    self.assertEqual([d for d in ds if d.level == "ERROR" or d.code == "SAVE_MSG_STORE_DISABLED"], [])
+            no_success = self._dispatch_code(fail_alert=fail).replace(
+                "save_msg(glv=GLV_Z, store='是', sign=f'{shop_unique_tag}-{key}')", "pass"
+            )
+            self._write_start_execute(no_success)
+            self.assertIn("IDEMPOTENCY_MISSING_SAVE_MSG", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+        for naked in ("    p_demo.start(start_date, end_date, account, shop_name, key)\n",
+                      "    if p_demo.start(start_date, end_date, account, shop_name, key) == True:\n        pass\n",
+                      "    if data_range == '全部':\n        p_demo.start(start_date, end_date, account, shop_name, key)\n"):
+            self._write_start_execute(self._dispatch_code(naked))
+            self.assertIn("UNGUARDED_FLOW_DISPATCH", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+
+    def test_project_strict_selection_cli_and_legacy_compatibility(self):
+        self._write_start_execute(self._dispatch_code())
+        bad = VALID_BASE_FLOW.replace("import os", "import random\nimport os").replace(
+            """'RPA日期': "'" + tem_date""", "'RPA日期': tem_date"
+        )
+        for name in ("p_demo.py", "p_sibling.py"):
+            (self.app_dir / name).write_text(bad, encoding="utf-8")
+        def run(*extra):
+            process = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "validate_xinge_flow.py"),
+                 "--mode", "project", "--xinge", str(self.app_dir), "--json", *extra],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+            self.assertEqual(process.stderr, "")
+            payload = json.loads(process.stdout)
+            self.assertEqual(process.returncode, int(payload["error_count"] > 0))
+            return payload
+        self.assertTrue(run()["passed"])
+        flags = {"MT002_UNUSED_TOP_IMPORT", "RPA_DATE_MISSING_QUOTE"}
+        for extra, expected in [
+            (["--strict-files", "p_demo.py"], {"p_demo.py"}),
+            (["--strict-files", "p_demo.py,p_sibling.py"], {"p_demo.py", "p_sibling.py"}),
+            (["--strict-files", str(self.app_dir / "p_demo.py"), "--strict-files", "p_sibling.py"], {"p_demo.py", "p_sibling.py"}),
+        ]:
+            payload = run(*extra)
+            self.assertFalse(payload["passed"])
+            self.assertEqual({Path(p).name for p in payload["requested_strict_files"]}, expected)
+            for code in flags:
+                self.assertEqual({Path(d["file"]).name for d in payload["diagnostics"]
+                                  if d["code"] == code and d["level"] == "ERROR"}, expected)
+        (self.app_dir / "utility.py").write_text("def utility(): pass\n", encoding="utf-8")
+        for name in ("not_found.py", "main.py", "../test_other.py", "utility.py", "p_demo.py,"):
+            self.assertIn("INVALID_STRICT_FILE", _codes(vf.validate_xinge_project(self.app_dir, strict_files=[name]), "ERROR"))
+        p = self.app_dir / "p_demo.py"
+        p.write_text(VALID_BASE_FLOW.replace("    return _zd_flow_result", ""), encoding="utf-8")
+        self.assertIn("FLOW_IMPLICIT_NONE_RETURN", _codes(vf.validate_xinge_project(self.app_dir), "WARN"))
+        self.assertIn("FLOW_IMPLICIT_NONE_RETURN", _codes(vf.validate_xinge_project(self.app_dir, ["p_demo.py"]), "ERROR"))
+        self._write_start_execute(self._dispatch_code().replace("if ok == True:", "if data_range:"))
+        self.assertNotIn("FLOW_IMPLICIT_NONE_RETURN", _codes(vf.validate_xinge_project(self.app_dir)))
+
+    def test_strict_flow_entry_takes_precedence_over_helper_suffix(self):
+        self._write_start_execute(self._dispatch_code().replace("p_demo", "report_http"))
+        path = self.app_dir / "report_http.py"
+        path.write_text(VALID_BASE_FLOW.replace("import os", "import random\nimport os"), encoding="utf-8")
+        strict = vf.validate_xinge_project(self.app_dir, [path.name])
+        self.assertIn("MT002_UNUSED_TOP_IMPORT", _codes(strict, "ERROR"))
+        self.assertNotIn("IDEMPOTENCY_MISSING_FLOW_CALL", _codes(strict))
+        self.assertNotIn("MT002_UNUSED_TOP_IMPORT", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+
+    def test_encoding_diagnostics_and_per_run_cache(self):
+        from unittest import mock
+        self._write_start_execute(self._dispatch_code())
+        (self.app_dir / "global_data.py").write_text(
+            VALID_GLOBAL_DATA_PY.replace("import zbot.log", "from zbot.log import init_log as setup").replace(
+                "zbot.log.init_log(pm", "setup(pm"), encoding="utf-8"
+        )
+        with mock.patch.object(vf, "_parse_ast_quiet", wraps=vf._parse_ast_quiet) as parse:
+            ds = vf.validate_xinge_project(self.app_dir)
+            self.assertNotIn("RP002_MAIN_CONTRACT", _codes(ds))
+            files = [c.kwargs["filename"] for c in parse.call_args_list]
+            self.assertEqual(len(files), len(set(files)))
+        (self.app_dir / "gbk_declared.py").write_bytes("# coding: gbk\n# 中文\n".encode("gbk"))
+        self.assertNotIn("READ_ERROR", _codes(vf.validate_xinge_project(self.app_dir)))
+        paths = ["start_execute.py", "main.py", "global_data.py", "other.py"]
+        for name in paths:
+            (self.app_dir / name).write_bytes("# 中文测试\n".encode("gbk"))
+        diagnostics = vf.validate_xinge_project(self.app_dir)
+        self.assertEqual({Path(d.file).name for d in diagnostics if d.code == "READ_ERROR"}, set(paths))
+        self.assertTrue(all(d.level == "ERROR" for d in diagnostics if d.code == "READ_ERROR"))
+        (self.app_dir / "p_demo.py").write_bytes(b"def invalid(:")
+        self.assertIn("SYNTAX_ERROR", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+
+    def test_damaged_manifests_module_presence_and_helper_credentials(self):
+        self._write_start_execute(self._dispatch_code())
+        tools = self.app_dir / "_tools.json"
+        tools.write_text("{", encoding="utf-8")
+        self.assertIn("INVALID_TOOLS_JSON", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+        tools.write_text('[{"id":"8509353705923231744","currentVersion":"1"}]', encoding="utf-8")
+        folder = self.app_dir / "a8509353705923231744"
+        folder.mkdir()
+        self.assertIn("MISSING_LOCAL_PACK_MODULE", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+        for name in ("param_module", "tool/Tools", "create_folder", "excel_module", "message_module", "data_module"):
+            path = folder / (name + ".py")
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("pass", encoding="utf-8")
+        helper = self.app_dir / "helper.py"
+        helper.write_text("password = 'input[type=password]'\n", encoding="utf-8")
+        self.assertEqual(vf.validate_xinge_project(self.app_dir), [])
+        helper.write_text("password = 'abcdefgh12345'\n", encoding="utf-8")
+        ds = vf.validate_xinge_project(self.app_dir)
+        self.assertIn("SC001_HARDCODED_CREDENTIAL", _codes(ds, "WARN"))
+        self.assertNotIn("abcdefgh12345", str(ds))
+
+    def test_dispatch_diagnostic_matrix(self):
+        self.assertIn("DIR_NOT_FOUND", _codes(vf.validate_xinge_project(self.app_dir / "gone"), "ERROR"))
+        self.assertIn("MISSING_START_EXECUTE", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+        self._write_start_execute(self._dispatch_code())
+        self.assertEqual(_codes(vf.validate_xinge_project(self.app_dir), "ERROR"), set())
+        sign = ", sign=f'{shop_unique_tag}-{key}'"
+        for code, old, new in (
+            ("IDEMPOTENCY_SIGN_MISMATCH", sign, ", sign='other'"),
+            ("SAVE_MSG_MISSING_SIGN", sign, ""),
+            ("FLOW_KEY_ARG_MISMATCH", "shop_name, key)", "shop_name, '报表B')"),
+            ("CALL_SIGNATURE_MISMATCH", "shop_name, key)", "shop_name, key, 1)"),
+            ("MISSING_IMPORTED_MODULE", "import p_demo", "import p_demo, missing_flow_unit"),
+            ("MISSING_TARGET_FUNC", "p_demo.start(", "p_demo.collect("),
+            ("MISSING_START_FUNC", "p_demo.start(", "p_demo.collect("),
+            ("IDEMPOTENCY_MISSING_FLOW_CALL", "p_demo.start(start_date, end_date, account, shop_name, key)", "True"),
+        ):
+            with self.subTest(rule=code):
+                self._write_start_execute(self._dispatch_code().replace(old, new))
+                self.assertIn(code, _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
+        self._write_start_execute(self._dispatch_code())
+        for name in ("unused_temp.py", "unused.py", "test_demo.py"):
+            (self.app_dir / name).write_text("pass" if name.startswith("test") else VALID_BASE_FLOW, encoding="utf-8")
+        warnings = _codes(vf.validate_xinge_project(self.app_dir), "WARN")
+        self.assertTrue({"UNCLEANED_TEMP_FLOW", "UNMOUNTED_BUSINESS_FLOW", "UNMOUNTED_TEST_SCRIPT"} <= warnings)
+        self._write_start_execute(self._dispatch_code().replace("p_demo", "unused_temp"))
+        self.assertIn("CALLED_TEMP_MODULE", _codes(vf.validate_xinge_project(self.app_dir), "ERROR"))
 
     def test_project_5param_and_7param_signature_alignment(self):
         # 5 参对齐通过
@@ -571,7 +944,9 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
     return True
 '''
         self._write_start_execute(se_ok)
-        self.assertIn("ADD_COL_SCHEMA_DRIFT", _codes(vf.validate_xinge_project(self.app_dir), "WARN"))
+        schema_diags = vf.validate_xinge_project(self.app_dir)
+        self.assertEqual([d for d in schema_diags if d.level == "ERROR"], [])
+        self.assertIn("ADD_COL_SCHEMA_DRIFT", _codes(schema_diags, "WARN"))
 
         # 修正 p_b3 与主流列一致后应放行
         (self.app_dir / "p_b3.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
@@ -721,16 +1096,28 @@ def start(account='', shop_name='', shop_id='', data_range='全部', app_process
         self.assertEqual(vf.validate_single_flow_file(ok_list_py), [])
 
     def test_missing_local_pack_dir_warn_in_project_mode(self):
-        # 导入了 a8509353705923231744 但缺少物理包目录 -> 触发 MISSING_LOCAL_PACK_DIR WARN
+        # 1) 纯离线无 _tools.json 备份目录：缺物理包触发 MISSING_LOCAL_PACK_DIR WARN
         (self.app_dir / "p_need_pack.py").write_text(VALID_BASE_FLOW, encoding="utf-8")
         diags = vf.validate_xinge_project(self.app_dir)
         self.assertIn("MISSING_LOCAL_PACK_DIR", _codes(diags, "WARN"))
         self.assertNotIn("MISSING_LOCAL_PACK_DIR", _codes(diags, "ERROR"))
 
-        # 补齐物理包目录后预警消失
+        # 2) 真实信鸽项目（存在 _tools.json，例如新建空白项目的 []）：缺物理包必须报 ERROR 硬阻断！
+        (self.app_dir / "_tools.json").write_text("[]", encoding="utf-8")
+        diags_real = vf.validate_xinge_project(self.app_dir)
+        self.assertIn("MISSING_LOCAL_PACK_DIR", _codes(diags_real, "ERROR"))
+
+        # 3) 只拷了物理包目录却未在 _tools.json 登记 id -> 报 UNREGISTERED_PACK_IN_TOOLS_JSON ERROR
         (self.app_dir / "a8509353705923231744").mkdir()
+        diags_unreg = vf.validate_xinge_project(self.app_dir)
+        self.assertNotIn("MISSING_LOCAL_PACK_DIR", _codes(diags_unreg))
+        self.assertIn("UNREGISTERED_PACK_IN_TOOLS_JSON", _codes(diags_unreg, "ERROR"))
+
+        # 4) 成对补齐物理包与 _tools.json 登记后彻底清零
+        (self.app_dir / "_tools.json").write_text('[{"id": "8509353705923231744", "name": "纵道基础流程指令集"}]', encoding="utf-8")
         diags2 = vf.validate_xinge_project(self.app_dir)
         self.assertNotIn("MISSING_LOCAL_PACK_DIR", _codes(diags2))
+        self.assertNotIn("UNREGISTERED_PACK_IN_TOOLS_JSON", _codes(diags2))
 
     def test_py001_unimported_openpyxl_ast_rp004_dgj_dq004_and_project_gate(self):
         # 1) start_execute.py 未导入 zbot.log 却调 zbot.log.info -> 必报 PY001_UNIMPORTED_SYMBOL ERROR
@@ -850,6 +1237,274 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
         self.assertIn("RP004_FILE_NAME_ORDER", proj_codes)
         self.assertIn("BYPASS_OFFICIAL_ADD_EXCEL_COL", proj_codes)
         self.assertFalse(vf._compute_client_gate_prediction(proj_diags)["predicted_pass"])
+
+    def test_official_checklist_gaps_sc001_sc002_rp001_dq002_dq005_rp003_rp004(self) -> None:
+        # 1) --mode file 直接单审三大框架文件：自动跳过业务流规则，专项校验 RP002-B (GLV_Z) 与 RP003-B (account-shop_name 顺序)
+        se_valid = (
+            "from zbot.by import GLV_Z\n"
+            "from a8509353705923231744.message_module import dete_exec_msg_sub, save_msg\n"
+            "import p_demo\n"
+            "def start(account='', shop_name='', data_range='全部', app_process=''):\n"
+            "    start_date = GLV_Z['_glv_E_开始日期']\n"
+            "    end_date = GLV_Z['_glv_E_结束日期']\n"
+            "    shop_unique_tag = f'{account}-{shop_name}'\n"
+            "    r = dete_exec_msg_sub(glvc=GLV_Z, shop_sign=shop_unique_tag, app_process=app_process, curr_process='示例报表')\n"
+            "    k = r['zd_opt_key']\n"
+            "    if r['zd_opt_result'] == False:\n"
+            "        if p_demo.start(start_date, end_date, account, shop_name, k) == True:\n"
+            "            save_msg(glv=GLV_Z, store='是', content='操作成功', sign=f'{shop_unique_tag}-{k}')\n"
+            "    return True\n"
+        )
+        self._write_start_execute(se_valid)
+        self.assertEqual(vf.validate_single_flow_file(self.app_dir / "main.py"), [])
+        self.assertEqual(vf.validate_single_flow_file(self.app_dir / "global_data.py"), [])
+        self.assertEqual(vf.validate_single_flow_file(self.app_dir / "start_execute.py"), [])
+
+        bad_main = (self.app_dir / "main.py").read_text(encoding="utf-8").replace(
+            "glv=GLV_Z",
+            "glv={}",
+        )
+        (self.app_dir / "main.py").write_text(bad_main, encoding="utf-8")
+        self.assertIn("RP002_MAIN_CONTRACT", _codes(vf.validate_single_flow_file(self.app_dir / "main.py"), "WARN"))
+
+        bad_se = (self.app_dir / "start_execute.py").read_text(encoding="utf-8").replace(
+            "shop_unique_tag = f'{account}-{shop_name}'",
+            "shop_unique_tag = f'{shop_name}-{account}'",
+        )
+        (self.app_dir / "start_execute.py").write_text(bad_se, encoding="utf-8")
+        self.assertIn("RP003_SHOP_UNIQUE_TAG", _codes(vf.validate_single_flow_file(self.app_dir / "start_execute.py"), "WARN"))
+
+        # 2) RP004-A 标准 5 参数名 + RP004-I 局部变量文件名追踪与缺失占位符 ERROR
+        bad_param_flow = VALID_BASE_FLOW.replace(
+            "def start(start_date, end_date, account, shop_name, flow_name):",
+            "def start(begin_date, end_date, account, shop_name, flow_name):",
+        ).replace(
+            "days = zbot.date.opt_difference_date(start_date, end_date)",
+            "days = zbot.date.opt_difference_date(begin_date, end_date)",
+        ).replace(
+            "date_str=start_date,",
+            "date_str=begin_date,",
+        )
+        p_rp004a = self.app_dir / "p_rp004a.py"
+        p_rp004a.write_text(bad_param_flow, encoding="utf-8")
+        self.assertIn("RP004_ENTRY_PARAM_NAMES", _codes(vf.validate_single_flow_file(p_rp004a), "ERROR"))
+
+        local_fn_ok = VALID_BASE_FLOW.replace(
+            "        zd_file_name = get_file_name(\n"
+            "            start_date=tem_date, end_date=tem_date, file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'\n"
+            "        )",
+            "        raw_fname = f'示例平台-{flow_name}-{shop_name}.xlsx'\n"
+            "        zd_file_name = get_file_name(start_date=tem_date, end_date=tem_date, file_name=raw_fname)",
+        )
+        self.assertIn("raw_fname", local_fn_ok)
+        p_rp004a.write_text(local_fn_ok, encoding="utf-8")
+        self.assertEqual(vf.validate_single_flow_file(p_rp004a), [])
+
+        missing_placeholder = VALID_BASE_FLOW.replace(
+            "file_name=f'示例平台-{flow_name}-{shop_name}.xlsx'",
+            "file_name=f'示例平台-{shop_name}.xlsx'",
+        )
+        p_rp004a.write_text(missing_placeholder, encoding="utf-8")
+        self.assertIn("RP004_FILE_NAME_ORDER", _codes(vf.validate_single_flow_file(p_rp004a), "ERROR"))
+        p_rp004a.unlink()
+
+        # 3) RP004-F / RP004-H：generate_date_data_dwm 白名单豁免 + 范围下载跳过 D/E/F/G
+        dwm_flow = VALID_BASE_FLOW.replace(
+            "from a8509353705923231744.tool.Tools import get_file_name",
+            "from a8509353705923231744.tool.Tools import get_file_name\nfrom a8509353705923231744.tools_module import generate_date_data_dwm",
+        ).replace(
+            "execute_tag = f'{account}-{shop_name}-{flow_name}-{tem_date}'",
+            "loop_date_type = 'week'\n"
+            "        zd_start_date, zd_end_date = generate_date_data_dwm(day_type=loop_date_type, stat_date=tem_date)\n"
+            "        execute_tag = f'{account}-{shop_name}-{flow_name}-{loop_date_type}-{zd_start_date}~{zd_end_date}'",
+        )
+        p_dwm = self.app_dir / "p_dwm.py"
+        p_dwm.write_text(dwm_flow, encoding="utf-8")
+        self.assertEqual(vf.validate_single_flow_file(p_dwm), [])
+        p_dwm.unlink()
+
+        # 4) SC001（明文密码/Token）+ SC002（硬编码业务日期 / __VIEWSTATE）+ DQ005（.replace 丢弃返回值 vs os.replace 放行）
+        fake_jwt = "Bea" + "rer eyJ" + ("a" * 24) + ".eyJ" + ("b" * 24) + "." + ("c" * 16)
+        sc_dq_flow = VALID_BASE_FLOW.replace(
+            "GLV_LOG.p().info(f'{execute_tag}，处理完成，共 {zd_row_count} 行')",
+            f"headers = {{'Authorization': '{fake_jwt}', '__VIEWSTATE': '{'V' * 24}'}}\n"
+            f"        fixed_dt = '2026-03-01'\n"
+            f"        tem_date.replace('-', '/')\n"
+            f"        os.replace(file_path, file_path)\n"
+            f"        GLV_LOG.p().info(f'{{execute_tag}}，{{headers}}，{{fixed_dt}}，{{zd_row_count}}')",
+        )
+        self.assertIn("__VIEWSTATE", sc_dq_flow)
+        p_sc = self.app_dir / "p_sc.py"
+        p_sc.write_text(sc_dq_flow, encoding="utf-8")
+        sc_diags = vf.validate_single_flow_file(p_sc)
+        self.assertIn("SC001_HARDCODED_CREDENTIAL", _codes(sc_diags, "ERROR"))
+        self.assertIn("DQ005_DISCARDED_STR_REPLACE", _codes(sc_diags, "ERROR"))
+        self.assertIn("SC002_HARDCODED_VOLATILE_CONST", _codes(sc_diags, "WARN"))
+        # os.replace 不得误报 DQ005（仅 1 条 DQ005）
+        self.assertEqual([d.code for d in sc_diags].count("DQ005_DISCARDED_STR_REPLACE"), 1)
+        p_sc.unlink()
+
+        # 5) RP001（无界 while True 轮询 vs 正常 page_num += 1 分页放行）& DQ002（异步导出盲取 datas[0]）
+        poll_bad = (
+            "import os, time, requests\n"
+            "import zbot.date\n"
+            "from zbot.by import GLV_Z, GLV_LOG, DateOptType, DateOptMode\n"
+            "from a8509353705923231744.tool.Tools import get_file_name\n"
+            "from a8509353705923231744.create_folder import folder_create\n"
+            "from a8509353705923231744.excel_module import add_excel_col\n"
+            "from a8509353705923231744.data_module import data_storage\n"
+            "from a8509353705923231744.message_module import deter_exe_msg, save_msg\n"
+            "def start(start_date, end_date, account, shop_name, flow_name):\n"
+            "    zdir = folder_create(directory=GLV_Z['_glv_directory'], date=end_date, data_platform='P', data_module='M')\n"
+            "    days = zbot.date.opt_difference_date(start_date, end_date)\n"
+            "    for lp in range(days + 1):\n"
+            "        tem_date = zbot.date.opt_increment_datetime(date_str=start_date, duration=lp, type=DateOptType.ADD, mode=DateOptMode.DAY)\n"
+            "        execute_tag = f'{account}-{shop_name}-{flow_name}-{tem_date}'\n"
+            "        if deter_exe_msg(glv=GLV_Z, sign=execute_tag, uni_ident='是') == True:\n"
+            "            continue\n"
+            "        fn = get_file_name(start_date=tem_date, end_date=tem_date, file_name=f'P-{flow_name}-{shop_name}.xlsx')\n"
+            "        fp = os.path.join(zdir, fn)\n"
+            "        while True:\n"
+            "            time.sleep(3)\n"
+            "            r = requests.get('https://example.com/api/export_list', timeout=30)\n"
+            "            first_item = r.json().get('datas')[0]\n"
+            "            if first_item.get('url'):\n"
+            "                GLV_LOG.p().info(str(first_item)[:100])\n"
+            "                break\n"
+            "        rc, gd = add_excel_col(file_path=fp, add_col={'RPA日期': \"'\" + tem_date, '店铺名': shop_name}, glv=GLV_Z)\n"
+            "        data_storage(glv=GLV_Z, file_path=fp, file_ident=f'{flow_name}_unique', table_row_sum=rc, table_head_data=gd)\n"
+            "        save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)\n"
+            "    return True\n"
+        )
+        p_poll = self.app_dir / "p_poll.py"
+        p_poll.write_text(poll_bad, encoding="utf-8")
+        poll_warns = _codes(vf.validate_single_flow_file(p_poll), "WARN")
+        self.assertIn("RP001_UNBOUNDED_POLL_LOOP", poll_warns)
+        self.assertIn("DQ002_BLIND_FIRST_TASK_MATCH", poll_warns)
+        p_poll.unlink()
+
+        # 6) UI_API_RAW_RATIO_UNFORMATTED：openpyxl 自建表含占比/比率表头且仅有 strftime('%Y-%m-%d') 而无真实百分比格式化时必预警
+        raw_ratio_bad = VALID_BASE_FLOW.replace(
+            "import os\n", "import os, datetime\nfrom openpyxl import Workbook\n"
+        ).replace(
+            "page.downlaod(url=f'https://example.com/export?d={tem_date}', path=zd_directory, file_name=zd_file_name)",
+            "_snap = datetime.date.today().strftime('%Y-%m-%d')\n"
+            "        wb = Workbook()\n"
+            "        ws = wb.active\n"
+            "        for r_i, row_v in enumerate([['会员营业额', '会销比', '关注公众号占比'], [107758445.0, 0.97168559, 4.47e-05]], 1):\n"
+            "            for c_i, v in enumerate(row_v, 1):\n"
+            "                c = ws.cell(row=r_i, column=c_i, value=str(v))\n"
+            "                c.number_format = '@'\n"
+            "        wb.save(file_path)\n"
+            "        wb.close()\n"
+            "        GLV_LOG.p().info(_snap)",
+        )
+        p_ratio = self.app_dir / "p_ratio.py"
+        p_ratio.write_text(raw_ratio_bad, encoding="utf-8")
+        self.assertIn("UI_API_RAW_RATIO_UNFORMATTED", _codes(vf.validate_single_flow_file(p_ratio), "WARN"))
+
+        # 补齐百分比展示态格式化（选项 B：f'{float(v)*100:.2f}%' + 金额 :.2f 无千分位）后告警清零
+        ratio_fixed = raw_ratio_bad.replace(
+            "[107758445.0, 0.97168559, 4.47e-05]",
+            "[f'{107758445.0:.2f}', f'{0.97168559 * 100:.2f}%', f'{4.47e-05 * 100:.2f}%']",
+        )
+        p_ratio.write_text(ratio_fixed, encoding="utf-8")
+        self.assertEqual(vf.validate_single_flow_file(p_ratio), [])
+        p_ratio.unlink()
+
+        # 7) DQ004_IGNORED_START_DATE：仅消费 end_date 硬编码近7天/近4周滑窗而忽略 start_date 时必预警；改用 DWM 后清零
+        sliding_bad = (
+            "'''微盟-拉新'''\n"
+            "import os, datetime\n"
+            "from zbot.zweb import zweb\n"
+            "from zbot.by import GLV_Z, GLV_LOG\n"
+            "from a8509353705923231744.tool.Tools import get_file_name\n"
+            "from a8509353705923231744.create_folder import folder_create\n"
+            "from a8509353705923231744.excel_module import add_excel_col\n"
+            "from a8509353705923231744.data_module import data_storage\n"
+            "from a8509353705923231744.message_module import deter_exe_msg, save_msg\n"
+            "web = zweb()\n"
+            "def start(start_date, end_date, account, shop_name, flow_name):\n"
+            "    page = web.get_current_page()\n"
+            "    zdir = folder_create(directory=GLV_Z['_glv_directory'], date=end_date, data_platform='微盟', data_module='CRM')\n"
+            "    day_start = (datetime.date.fromisoformat(end_date) - datetime.timedelta(days=6)).isoformat()\n"
+            "    execute_tag = f'{account}-{shop_name}-{flow_name}-日-{day_start}~{end_date}'\n"
+            "    if deter_exe_msg(glv=GLV_Z, sign=execute_tag, uni_ident='否') == True:\n"
+            "        return True\n"
+            "    fn = get_file_name(start_date=day_start, end_date=end_date, file_name=f'{flow_name}-日-{shop_name}.xlsx')\n"
+            "    fp = os.path.join(zdir, fn)\n"
+            "    try:\n"
+            "        dl_res = page.downlaod(url=f'https://example.com/export?s={day_start}&e={end_date}', path=zdir, file_name=fn)\n"
+            "    finally:\n"
+            "        page.web_data.pop('data', None)\n"
+            "    GLV_LOG.p().info(str(dl_res)[:100])\n"
+            "    rc, gd = add_excel_col(file_path=fp, add_col={'RPA日期': f\"'{day_start}~{end_date}\", '店铺名': shop_name}, glv=GLV_Z)\n"
+            "    data_storage(glv=GLV_Z, file_path=fp, file_ident=f'{flow_name}_unique', table_row_sum=rc, table_head_data=gd)\n"
+            "    save_msg(glv=GLV_Z, content='操作成功', send='否', store='是', sign=execute_tag)\n"
+            "    return True\n"
+        )
+        p_dwm = self.app_dir / "p_dwm.py"
+        p_dwm.write_text(sliding_bad, encoding="utf-8")
+        self.assertIn("DQ004_IGNORED_START_DATE", _codes(vf.validate_single_flow_file(p_dwm), "WARN"))
+        p_dwm.write_text("# 忽略 `start_date`，按平台结束日期滑窗\n" + sliding_bad, encoding="utf-8")
+        self.assertNotIn("DQ004_IGNORED_START_DATE", _codes(vf.validate_single_flow_file(p_dwm)))
+        p_dwm.unlink()
+
+        # 8) 模板模式 A 无 WPS 自动降级调试桩：全注释态 0 告警，取消注释仅报 UNCOMMENTED_MAIN_DEBUG_BLOCK 且 openpyxl 补列行为精确
+        tpl_path = Path(vf.__file__).resolve().parents[1] / "templates" / "flow_json_to_excel.py.tpl"
+        tpl_src = tpl_path.read_text(encoding="utf-8")
+        p_tpl = self.app_dir / "p_tpl_check.py"
+        p_tpl.write_text(tpl_src, encoding="utf-8")
+        self.assertEqual(vf.validate_single_flow_file(p_tpl), [])
+
+        lines = tpl_src.splitlines()
+        uncommented_lines = []
+        in_mode_a = False
+        for ln in lines:
+            if ln.startswith("### 模式 A"):
+                in_mode_a = True
+                uncommented_lines.append(ln)
+                continue
+            if ln.startswith("### 模式 B"):
+                in_mode_a = False
+            if in_mode_a and ln.startswith("#"):
+                uncommented_lines.append(ln[1:])
+            else:
+                uncommented_lines.append(ln)
+        p_tpl.write_text("\n".join(uncommented_lines) + "\n", encoding="utf-8")
+        uncommented_diags = vf.validate_single_flow_file(p_tpl)
+        self.assertEqual(_codes(uncommented_diags, "ERROR"), set())
+        self.assertEqual(_codes(uncommented_diags, "WARN"), {"UNCOMMENTED_MAIN_DEBUG_BLOCK"})
+        p_tpl.unlink()
+
+        # 9) MULTI_SHEET_SILENT_DROP：openpyxl 循环/并列 create_sheet 多页签却直接单次 data_storage 时必预警；单页签宽表或 remove 默认页签后清零
+        multi_sheet_bad = ratio_fixed.replace(
+            "        wb.save(file_path)",
+            "        for _extra in ('趋势', '渠道'):\n"
+            "            _ws2 = wb.create_sheet(title=_extra)\n"
+            "            _ws2.cell(row=1, column=1, value='日期').number_format = '@'\n"
+            "        wb.save(file_path)",
+        )
+        p_ms = self.app_dir / "p_multisheet.py"
+        p_ms.write_text(multi_sheet_bad, encoding="utf-8")
+        self.assertIn("MULTI_SHEET_SILENT_DROP", _codes(vf.validate_single_flow_file(p_ms), "WARN"))
+
+        parallel_two_sheets_bad = ratio_fixed.replace(
+            "        wb.save(file_path)",
+            "        _ws2 = wb.create_sheet(title='副表')\n"
+            "        _ws2.cell(row=1, column=1, value='日期').number_format = '@'\n"
+            "        wb.save(file_path)",
+        )
+        p_ms.write_text(parallel_two_sheets_bad, encoding="utf-8")
+        self.assertIn("MULTI_SHEET_SILENT_DROP", _codes(vf.validate_single_flow_file(p_ms), "WARN"))
+
+        single_sheet_replaced = ratio_fixed.replace(
+            "        ws = wb.active",
+            "        wb.remove(wb.active)\n        ws = wb.create_sheet(title='拉新宽表')",
+        )
+        p_ms.write_text(single_sheet_replaced, encoding="utf-8")
+        self.assertEqual(vf.validate_single_flow_file(p_ms), [])
+        p_ms.unlink()
 
 
 if __name__ == "__main__":

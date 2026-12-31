@@ -210,7 +210,7 @@ def _infer_xinge_extension_hint(
     if "昨日数据更新" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process79"):
         return "信鸽等价映射：`a8509353705923231744.tools_module.judg_yesterday_data_update(file_path=..., col_name=..., judg_date=..., end_date=...)`"
     if "日周月日期" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process89"):
-        return "信鸽等价映射：`a8509353705923231744.tools_module.generate_date_data_dwm(day_type=..., stat_date=...)`（`'scope'` 直接取 `(start_date, end_date)`）"
+        return "信鸽等价映射：`a8509353705923231744.tools_module.generate_date_data_dwm(day_type=..., stat_date=...)`（该函数没有 `'scope'` 分支，区间直接取 `(start_date, end_date)`）"
     if "当前是否补数" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process93"):
         return "信鸽等价映射：`a8509353705923231744.tools_module.judg_data_is_back(glv_c=GLV_Z, start_date=...)`"
     if "获取账号流程配置" in instruction_name or (activity_code == "activity_7d3d5b02" and sub_target == "process107"):
@@ -253,9 +253,17 @@ class VarBinding:
     lineno: int = 0
 
 
+def _read_export_text(path: Path) -> str:
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030")
+
+
 def _read_json_file(path: Path) -> Any:
-    """以 UTF-8（兼容 BOM）安全读取 JSON 文件。"""
-    text = path.read_text(encoding="utf-8-sig")
+    """兼容 UTF-8、BOM 与历史 Windows 导出。"""
+    text = _read_export_text(path)
     return json.loads(text)
 
 
@@ -297,12 +305,15 @@ def _locate_flow_by_name(
     query = target_name.strip()
     norm_query = _normalize_flow_name(query)
 
-    # 1. 精确匹配中文名或文件名
-    for flow in flows:
-        fname = str(flow.get("name", "")).strip()
-        fcode = str(flow.get("filename", "")).strip()
-        if fname == query or fcode == query or f"{fcode}.py" == query:
-            return project_root, robot_dir, flow, []
+    # 显式文件名可用于消歧。同名中文流程必须返回所有候选，不能静默取首条。
+    by_file = [
+        f for f in flows if query and query in (f.get("filename"), f"{f.get('filename')}.py")
+    ]
+    exact = by_file or [f for f in flows if query and str(f.get("name", "")).strip() == query]
+    if len(exact) == 1:
+        return project_root, robot_dir, exact[0], []
+    if exact:
+        return project_root, robot_dir, None, exact
 
     # 2. 全半角括号归一化精确匹配（唯一命中时直接采用）
     norm_matches = [
@@ -310,6 +321,9 @@ def _locate_flow_by_name(
     ]
     if len(norm_matches) == 1:
         return project_root, robot_dir, norm_matches[0], []
+
+    if norm_matches:
+        return project_root, robot_dir, None, norm_matches
 
     # 3. 构造模糊候选列表（绝不扫描源码文件）
     scored: List[Tuple[float, Dict[str, Any]]] = []
@@ -896,9 +910,10 @@ class ExtensionMetadataResolver:
     def _inspect_ext_source(py_path: Path, pkg_dir: Optional[Path] = None) -> Dict[str, Any]:
         """定点解析单个扩展子流程源码的出入参，以及内部引用的同包 Python 模块与 resources 资源文件。"""
         if not py_path.is_file():
-            return {"inputs": [], "outputs": [], "invoked_modules": [], "resource_files": []}
+            assets = _collect_app_resource_files(pkg_dir, pkg_dir) if pkg_dir else []
+            return {"inputs": [], "outputs": [], "invoked_modules": [], "resource_files": assets}
         try:
-            tree = _parse_ast_quiet(py_path.read_text(encoding="utf-8-sig"), filename=str(py_path))
+            tree = _parse_ast_quiet(_read_export_text(py_path), filename=str(py_path))
         except Exception:
             return {"inputs": [], "outputs": [], "invoked_modules": [], "resource_files": []}
 
@@ -929,11 +944,13 @@ class ExtensionMetadataResolver:
                     kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
                     mod_node = kw_map.get("module")
                     fn_node = kw_map.get("function")
-                    mod_name = mod_node.value if isinstance(mod_node, ast.Constant) and isinstance(mod_node.value, str) else ""
-                    fn_name = fn_node.value if isinstance(fn_node, ast.Constant) and isinstance(fn_node.value, str) else ""
+                    mod_name = _eval_template(mod_node, {}, strict_static=True) or ""
+                    fn_name = _eval_template(fn_node, {}, strict_static=True) or ""
                     if mod_name and (mod_name, fn_name) not in seen_mods:
                         seen_mods.add((mod_name, fn_name))
                         rel_parts = [p for p in mod_name.strip().lstrip(".").split(".") if p]
+                        if not rel_parts or not all(p.isidentifier() for p in rel_parts):
+                            continue
                         cand = base_dir.joinpath(*rel_parts).with_suffix(".py")
                         if not cand.is_file():
                             cand_init = base_dir.joinpath(*rel_parts, "__init__.py")
@@ -949,7 +966,9 @@ class ExtensionMetadataResolver:
                 elif call_name == "xbot_visual.resourcesfile.get_resourcesfile_path":
                     kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
                     fn_arg = kw_map.get("file_name") or (node.args[0] if node.args else None)
-                    res_name = fn_arg.value if isinstance(fn_arg, ast.Constant) and isinstance(fn_arg.value, str) else ""
+                    res_name = _eval_template(fn_arg, {}, strict_static=True) or ""
+                    if res_name and (Path(res_name).is_absolute() or ".." in Path(res_name).parts):
+                        continue
                     if res_name and res_name not in seen_res:
                         seen_res.add(res_name)
                         cand_res = base_dir / "resources" / res_name
@@ -979,6 +998,10 @@ class ExtensionMetadataResolver:
                         if isinstance(slc, ast.Constant) and isinstance(slc.value, str):
                             if slc.value not in outputs:
                                 outputs.append(slc.value)
+        # 一些扩展的资源名只在被调 Python 模块中拼出。只列同包路径，不执行脚本。
+        for item in _collect_app_resource_files(base_dir, base_dir):
+            if item["file_name"] not in seen_res:
+                resource_files.append(item)
         return {
             "inputs": inputs,
             "outputs": outputs,
@@ -1048,7 +1071,7 @@ class CustomModuleResolver:
             return meta
 
         try:
-            source = py_file.read_text(encoding="utf-8-sig")
+            source = _read_export_text(py_file)
             src_lines = source.splitlines()
             tree = _parse_ast_quiet(source, filename=str(py_file))
         except Exception as exc:
@@ -1175,7 +1198,7 @@ def _extract_selectors_from_xml(
         return result
 
     try:
-        raw_xml = xml_path.read_text(encoding="utf-8-sig")
+        raw_xml = _read_export_text(xml_path)
         root = ET.fromstring(raw_xml)
     except Exception as exc:
         return {"__parse_error__": {"error": str(exc), "xml_path": str(xml_path)}}
@@ -1192,9 +1215,11 @@ def _extract_selectors_from_xml(
             cleaned[short_k] = html.unescape(v)
         return cleaned
 
-    for group in list(root):
+    for group in root.iter():
+        if group is not root and _strip_ns(group.tag) != "group":
+            continue
         group_tag = _strip_ns(group.tag)
-        candidates = list(group) if group_tag == "group" else [group]
+        candidates = list(group)
         group_name = group.attrib.get("name", "") if group_tag == "group" else ""
         for sel in candidates:
             if _strip_ns(sel.tag) != "selector":
@@ -1285,11 +1310,11 @@ def _find_upstream_flow_keys(
     results: List[Dict[str, Any]] = []
     seen_pairs: Set[Tuple[str, str]] = set()
 
-    for py_path in sorted(xbot_robot_dir.glob("process*.py"), key=lambda p: p.name):
+    for py_path in [xbot_robot_dir / "main.py"] + sorted(xbot_robot_dir.glob("process*.py")):
         if py_path.stem == target_stem:
             continue
         try:
-            text = py_path.read_text(encoding="utf-8-sig")
+            text = _read_export_text(py_path)
         except Exception:
             continue
         # 原始文本快筛：绝大多数无关子流程直接 O(1) 跳过，通常仅命中 1 个主控调度文件
@@ -1305,6 +1330,9 @@ def _find_upstream_flow_keys(
 
         def _check_target_call(call_node: ast.Call) -> None:
             if _get_dotted_name(call_node.func) != "xbot_visual.process.run":
+                return
+            package = _extract_const_str(_get_kwarg(call_node, "package"))
+            if package and package not in ("__name__", "xbot_robot", "__main__"):
                 return
             proc_val = _extract_const_str(_get_kwarg(call_node, "process"))
             if proc_val not in (target_stem, f"{target_stem}.py"):
@@ -1422,7 +1450,7 @@ def _parse_yingdao_flow(
 ) -> Dict[str, Any]:
     """用 Python AST 深度解析单个影刀 `processN.py`，递归追踪被调同包辅助子流程与自定义 Python 模块。"""
     resolved_file = file_path.resolve()
-    source = resolved_file.read_text(encoding="utf-8-sig")
+    source = _read_export_text(resolved_file)
     line_count = source.count("\n") + 1
     byte_size = resolved_file.stat().st_size
     tree = _parse_ast_quiet(source, filename=str(resolved_file))
@@ -1657,7 +1685,9 @@ def _parse_yingdao_flow(
             dumped_files: List[str] = []
             if dump_dir is not None:
                 dump_dir.mkdir(parents=True, exist_ok=True)
-                req_file = dump_dir / f"req_{req_idx:02d}_{stem}_L{lineno}_{method}.json"
+                safe_method = re.sub(r"[^\w.-]", "_", method)[:48]
+                safe_stem = re.sub(r"[^\w.-]", "_", stem)[:80]
+                req_file = dump_dir / f"req_{req_idx:02d}_{safe_stem}_L{lineno}_{safe_method}.json"
                 dump_payload = {
                     "request_index": req_idx,
                     "flow_file": resolved_file.name,
@@ -1696,7 +1726,7 @@ def _parse_yingdao_flow(
 
                 for c_i, col_cfg in enumerate(col_configs, start=1):
                     suffix = f"_{c_i}" if len(col_configs) > 1 else ""
-                    col_file = dump_dir / f"cols_{req_idx:02d}_{stem}_L{lineno}{suffix}.json"
+                    col_file = dump_dir / f"cols_{req_idx:02d}_{safe_stem}_L{lineno}{suffix}.json"
                     col_file.write_text(
                         json.dumps(col_cfg["raw_columns"], ensure_ascii=False, indent=2),
                         encoding="utf-8",
@@ -1800,8 +1830,9 @@ def _parse_yingdao_flow(
         if fn_name == "xbot_visual.process.run":
             proc_node = _get_kwarg(call, "process") or _get_kwarg(call, "module")
             pkg_node = _get_kwarg(call, "package")
-            proc_val = str(proc_node.value) if isinstance(proc_node, ast.Constant) else _short_unparse(proc_node)
-            pkg_val = str(pkg_node.value) if isinstance(pkg_node, ast.Constant) else _short_unparse(pkg_node)
+            proc_val = _eval_template(proc_node, sym_table, strict_static=True) or _short_unparse(proc_node)
+            explicit_pkg = _eval_template(pkg_node, sym_table, strict_static=True)
+            pkg_val = explicit_pkg or _short_unparse(pkg_node)
 
             inputs_node = _get_kwarg(call, "inputs") or _get_kwarg(call, "params")
             call_inputs: Dict[str, str] = {}
@@ -1827,11 +1858,17 @@ def _parse_yingdao_flow(
                 segs = pkg_val.split(".")
                 if len(segs) >= 2:
                     ext_match = (segs[1], proc_val)
-            elif pkg_val.startswith("activity_"):
+            elif pkg_val.startswith("activity_") or (
+                explicit_pkg and pkg_val.isidentifier() and pkg_val not in ("__name__", "xbot_robot", "__main__")
+            ):
+                # 显式给出的包名不限于 activity_*，同应用调用一般传变量 __name__。
                 ext_match = (pkg_val, proc_val)
 
             if ext_match is not None:
                 act_code, sub_target = ext_match
+                if not act_code.isidentifier() or not sub_target.isidentifier():
+                    semantic_traps.append(f"行 {lineno}: 无法静态确定扩展包或流程名，请核实原始调用")
+                    return
                 ext_info = ext_resolver.resolve(act_code, sub_target, block_label=blk_title)
                 ext_record = {
                     "line": lineno,
@@ -1868,6 +1905,9 @@ def _parse_yingdao_flow(
                 return
 
             # 同应用内部子流程调用（如 process10 / process90）
+            if not proc_val.isidentifier():
+                semantic_traps.append(f"行 {lineno}: 无法静态确定内部子流程名，请核实原始调用")
+                return
             sub_py = robot_dir / f"{proc_val}.py"
             sub_parsed: Optional[Dict[str, Any]] = None
             sub_parse_err: Optional[str] = None
@@ -2175,16 +2215,23 @@ def _parse_yingdao_flow(
                     _walk_stmts(stmt.body, depth + 1)
 
             elif isinstance(stmt, ast.If):
-                if isinstance(stmt.test, ast.Call):
-                    _handle_call(stmt.test, stmt.lineno, depth, [])
+                for cond in ast.walk(stmt.test):
+                    if isinstance(cond, ast.Call) and (
+                        cond is stmt.test or _get_dotted_name(cond.func) == "xbot_visual.workflow.test"
+                    ):
+                        _handle_call(cond, stmt.lineno, depth, [])
                 _walk_stmts(stmt.body, depth + 1)
                 if stmt.orelse:
                     _walk_stmts(stmt.orelse, depth + 1)
+
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                _walk_stmts(stmt.body, depth)
 
             elif isinstance(stmt, ast.Try):
                 _walk_stmts(stmt.body, depth)
                 for h in stmt.handlers:
                     _walk_stmts(h.body, depth)
+                _walk_stmts(stmt.orelse, depth)
                 if stmt.finalbody:
                     _walk_stmts(stmt.finalbody, depth)
 
@@ -2634,10 +2681,16 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
     if not flow["subflow_calls"]:
         lines.append("- 未调用其他同应用 `processM` 辅助子流程。")
     else:
-        for sc in flow["subflow_calls"]:
+        def _nested_calls(parent, caller):
+            for item in parent["subflow_calls"]:
+                yield item, caller
+                if item.get("subflow_detail"):
+                    yield from _nested_calls(item["subflow_detail"], item["process"])
+
+        for sc, caller in _nested_calls(flow, "主流程"):
             cnt = sc.get("total_call_count", 1)
             lines.append(
-                f"### 6.1 `{sc['process']}` —— {sc['flow_name']}（主流程 L{sc['line']} 调用 | 全流程调用频次：{cnt} 次）"
+                f"### 6.1 `{sc['process']}` —— {sc['flow_name']}（{caller} L{sc['line']} 调用 | 全流程调用频次：{cnt} 次）"
             )
             if sc.get("inline_strategy"):
                 lines.append(f"- **内联策略建议**：{sc['inline_strategy']}")
@@ -2687,8 +2740,8 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
     if not flow.get("custom_module_calls"):
         has_sub_cm = any(
             bool((sc.get("subflow_detail") or {}).get("custom_module_calls"))
-            for sc in flow["subflow_calls"]
-        )
+            for sc, _ in _nested_calls(flow, "主流程")
+        ) if flow["subflow_calls"] else False
         if has_sub_cm:
             lines.append("- 主流程未直接调用自定义模块（被调子流程中的自定义模块源码已在上方第 6 节展开）。")
         else:
@@ -2808,7 +2861,7 @@ def _resolve_yingdao_apps_dirs(root_arg: Optional[str]) -> Tuple[Path, List[Path
 
     # 1. 传入的就是单个影刀应用目录
     if (base / "xbot_robot" / "package.json").is_file() or (base / "package.json").is_file():
-        return base, [base.parent]
+        return base, []  # 空集合专指 base 本身，绝不枚举其同级应用。
 
     apps_dirs: List[Path] = []
     # 2. 传入的是 apps 目录本身（下级直接是 <uuid>/xbot_robot/package.json）
@@ -2884,15 +2937,16 @@ def _find_yingdao_apps_and_flows(
     scanned_apps = 0
     matched_apps: List[Dict[str, Any]] = []
 
-    for apps_dir in apps_dirs:
-        try:
-            entries = sorted(os.scandir(apps_dir), key=lambda e: e.name)
-        except OSError:
-            continue
-        for ent in entries:
-            if not ent.is_dir(follow_symlinks=False):
+    for apps_dir in apps_dirs or [base]:
+        if not apps_dirs:
+            app_paths = [base]
+        else:
+            try:
+                with os.scandir(apps_dir) as it:
+                    app_paths = sorted(Path(ent.path) for ent in it if ent.is_dir(follow_symlinks=False))
+            except OSError:
                 continue
-            app_dir = Path(ent.path)
+        for app_dir in app_paths:
             if (app_dir / "xbot_robot" / "package.json").is_file():
                 robot_dir = app_dir / "xbot_robot"
                 pkg_path = robot_dir / "package.json"
@@ -3158,6 +3212,8 @@ def main() -> int:
                 if f.get("filename")
             }
             target_py = robot_dir / f"{matched_flow['filename']}.py"
+            if target_py.resolve().parent != robot_dir.resolve():
+                raise ValueError("package.json 的流程路径越出目标应用")
             if not target_py.is_file():
                 sys.stderr.write(f"错误：package.json 指向的源码文件不存在：{target_py}\n")
                 return 1

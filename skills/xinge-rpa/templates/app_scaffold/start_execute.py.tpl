@@ -16,7 +16,6 @@ def start(account='', shop_name='', data_range='全部', app_process='', shop_nu
     @param p_config: 当前账号扩展配置字典（可选透传）
     @return: bool 所有应执行子流程是否全部成功
     '''
-    _zd_result = True
     err_status = True
     err_msg = None
     retry = int(GLV_Z.get('_glv_retry', 2))
@@ -24,7 +23,8 @@ def start(account='', shop_name='', data_range='全部', app_process='', shop_nu
     end_date = GLV_Z['_glv_E_结束日期']
     shop_unique_tag = f'{account}-{shop_name}'
 
-    for idx in range(retry):
+    for idx in range(max(1, retry)):
+        _zd_result = True
         try:
             # 在此处按标准 dete_exec_msg_sub + save_msg 幂等块顺序追加各业务子流程调度（日志使用已导入的 GLV_LOG.p().info）
 

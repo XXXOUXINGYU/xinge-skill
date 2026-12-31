@@ -20,7 +20,7 @@ web = zweb()
 
 '''
 示例平台-报表模块-网页UI自动化导出
-说明：仅在纯页面交互导出场景使用（注意：若目标存在 HTTP 导出接口但涉及平台加签且无现成企业包方法，严禁退化为脆弱 UI 点击流，应使用 flow_http_export 搭好完整顺序请求框架并将签名留空标注 # TODO: 请开发者在此补充加签逻辑）
+仅用于用户指定的 UI 交互或已确认无可用数据接口的导出。抓包受阻不能自行改为 UI 流程。
 #param
     start_date 开始日期 (YYYY-MM-DD)
     end_date 结束日期 (YYYY-MM-DD)
@@ -30,6 +30,9 @@ web = zweb()
 '''
 def start(start_date, end_date, account, shop_name, flow_name):
     _zd_flow_result = True
+    days = zbot.date.opt_difference_date(start_date, end_date)
+    if days < 0:
+        raise ValueError(f'{flow_name}，开始日期 {start_date} 晚于结束日期 {end_date}')
 
     # 1. 创建本地标准下载目录并按日期循环
     zd_directory = folder_create(
@@ -38,7 +41,6 @@ def start(start_date, end_date, account, shop_name, flow_name):
         data_platform='示例平台',
         data_module='报表'
     )
-    days = zbot.date.opt_difference_date(start_date, end_date)
     for lp_day in range(days + 1):
         tem_date = zbot.date.opt_increment_datetime(
             date_str=start_date,
@@ -61,7 +63,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
         )
         file_path = os.path.join(zd_directory, zd_file_name)
         if os.path.exists(file_path):
-            zbot.file.remove(file_path)
+            os.remove(file_path)
 
         # 3. 打开临时报表页签顺序执行筛选与导出，并在 finally 中严格关闭临时页签
         work_page = None
@@ -101,6 +103,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 zbot.file.wait_file(filepath=file_path, timeout=60)
             if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
                 raise FileNotFoundError(f'{execute_tag}，[下载落盘] 等待导出文件落盘超时或文件为空：{file_path}')
+            with open(file_path, 'rb') as f_head:
+                head_bytes = f_head.read(300).lstrip(b'\xef\xbb\xbf \t\r\n')
+            if head_bytes.startswith((b'{', b'[', b'<')):
+                raise ValueError(f'{execute_tag}，[下载落盘] 响应为 JSON 或网页，请核对登录态与导出权限')
             GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
         finally:
             if work_page is not None:
@@ -142,15 +148,28 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 
 ### 测试（提交前保持全注释防 PY008；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格）
-### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释直跑；外层 __main__ 防 main.py 导入误执行）：
+### 模式 A（免后台 param 仅测下载与补列：选中下方模式 A 整块一键取消注释直跑；本机无 WPS 时自动降级 openpyxl 模拟补列）：
 #if __name__ == '__main__':
-#    import datetime, global_data
+#    import datetime, global_data, time, winreg, openpyxl
 #    global_data.config(['main.py'])
 #    GLV_Z.update({'_glv_directory': GLV_Z.get('_glv_directory', r'C:\RPA下载'), '_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
-#    save_msg = lambda *a, **kw: True
+#    save_msg = lambda *a, **kw: True; data_storage = lambda *a, **kw: None
+#    try: winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, 'ket.Application').Close()
+#    except OSError:
+#        def add_excel_col(file_path, add_col, glv, sheet_name='', excel_head_row=1, del_excel_before=0, del_excel_after=0, **kw):
+#            wb = openpyxl.load_workbook(file_path); ws = wb[sheet_name] if sheet_name else wb.active
+#            if del_excel_before > 0 and ws.max_row > del_excel_before + excel_head_row: ws.delete_rows(1, del_excel_before)
+#            if del_excel_after > 0 and ws.max_row > del_excel_after + excel_head_row: ws.delete_rows(ws.max_row - del_excel_after + 1, del_excel_after)
+#            hdr = [ws.cell(excel_head_row, c).value for c in range(1, ws.max_column + 1)]; base = ws.max_column + 1
+#            for i, (k, v) in enumerate(list(dict(add_col, 时间戳=time.strftime('%Y-%m-%d %H:%M:%S')).items()) if ws.max_row > excel_head_row and '时间戳' not in hdr else []):
+#                sv = v[1:] if isinstance(v, str) and v.startswith("'") else ('' if v is None else str(v))
+#                for r in range(excel_head_row, ws.max_row + 1): ws.cell(r, base + i, k if r == excel_head_row else sv).number_format = '@'
+#            wb.save(file_path); rc = ws.max_row; wb.close(); return rc, (hdr[0] if len(hdr) == 1 else hdr)
 #    _d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 #    _ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-网页UI自动化导出')
 #    GLV_LOG.p().info(f'单文件调试结果: {_ok}')
-### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认免查线上幂等、保留 save_msg 覆写与 way=0 防污染正式库，真测入库再删）：
+### 模式 B（真实账号调试）用下方两行替换模式 A 的 GLV_Z.update 行。默认禁写，保留所有保护。
+### 明确授权真入库且 WPS 可用时，保留 paramItal，同步移除三处保护（含两项函数覆写）。
+### 删除整行 save_msg / data_storage 覆写，删除 way=0 覆写，删除 GLV_Z.pop('_glv_robotId', None)。
 #    from a8509353705923231744.param_module import paramItal
 #    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}; GLV_Z.pop('_glv_robotId', None)

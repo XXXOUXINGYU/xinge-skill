@@ -31,14 +31,15 @@ web = zweb()
 '''
 def start(start_date, end_date, account, shop_name, flow_name):
     _zd_flow_result = True
+    days = zbot.date.opt_difference_date(start_date, end_date)
+    if days < 0:
+        raise ValueError(f'{flow_name}，开始日期 {start_date} 晚于结束日期 {end_date}')
 
     # 1. 获取当前已登录网页并提取会话凭证（动态读取 UA 防 SC002，严禁写死租户/店铺 ID）
     page = web.get_current_page()
     page.goto('https://example.com/merchant/report/list')
     time.sleep(5)
-    ck = page.get_cookies()
-    cookie_str = ck.str
-    tenant_id = ck.dic.get('u_co_id', '')
+    cookie_str = page.get_cookies().str
     user_agent = page.get_user_agent()
 
     # 2. 创建本地标准下载目录并按日期循环
@@ -48,7 +49,6 @@ def start(start_date, end_date, account, shop_name, flow_name):
         data_platform='示例平台',
         data_module='报表'
     )
-    days = zbot.date.opt_difference_date(start_date, end_date)
     for lp_day in range(days + 1):
         tem_date = zbot.date.opt_increment_datetime(
             date_str=start_date,
@@ -74,7 +74,7 @@ def start(start_date, end_date, account, shop_name, flow_name):
             os.remove(file_path)
 
         # 4. 发起导出任务并轮询下载（或使用 page.downlaod / page.httpsend 借浏览器同源会话直下）
-        # [方式 A 示例] 免签（R0）或已拼好签名的同源 GET 直链下载（SDK 原生拼写 downlaod 底层同调 httpsend，仅 sleep(1) 即返回，须在 finally 清理 web_data 并轮询落盘）：
+        # 方式 A、B、C 取实际命中的一种。A 适合浏览器 GET 直链，downlaod 返回后还须验证落盘。
         # try:
         #     dl_res = page.downlaod(url=direct_download_url, path=zd_directory, file_name=zd_file_name)
         # finally:
@@ -84,7 +84,9 @@ def start(start_date, end_date, account, shop_name, flow_name):
         #     if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
         #         break
         #     time.sleep(1)
-        # [方式 B 示例] 免签（R0）或已拼好签名的同源会话发包直落盘（注意：httpthissend 由扩展隔离域代发，不会触发页面主世界 bdms/webmssdk 自动补签！R6 主世界挂签请见 browser-capture-workflow.md §3 用 page.executescriptV3）：
+        # else:
+        #     raise TimeoutError(f'{execute_tag}，[下载落盘] 等待文件超时')
+        # 方式 B 用同源会话发包直落盘，扩展隔离域代发不等于页面内请求。req_headers 在使用前按真实契约定义。
         # try:
         #     dl_res = page.httpsend(method='GET', func='httpthissend', url=signed_or_free_url, header=req_headers, filename=file_path, timeout=60)
         # finally:
@@ -94,9 +96,10 @@ def start(start_date, end_date, account, shop_name, flow_name):
         #     if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
         #         break
         #     time.sleep(1)
-        # [方式 C 示例] 标准异步创建导出任务 -> 按精确 task_id 轮询 -> 流式下载落盘：
-        ts_ms = int(time.time() * 1000)
-        export_url = f'https://example.com/api/report/create_export?owner_co_id={tenant_id}&ts___={ts_ms}'
+        # else:
+        #     raise TimeoutError(f'{execute_tag}，[下载落盘] 等待文件超时')
+        # [方式 C 示例] 提交异步导出，按 task_id 轮询，再下载落盘。
+        export_url = 'https://example.com/api/report/create_export'
         req_headers = {
             'Accept': 'application/json, text/plain, */*',
             'Content-Type': 'application/json;charset=UTF-8',
@@ -108,25 +111,22 @@ def start(start_date, end_date, account, shop_name, flow_name):
         export_payload = {
             'begin_date': tem_date,
             'end_date': tem_date,
-            # 若接口涉及加签：按 R0/R6/R5/R1 四级破局阶梯依次验证（既有复用 -> R0 消融 -> R6 页面 XHR 原厂自动挂签 -> R5 原厂 SDK 借签 -> R1 标准摘要）；
-            # 仅当前 4 级实测均未达 S3 判据时，才留空签名变量并标注 TODO，严禁 AI 自行硬啃大体积 JSVMP 混淆源码：
-            # 'sign': sign_val,  # TODO: 请开发者在此补充 sign 加签逻辑
+            # 签名按现场契约和现有能力处理，见 browser-capture-workflow.md §3。普通免签接口零重放。
         }
         create_resp = requests.post(export_url, headers=req_headers, json=export_payload, timeout=30)
         create_resp.raise_for_status()
-        # 非文件下载接口必打截断响应摘要（切片 [:300] 兼顾排障与防 MT003 刷屏）
-        GLV_LOG.p().info(f'{execute_tag}，[提交导出] 响应：{create_resp.text[:300]}')
-        task_id = zbot.text.extract_content(create_resp.text, r'"task_id"\s*:\s*"?(\d+)"?')
-        if not task_id:
-            raise ValueError(f'{execute_tag}，[提交导出] 未获取到有效 task_id：{create_resp.text[:200]}')
+        # 只记录状态和任务编号，不记录完整响应或下载链接。
+        GLV_LOG.p().info(f'{execute_tag}，[提交导出] HTTP {create_resp.status_code}，响应长度={len(create_resp.text)}')
+        task_id = zbot.text.convert_json_object(create_resp.text).get('task_id')
+        if task_id in (None, ''):
+            raise ValueError(f'{execute_tag}，[提交导出] 未获取到有效 task_id，请检查提交响应与登录状态')
         GLV_LOG.p().info(f'{execute_tag}，已提交导出任务：task_id={task_id}')
 
         down_url = ''
         # 注意：影刀 range_iterator(1, 30, 1) 为闭区间，对应 Python range(1, 30 + 1)
-        for round_idx in range(1, 30 + 1):
+        for round_idx in range(1, 31):
             time.sleep(random.randint(5, 8))
-            poll_ts = int(time.time() * 1000)
-            poll_url = f'https://example.com/api/report/export_list?_t={poll_ts}'
+            poll_url = 'https://example.com/api/report/export_list'
             poll_resp = requests.get(poll_url, headers=req_headers, timeout=30)
             poll_resp.raise_for_status()
             task_data = zbot.text.convert_json_object(poll_resp.text)
@@ -134,9 +134,11 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 if str(item.get('id', '')) != str(task_id):
                     continue
                 status = item.get('status', '')
-                # 轮询日志降噪（防 MT003 刷屏）：仅首轮、每 5 轮或完成时打印状态与截断响应摘要
+                if status == '导出失败':
+                    raise ValueError(f'{execute_tag}，[轮询导出] 任务 task_id={task_id} 导出失败')
+                # 只记录匹配任务的状态，避免输出列表中的其他任务与临时下载链接。
                 if round_idx == 1 or round_idx % 5 == 0 or status == '导出完成':
-                    GLV_LOG.p().info(f'{execute_tag}，第 {round_idx} 次轮询 task_id={task_id}，状态={status}，响应：{poll_resp.text[:200]}')
+                    GLV_LOG.p().info(f'{execute_tag}，第 {round_idx} 次轮询 task_id={task_id}，状态={str(status)[:100]}')
                 if status == '导出完成' and item.get('url'):
                     down_url = zbot.text.replace_content(item['url'], r'\u0026', '&')
                     break
@@ -147,7 +149,9 @@ def start(start_date, end_date, account, shop_name, flow_name):
             raise TimeoutError(f'{execute_tag}，[轮询导出] 任务 task_id={task_id} 轮询超时未完成')
 
         # 文件下载接口不打印二进制响应体，打印状态码/元信息后落盘校验文件大小与文件头
-        file_resp = requests.get(down_url, headers=req_headers, timeout=120)
+        # 下载域可能与查询域不同，外域直链不携带查询域的 Cookie。
+        download_headers = req_headers if down_url.startswith(req_headers['Origin'] + '/') else {'User-Agent': user_agent}
+        file_resp = requests.get(down_url, headers=download_headers, timeout=120)
         file_resp.raise_for_status()
         GLV_LOG.p().info(f'{execute_tag}，[下载接口] status={file_resp.status_code}，size={len(file_resp.content)}')
         with open(file_path, 'wb') as f_out:
@@ -155,9 +159,9 @@ def start(start_date, end_date, account, shop_name, flow_name):
         if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
             raise ValueError(f'{execute_tag}，[下载落盘] 文件不存在或为空：{file_path}')
         with open(file_path, 'rb') as f_head:
-            head_bytes = f_head.read(300).lstrip()
-        if head_bytes.startswith((b'{', b'<')):
-            raise ValueError(f"{execute_tag}，[下载落盘] 响应疑似错误报文而非表格文件：{head_bytes.decode('utf-8', errors='replace')}")
+            head_bytes = f_head.read(300).lstrip(b'\xef\xbb\xbf \t\r\n')
+        if head_bytes.startswith((b'{', b'[', b'<')):
+            raise ValueError(f'{execute_tag}，[下载落盘] 响应为 JSON 或网页，请核对登录态与任务状态')
         GLV_LOG.p().info(f'{execute_tag}，文件已落盘：{file_path}（{os.path.getsize(file_path)} bytes）')
 
         # 5. Excel 追加审计列（分天单日/累计快照用 "'" + 日期，区间范围用 f"'{start_date}~{end_date}"；严禁传非空 str_col/flow_key 或 end_excel=True；下载 .csv 防科学计数法须先用 csv+openpyxl 全文本 '@' 转 .xlsx）
@@ -196,15 +200,28 @@ def start(start_date, end_date, account, shop_name, flow_name):
 
 
 ### 测试（提交前保持全注释防 PY008；信鸽 IDE 取消注释只删 '#'，须紧贴 '#' 无空格）
-### 模式 A（免后台 param 仅测下载与补列：选中下方连续 8 行一键取消注释直跑；外层 __main__ 防 main.py 导入误执行）：
+### 模式 A（免后台 param 仅测下载与补列：选中下方模式 A 整块一键取消注释直跑；本机无 WPS 时自动降级 openpyxl 模拟补列）：
 #if __name__ == '__main__':
-#    import datetime, global_data
+#    import datetime, global_data, time, winreg, openpyxl
 #    global_data.config(['main.py'])
 #    GLV_Z.update({'_glv_directory': GLV_Z.get('_glv_directory', r'C:\RPA下载'), '_glv_rowNum': 1, '_glv_数据存储': {'way': 0}, '_glv_otherData': {}})
-#    save_msg = lambda *a, **kw: True
+#    save_msg = lambda *a, **kw: True; data_storage = lambda *a, **kw: None
+#    try: winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, 'ket.Application').Close()
+#    except OSError:
+#        def add_excel_col(file_path, add_col, glv, sheet_name='', excel_head_row=1, del_excel_before=0, del_excel_after=0, **kw):
+#            wb = openpyxl.load_workbook(file_path); ws = wb[sheet_name] if sheet_name else wb.active
+#            if del_excel_before > 0 and ws.max_row > del_excel_before + excel_head_row: ws.delete_rows(1, del_excel_before)
+#            if del_excel_after > 0 and ws.max_row > del_excel_after + excel_head_row: ws.delete_rows(ws.max_row - del_excel_after + 1, del_excel_after)
+#            hdr = [ws.cell(excel_head_row, c).value for c in range(1, ws.max_column + 1)]; base = ws.max_column + 1
+#            for i, (k, v) in enumerate(list(dict(add_col, 时间戳=time.strftime('%Y-%m-%d %H:%M:%S')).items()) if ws.max_row > excel_head_row and '时间戳' not in hdr else []):
+#                sv = v[1:] if isinstance(v, str) and v.startswith("'") else ('' if v is None else str(v))
+#                for r in range(excel_head_row, ws.max_row + 1): ws.cell(r, base + i, k if r == excel_head_row else sv).number_format = '@'
+#            wb.save(file_path); rc = ws.max_row; wb.close(); return rc, (hdr[0] if len(hdr) == 1 else hdr)
 #    _d = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 #    _ok = start(_d, _d, 'demo_account', '示例旗舰店', '示例平台-报表模块-HTTP数据导出')
 #    GLV_LOG.p().info(f'单文件调试结果: {_ok}')
-### 模式 B（有后台 BASE65 参数测真实账号：将上方 GLV_Z.update 行换为下方两行；默认免查线上幂等、保留 save_msg 覆写与 way=0 防污染正式库，真测入库再删）：
+### 模式 B（真实账号调试）用下方两行替换模式 A 的 GLV_Z.update 行。默认禁写，保留所有保护。
+### 明确授权真入库且 WPS 可用时，保留 paramItal，同步移除三处保护（含两项函数覆写）。
+### 删除整行 save_msg / data_storage 覆写，删除 way=0 覆写，删除 GLV_Z.pop('_glv_robotId', None)。
 #    from a8509353705923231744.param_module import paramItal
 #    paramItal(glv=GLV_Z, param='BASE65:<替换为信鸽后台调试参数>'); GLV_Z['_glv_数据存储'] = {'way': 0}; GLV_Z.pop('_glv_robotId', None)

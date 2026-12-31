@@ -13,6 +13,8 @@
 import argparse
 import ast
 import collections
+import filecmp
+import tempfile
 import json
 import os
 import re
@@ -23,6 +25,17 @@ import time
 import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+if __package__:
+    from ._xinge_contracts import (
+        _is_link, _installed_pack, _load_tool_entries, _extract_add_col_calls_keys, _is_main_guard,
+        _pack_imports, _pack_has_module,
+    )
+else:
+    from _xinge_contracts import (
+        _is_link, _installed_pack, _load_tool_entries, _extract_add_col_calls_keys, _is_main_guard,
+        _pack_imports, _pack_has_module,
+    )
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -357,7 +370,7 @@ def _tokens_have_attach_browser_flag(tokens: List[str]) -> bool:
         if not low_t:
             continue
         flag_name = low_t.split("=", 1)[0].strip()
-        if flag_name in _ATTACH_BROWSER_FLAGS:
+        if flag_name in _ATTACH_BROWSER_FLAGS and not low_t.endswith(("=false", "=0", "=")):
             return True
     return False
 
@@ -447,6 +460,27 @@ def _probe_codex_toml(path: Path) -> Dict[str, Any]:
     except OSError:
         return res
 
+    # 3.11+ 使用标准 TOML 解析器，避免注释、其他配置值或禁用的服务冒充参数。
+    try:
+        import tomllib
+    except ImportError:
+        tomllib = None
+    if tomllib is not None:
+        try:
+            servers = tomllib.loads(text).get("mcp_servers", {})
+        except ValueError:
+            return res
+        if isinstance(servers, dict):
+            for name, server in servers.items():
+                if name not in _CHROME_DEVTOOLS_SERVER_KEYS or not isinstance(server, dict) or server.get("enabled") is False:
+                    continue
+                res["configured"] = True
+                res["approval_mode_approved"] = server.get("default_tools_approval_mode") == "approve"
+                res["missing_auto_connect"] = not server.get("server_url") and _srv_missing_attach_arg(server)
+                res["npx_missing_yes"] = _srv_has_npx_missing_yes(server)
+                break
+        return res
+
     in_target_section = False
     found_section = False
     disabled = False
@@ -470,6 +504,8 @@ def _probe_codex_toml(path: Path) -> Dict[str, Any]:
                 in_target_section = False
             continue
         if in_target_section:
+            # 旧 Python 保留引号中的 #，只剥离行尾注释。
+            ln = re.sub(r"""("[^"]*"|'[^']*')|#.*$""", lambda m: m[1] or "", ln)
             sec_lines.append(ln)
             if re.match(r"^enabled\s*=\s*false\b", ln, flags=re.IGNORECASE):
                 disabled = True
@@ -482,8 +518,9 @@ def _probe_codex_toml(path: Path) -> Dict[str, Any]:
     res["configured"] = configured
     res["approval_mode_approved"] = approved
     if configured and not has_url:
-        sec_blob = " ".join(sec_lines).lower()
-        res["missing_auto_connect"] = not any(fl in sec_blob for fl in _ATTACH_BROWSER_FLAGS)
+        tokens = re.findall(r"""["']([^'"]+)["']""", " ".join(sec_lines))
+        res["missing_auto_connect"] = not _tokens_have_attach_browser_flag(tokens)
+        res["npx_missing_yes"] = _srv_has_npx_missing_yes({"args": tokens})
     return res
 
 
@@ -540,6 +577,7 @@ def _probe_single_host_mcp(host: str, home: Path) -> Dict[str, Any]:
             "checked_paths": [str(p)],
             "approval_mode_approved": r["approval_mode_approved"],
             "missing_auto_connect": bool(r.get("missing_auto_connect", False)),
+            "npx_missing_yes": bool(r.get("npx_missing_yes", False)),
         }
     if host == "codebuddy":
         paths = [home / ".codebuddy" / ".mcp.json", home / ".codebuddy" / "mcp.json"]
@@ -832,75 +870,24 @@ def _format_func_signature(fn: ast.FunctionDef) -> str:
 
 
 def _extract_add_col_keys(tree: ast.AST) -> List[str]:
-    """静态提取业务子流程传给 `add_excel_col(...)` 的 `add_col` 字典静态字符串键列表（按原顺序）。"""
-    for fn in tree.body:
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        local_dicts: Dict[str, List[str]] = {}
-        for sub in ast.walk(fn):
-            if (
-                isinstance(sub, ast.Assign)
-                and len(sub.targets) == 1
-                and isinstance(sub.targets[0], ast.Name)
-                and isinstance(sub.value, ast.Dict)
-            ):
-                keys = [
-                    k.value
-                    for k in sub.value.keys
-                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
-                ]
-                if keys:
-                    local_dicts[sub.targets[0].id] = keys
-            elif (
-                isinstance(sub, ast.Assign)
-                and len(sub.targets) == 1
-                and isinstance(sub.targets[0], ast.Subscript)
-                and isinstance(sub.targets[0].value, ast.Name)
-            ):
-                var_n = sub.targets[0].value.id
-                slc = sub.targets[0].slice
-                if isinstance(slc, ast.Constant) and isinstance(slc.value, str) and var_n in local_dicts:
-                    if slc.value not in local_dicts[var_n]:
-                        local_dicts[var_n].append(slc.value)
+    """与校验器共享同一个字典展开逻辑。探针只需要第一组已知审计列。"""
+    return next((keys for _, keys in _extract_add_col_calls_keys(tree) if keys), [])
 
-        for sub in ast.walk(fn):
-            if not isinstance(sub, ast.Call):
-                continue
-            fn_name = ""
-            if isinstance(sub.func, ast.Name):
-                fn_name = sub.func.id
-            elif isinstance(sub.func, ast.Attribute):
-                fn_name = sub.func.attr
-            if fn_name != "add_excel_col":
-                continue
 
-            arg_node: Optional[ast.AST] = None
-            for kw in sub.keywords:
-                if kw.arg == "add_col":
-                    arg_node = kw.value
-                    break
-            if arg_node is None and len(sub.args) >= 2:
-                arg_node = sub.args[1]
-            if arg_node is None:
-                continue
-
-            if isinstance(arg_node, ast.Dict):
-                keys = [
-                    k.value
-                    for k in arg_node.keys
-                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
-                ]
-                if keys:
-                    return keys
-            elif isinstance(arg_node, ast.Name) and arg_node.id in local_dicts:
-                return list(local_dicts[arg_node.id])
-    return []
+def _read_python_text(path: Path) -> str:
+    """探针只读兼容历史 Windows 导出，是否可直接运行由校验器按 Python 编码声明判断。"""
+    data = path.read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("gb18030")
 
 
 def _inspect_python_module(
     py_path: Path,
     module_import: str,
     log_counter: Optional[collections.Counter] = None,
+    required_modules: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """轻量解析本地 `.py` 文件的模块说明、流程入口函数、公开工具函数签名及日志调用统计。"""
     stem = py_path.stem
@@ -924,21 +911,32 @@ def _inspect_python_module(
         "local_imports": [],
         "private_sign_helpers": [],
         "inline_sign_clues": [],
+        "reference_risks": [],
         "add_col_keys": [],
         "uses_execjs": False,
         "syntax_ok": True,
     }
     try:
-        tree = _parse_ast_quiet(py_path.read_text(encoding="utf-8-sig"), filename=str(py_path))
+        source = _read_python_text(py_path)
+        tree = _parse_ast_quiet(source, filename=str(py_path))
     except Exception as exc:
         info["syntax_ok"] = False
         info["parse_error"] = str(exc)
         return info
 
+    if required_modules is not None:
+        required_modules.update(_pack_imports(tree))
     if log_counter is not None:
         _count_logging_calls(tree, log_counter)
 
     info["docstring_title"] = _first_doc_line(ast.get_docstring(tree))
+    if any(_is_main_guard(stmt) for stmt in tree.body):
+        info["reference_risks"].append("未注释__main__")
+    elif re.search(r"(?m)^\s*#\s*if\s+__name__\s*==", source):
+        if not all(marker in source for marker in ("data_storage = lambda", "save_msg = lambda", "ket.Application", "_glv_robotId")):
+            info["reference_risks"].append("旧调试桩")
+    if any(isinstance(n, ast.Constant) and n.value == "_glv_日期对象" for n in ast.walk(tree)):
+        info["reference_risks"].append("含_glv_日期对象")
 
     pack_imps: Set[str] = set()
     local_imps: Set[str] = set()
@@ -1058,6 +1056,7 @@ def _inspect_start_execute(
     start_exec_path: Path,
     module_constants: Optional[Dict[Tuple[str, str], str]] = None,
     log_counter: Optional[collections.Counter] = None,
+    required_modules: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """用 AST 解析顶层 `start_execute.py` 的导入模块、已挂载流程 KEY、子流程调用签名与辅助调用。"""
     result: Dict[str, Any] = {
@@ -1076,12 +1075,14 @@ def _inspect_start_execute(
 
     try:
         tree = _parse_ast_quiet(
-            start_exec_path.read_text(encoding="utf-8-sig"), filename=str(start_exec_path)
+            _read_python_text(start_exec_path), filename=str(start_exec_path)
         )
     except Exception as exc:
         result["parse_error"] = str(exc)
         return result
 
+    if required_modules is not None:
+        required_modules.update(_pack_imports(tree))
     if log_counter is not None:
         _count_logging_calls(tree, log_counter)
 
@@ -1151,7 +1152,7 @@ def _inspect_start_execute(
     static_list_history: Dict[str, List[Tuple[int, List[str]]]] = {}
     tuple_table_first_keys: Dict[str, List[Tuple[int, str]]] = {}
     tuple_table_func_refs: Dict[str, List[Tuple[str, str]]] = {}
-    static_str_vars: Dict[str, str] = {}
+    static_str_vars: Dict[str, List[Tuple[int, Optional[str]]]] = {}
     has_shop_unique_tag = False
     has_tristate_none_check = False
 
@@ -1173,9 +1174,9 @@ def _inspect_start_execute(
             if vname == "shop_unique_tag":
                 has_shop_unique_tag = True
             rhs = node.value
-            if isinstance(rhs, ast.Constant) and isinstance(rhs.value, str):
-                static_str_vars[vname] = rhs.value
-            elif isinstance(rhs, (ast.List, ast.Tuple)):
+            value = rhs.value if isinstance(rhs, ast.Constant) and isinstance(rhs.value, str) else None
+            static_str_vars.setdefault(vname, []).append((node.lineno, value))
+            if isinstance(rhs, (ast.List, ast.Tuple)):
                 vals = [
                     str(e.value)
                     for e in rhs.elts
@@ -1349,7 +1350,8 @@ def _inspect_start_execute(
                         }
                     )
                 elif isinstance(curr_node, ast.Name) and curr_node.id in static_str_vars:
-                    val_s = static_str_vars[curr_node.id]
+                    history = (h for h in static_str_vars[curr_node.id] if h[0] < node.lineno)
+                    val_s = max(history, key=lambda h: h[0], default=(0, None))[1] or curr_node.id
                     mounted_keys.append({"line": node.lineno, "key": curr_node.id, "expanded_keys": [val_s]})
                 else:
                     raw_k = _short_expr(curr_node)
@@ -1554,7 +1556,7 @@ def _scan_pack_ast_signatures(pack_dir: Path) -> Tuple[Dict[str, List[str]], Lis
         if py_file.stem in _SKIP_PACK_MODULE_STEMS or "测试" in py_file.stem:
             return
         try:
-            tree = _parse_ast_quiet(py_file.read_text(encoding="utf-8-sig"), filename=str(py_file))
+            tree = _parse_ast_quiet(_read_python_text(py_file), filename=str(py_file))
         except Exception:
             return
         sigs: List[str] = []
@@ -1649,9 +1651,14 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
     module_constants: Dict[Tuple[str, str], str] = {}
     inspected_top_modules: List[Dict[str, Any]] = []
 
+    required_modules: Set[str] = set()
+    for name in ("main.py", "global_data.py", "__init__.py"):
+        if (app_dir / name).is_file():
+            required_modules.update(_read_pack_imports(app_dir / name))
     for py_path in top_py_files:
-        m_info = _inspect_python_module(py_path, py_path.stem, log_counter=log_counter)
-        for ck, cv in m_info.get("exported_constants", {}).items():
+        m_info = _inspect_python_module(py_path, py_path.stem, log_counter, required_modules)
+        # 常量值仅供解析调度 KEY，不在报告中展开任意配置或凭据。
+        for ck, cv in m_info.pop("exported_constants", {}).items():
             module_constants[(py_path.stem, ck)] = cv
         inspected_top_modules.append(m_info)
 
@@ -1668,7 +1675,7 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
                 continue
             sub_py = Path(sub_e.path)
             mod_imp = pkg_dir.name if sub_py.name == "__init__.py" else f"{pkg_dir.name}.{sub_py.stem}"
-            sub_info = _inspect_python_module(sub_py, mod_imp, log_counter=log_counter)
+            sub_info = _inspect_python_module(sub_py, mod_imp, log_counter, required_modules)
             sub_info["filename"] = f"{pkg_dir.name}/{sub_py.name}"
             inspected_pkg_modules.append(sub_info)
 
@@ -1676,6 +1683,7 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
         app_dir / "start_execute.py",
         module_constants=module_constants,
         log_counter=log_counter,
+        required_modules=required_modules,
     )
     dispatched_mod_set = set(start_exec_info.get("dispatched_flow_modules", []))
     dispatched_entry_map = start_exec_info.get("dispatched_entry_funcs_by_mod", {})
@@ -1782,18 +1790,15 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
         bf["inline_sign_clues"] = clues[:3]
 
     # 读取 _tools.json
+    tools_fault = None
     tools_meta: Dict[str, Dict[str, Any]] = {}
     tools_json_path = app_dir / "_tools.json"
     if tools_json_path.is_file():
         try:
-            raw_tools = _read_json(tools_json_path)
-            if isinstance(raw_tools, list):
-                for item in raw_tools:
-                    if isinstance(item, dict) and item.get("id"):
-                        pack_key = f"a{item['id']}" if not str(item["id"]).startswith("a") else str(item["id"])
-                        tools_meta[pack_key] = item
-        except Exception:
-            pass
+            entries = _load_tool_entries(tools_json_path.read_bytes())
+            tools_meta = {"a" + k: item for k, item in entries.items()}
+        except (ValueError, OSError) as exc:
+            tools_fault = str(exc)
 
     # 解析顶层 a<数字> 指令集（显式跳过嵌套 a*/a*）
     packs_report: List[Dict[str, Any]] = []
@@ -1825,7 +1830,8 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
                 ),
                 "current_version": tmeta.get("currentVersion"),
                 "latest_version": tmeta.get("latestVersion"),
-                "local_dir_present": True,
+                "local_dir_present": _installed_pack(pdir),
+                "registered": pname in tools_meta,
                 "config_json_present": cfg_path.is_file(),
                 "config_entries": cfg_items,
                 "module_signatures": ast_sigs,
@@ -1842,6 +1848,7 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
                     "current_version": tmeta.get("currentVersion"),
                     "latest_version": tmeta.get("latestVersion"),
                     "local_dir_present": False,
+                    "registered": True,
                     "config_json_present": False,
                     "config_entries": [],
                     "module_signatures": {},
@@ -1873,8 +1880,16 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
     recommended_prefix = inferred_prefixes[0] if inferred_prefixes else "flow_"
     dominant_add_col_keys = list(add_col_counter.most_common(1)[0][0]) if add_col_counter else []
     is_blank_new_app = len(business_flows) == 0
-    has_base_flow_pack = any(p["pack_id"] == "a8509353705923231744" for p in packs_report)
-    installed_local_pack_ids = {p["pack_id"] for p in packs_report if p.get("local_dir_present")}
+    missing_modules = sorted(
+        name for name in required_modules
+        if not _pack_has_module(app_dir / name.partition(".")[0], name)
+    )
+    incomplete_packs = {name.partition(".")[0] for name in missing_modules}
+    installed_local_pack_ids = {
+        p["pack_id"] for p in packs_report if p["local_dir_present"] and p["registered"]
+        and str(p.get("current_version", "")).isdigit() and p["pack_id"] not in incomplete_packs
+    }
+    has_base_flow_pack = "a8509353705923231744" in installed_local_pack_ids
     missing_core_packs = [
         pid
         for pid in ("a8509353705923231744", "a8499646584401379328")
@@ -1918,8 +1933,10 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
         "elapsed_ms": elapsed_ms,
         "is_blank_new_app": is_blank_new_app,
         "has_base_flow_pack": has_base_flow_pack,
+        "tools_error": tools_fault,
         "is_registered_xinge_app": is_registered_xinge_app,
         "missing_core_packs": missing_core_packs,
+        "missing_pack_modules": missing_modules,
         "framework_files_present": framework_files_present,
         "pip_requirements": pip_requirements,
         "scaffold_initialized": all(
@@ -1950,14 +1967,14 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
     }
 
 
-def _render_markdown(data: Dict[str, Any]) -> str:
+def _render_markdown(data: Dict[str, Any], brief: bool = False) -> str:
     lines: List[str] = []
     lines.append(f"# 信鸽目标环境探查报告 (`{Path(data['app_dir']).name}`)")
     lines.append("")
     lines.append("## 1. 目录、骨架与工程日志规范")
     lines.append(f"- **应用根目录**：`{data['app_dir']}`（探查耗时：`{data['elapsed_ms']} ms`）")
     if data["target_py_file"]:
-        status_str = "已存在（将直接覆写/更新该文件）" if data["target_py_exists"] else "尚未创建（将按该指定路径新建）"
+        status_str = "已存在（未获覆盖授权请先确认）" if data["target_py_exists"] else "尚未创建（将按该指定路径新建）"
         lines.append(f"- **指定目标 `.py` 文件**：`{data['target_py_file']}`（{status_str}）")
     lines.append(
         f"- **框架入口文件**：`{', '.join(data['framework_files_present']) or '无'}`"
@@ -1969,14 +1986,37 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             "信鸽客户端不会识别或同步手动新建的本地文件夹，全新应用须先在信鸽客户端「新建项目」拿到 19 位目录后再开发。"
         )
     missing_packs = data.get("missing_core_packs") or []
-    if missing_packs:
+    if data.get("tools_error"):
+        lines.append(f"- **[清单异常]** 请先恢复有效的 `_tools.json`，未自动覆盖。{data['tools_error']}")
+    elif missing_packs and not data.get("bootstrap_actions", {}).get("unresolved_packs"):
         pack_labels = ", ".join(
             f"`{pid}`（{_KNOWN_PUBLIC_PACK_NAMES.get(pid, pid)}）" for pid in missing_packs
         )
         lines.append(
-            f"- **[缺失核心基础包提醒]** 本地缺少核心基础指令集：{pack_labels}；"
-            "信鸽新建空白项目默认仅含空 `_tools.json`（`[]`），请先在信鸽客户端安装基础流程/工具指令集，否则单独运行子流程将报 `ModuleNotFoundError`。"
+            f"- **[缺失核心基础包提醒]** 物理包或版本登记不完整：{pack_labels}。"
+            "开发时用 `--ensure-packs` 核实并成对补齐，受限搜索保留 `--root`。"
         )
+    if data.get("missing_pack_modules"):
+        lines.append("- **[缺失导入模块]** " + ", ".join(data["missing_pack_modules"]))
+    bs = data.get("bootstrap_actions") or {}
+    if bs:
+        if bs.get("created_scaffold_files"):
+            lines.append(f"- **[已自动补齐骨架文件]**：{', '.join(f'`{x}`' for x in bs['created_scaffold_files'])}")
+        if bs.get("installed_packs"):
+            inst_str = ", ".join(
+                f"`a{it['id']}`（{it.get('name', '')} v{it.get('version', '?')}，源自 `{it.get('source', '')}`）"
+                for it in bs["installed_packs"]
+            )
+            lines.append(f"- **[已自动成对装配公共指令集与 `_tools.json`]**：{inst_str}")
+        if bs.get("unresolved_packs"):
+            unres_str = ", ".join(f"`a{pid}`" for pid in bs["unresolved_packs"])
+            lines.append(
+                f"- **[未解决的依赖]** {unres_str}。请核对下列原因并在信鸽客户端补齐后复检，暂不可投产。"
+            )
+            for pid, reason in bs.get("unresolved_reasons", {}).items():
+                lines.append(f"  - a{pid} {reason}")
+        if bs.get("tools_backup"):
+            lines.append(f"- 原始清单备份 `{bs['tools_backup']}`")
     if data.get("pip_requirements"):
         lines.append(f"- **额外 Python 依赖声明 (`_lib.py`)**：{', '.join(f'`{r}`' for r in data['pip_requirements'])}")
     lc = data["logging_convention"]
@@ -2009,34 +2049,19 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             )
             if mp.get("install_command"):
                 lines.append(f"- **一键增量安装命令**：`{mp['install_command']}`")
-            lines.append(
-                "- **硬指令**：若新建流程需浏览器抓包且用户未明确指定其他工具，**必须立即停在只读阶段，仅用 1 句话简洁询问用户是否代为安装配置，严禁改用任何其他浏览器工具或退化编写 UI 点击流！**"
-            )
+            lines.append("- 仅需在线抓包时再处理，未获授权不改配置。")
         elif status == "MCP_MISSING_AUTOCONNECT":
             lines.append(
-                f"- **[MCP_MISSING_AUTOCONNECT]** 当前客户端 (`{host}`) 已配置 `chrome-devtools` MCP"
-                f"（配置源：`{mp.get('source')}`），但**缺少 `--autoConnect` 参数** | Chrome 调试状态：{dt_str}"
-            )
-            lines.append(
-                "- **硬指令（严禁调用 `list_pages` 防弹空白受控窗口！）**：缺少 `--autoConnect` 时一旦调用 `list_pages` / `new_page`，"
-                "`chrome-devtools-mcp` 会立即用 Puppeteer 新开一个 `about:blank` 空白受控 Chrome 窗口（顶部显示“Chrome 正受到自动测试软件的控制”），无法接管用户已登录浏览器！"
-                "**必须立即停在只读阶段（0 `chrome-devtools` 工具调用、0 代码写入），仅用 1 句话询问用户**："
-                f"“检测到当前 `chrome-devtools` MCP 配置（`{mp.get('source')}`）缺少 `--autoConnect` 参数（调用会新开空白浏览器而非接管你已登录的窗口），需要我现在帮你补上吗？”"
+                f"- **[MCP_MISSING_AUTOCONNECT]** `{host}` 配置 `{mp.get('source')}` 缺少接管参数。"
+                "抓包前先核实 `--autoConnect`，暂不调 `list_pages`，防止另起空白浏览器。"
             )
         elif status == "MCP_CONFIGURED":
             lines.append(
-                f"- **[MCP_CONFIGURED]** 当前客户端 (`{host}`) 已配置 `chrome-devtools` MCP（含 `--autoConnect`）"
-                f"（配置源：`{mp.get('source')}`）| Chrome 调试状态：{dt_str}"
+                f"- **[MCP_CONFIGURED]** 已找到 `{host}` 的连接配置 `{mp.get('source')}`，"
+                f"尚未验证会话。{dt_str}"
             )
-            if host == "codex" and not mp.get("approval_mode_approved"):
-                lines.append(
-                    '- **[Codex 审批提示]** 当前 `[mcp_servers.chrome-devtools]` 未设置 `default_tools_approval_mode = "approve"`；'
-                    '若无头/自动会话报 `MCP tool call requires approval`，请立即停在只读阶段提示用户在 `~/.codex/config.toml` 的 `[mcp_servers.chrome-devtools]` 下添加 `default_tools_approval_mode = "approve"`，严禁改用其他工具或退化 UI 点击流。'
-                )
             if mp.get("npx_missing_yes"):
-                lines.append(
-                    '- **[MCP 启动参数提醒]** 当前 `chrome-devtools` 配置调用 `npx` 未传 `"-y"`，包更新时可能弹出交互确认阻塞 stdio 握手，建议在 `args` 的 `"npx"` 后补充 `"-y"`。'
-                )
+                lines.append("- npx 缺少 `-y`，交互式安装确认可能阻塞启动。")
         else:
             summary_items = mp.get("all_hosts_summary") or []
             if summary_items:
@@ -2045,9 +2070,9 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                     if not it["configured"]:
                         st_lbl = "未配置"
                     elif it.get("missing_auto_connect"):
-                        st_lbl = "缺--autoConnect(调用必弹空白窗口!)"
+                        st_lbl = "缺接管参数"
                     else:
-                        st_lbl = "已就绪"
+                        st_lbl = "已配置"
                     parts.append(f"`{it['host']}`: {st_lbl}")
                 lines.append(f"- **未唯一识别当前宿主 (`unknown`)，本机各客户端 `chrome-devtools` 配置汇总**：{', '.join(parts)} | Chrome 调试状态：{dt_str}")
             else:
@@ -2109,6 +2134,7 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                 tags.append("临时待单测")
             else:
                 tags.append("未挂载")
+            tags.extend(bf.get("reference_risks") or [])
             sigs = ", ".join(f"`{s}`" for s in bf["entry_functions"]) or "无标准入口"
             title_part = f" — {bf['docstring_title']}" if bf["docstring_title"] else ""
             clues_list = bf.get("inline_sign_clues") or []
@@ -2119,26 +2145,11 @@ def _render_markdown(data: Dict[str, Any]) -> str:
             )
             lines.append(f"  - `{bf['filename']}` [{', '.join(tags)}]{title_part} | 入口: {sigs}{clue_part}")
     else:
-        lines.append("- **业务子流程清单**：当前目录暂无既有业务子流程 `.py`（全新空白应用）。")
-        lines.append(
-            "- **[空白新应用骨架对齐引导]**：当前工程无任何既有兄弟子流程代码可参考！生成代码前请按业务形态读取 "
-            "`<CORE_DIR>/templates/flow_http_export.py.tpl` / `flow_json_to_excel.py.tpl` / `flow_ui_automation.py.tpl`，"
-            "对齐外层单函数骨架（默认 5 参数 `def start(start_date, end_date, account, shop_name, flow_name):`，"
-            "顶层仅 `web = zweb()`，地道变量名 `_zd_flow_result`/`zd_directory`/`execute_tag`/`zd_file_name` 与 `#if __name__ == '__main__':` 连续 8 行调试桩），"
-            "内部取数、拼表与循环形态完全按真实接口灵活编写（勿生搬硬套分页或冗余转换）！"
-        )
+        lines.append("- 未识别到既有业务流。开发时选择相应模板，默认 `start(start_date, end_date, account, shop_name, flow_name)`。")
         missing_fw = [f for f in ("main.py", "global_data.py", "start_execute.py") if f not in data["framework_files_present"]]
-        if missing_fw or not data.get("has_base_flow_pack"):
-            fw_hint = f"缺少框架文件 `{', '.join(missing_fw)}`" if missing_fw else "框架入口已就绪"
-            pack_hint = (
-                "未检测到纵道基础流程指令集 `a8509353705923231744`（该包只能由信鸽客户端云端引入，严禁 Agent 改写 `_tools.json` 或从本机其他项目硬拷 `a*` 目录，仅在最终交付卡片第 ② 段首行加粗提醒用户先在客户端引入）"
-                if not data.get("has_base_flow_pack")
-                else "已检测到基础流程指令集"
-            )
-            lines.append(
-                f"- **[空白新应用自动初始化指引]**：检测到当前目录{fw_hint}，且{pack_hint}。"
-                "**严禁以确认骨架、确认流程中文 KEY、页面无导出按钮拼表口径或缺少指令集为由中途暂停让用户回复确认**：请自主拍板直接基于 `<CORE_DIR>/templates/app_scaffold/` 仅补齐缺失的 `main.py`/`global_data.py`/`start_execute.py`（绝不覆盖已有文件，**绝不创建或改写 `_tools.json`**）并挂载新业务子流程，一气呵成交付！"
-            )
+        if missing_fw:
+            lines.append(f"- 缺少 {', '.join(missing_fw)}。仅开发任务使用 `--init-scaffold` 补缺，按真实接口接入登录。")
+    lines.append("- 兄弟流只参考签名、日志、审计列与鉴权。建表和连续 19 行模式 A 调试桩以最新 `.tpl` 为准。")
     lines.append("")
 
     lines.append("## 3. 本地可复用工具与加签模块（优先直接 `import` 复用，严禁重复造 `*_utils.py`）")
@@ -2158,9 +2169,13 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                 fn_items = [it for it in pub_items if it.get("kind", "function") == "function"]
                 cls_items = [it for it in pub_items if it.get("kind") == "class"]
                 for fn_item in fn_items:
+                    if brief and not fn_item.get("is_sign_entry"):
+                        continue
                     sign_tag = " **[推荐加签入口]**" if fn_item.get("is_sign_entry") else ""
                     doc_part = f" — {fn_item['doc']}" if fn_item["doc"] else ""
                     lines.append(f"  - `{fn_item['signature']}`{sign_tag}{doc_part}")
+                if brief:
+                    continue
                 if len(cls_items) > 3:
                     shown_cls = cls_items[:2]
                     collapsed_cnt = len(cls_items) - len(shown_cls)
@@ -2178,7 +2193,7 @@ def _render_markdown(data: Dict[str, Any]) -> str:
                 lines.append("  - （常量/内部封装模块，无顶层公开函数）")
     if data.get("cross_app_sign_assets"):
         lines.append(
-            "- **本机其他信鸽应用可参考的同平台加签兜底资产**（当前应用尚无加签模块；新建流程请先走 `R0/R6/R5` 浏览器免依赖方案，**仅当 `R0/R6/R5` 均不可用、准备留 `# TODO` 前**，才按需用系统复制命令把对应 `*_sign.py` 与 `.js` 原样拷入当前应用复用并核对 `_lib.py`，**严禁读取大体积混淆 `.js`**）："
+            "- **本机其他信鸽应用可参考的同平台加签兜底资产**。仅列候选。先核对目标工程和迁移源的既有能力、授权范围、参数、版本与依赖，不能仅凭平台同名复制。"
         )
         for ca in data["cross_app_sign_assets"]:
             parts_desc: List[str] = []
@@ -2215,14 +2230,14 @@ def _render_markdown(data: Dict[str, Any]) -> str:
 
         if se["flow_calls"]:
             lines.append("- **业务子流程调度签名**：")
-            for fc in se["flow_calls"]:
+            for fc in (se["flow_calls"][-1:] if brief else se["flow_calls"]):
                 lines.append(f"  - [L{fc['line']}] `{fc['call_signature']}`（共 {fc['arg_count']} 个实参）")
             last_line = max(fc["line"] for fc in se["flow_calls"])
             ref_start = max(1, last_line - 10)
             ref_end = last_line + 14
             lines.append(
                 f"- **安全增量挂载锚点提示**：接通 `start_execute.py` 前，只需定点读取顶部 `import` 区（L1~L25）与末尾调度块（`L{ref_start}~L{ref_end}`），"
-                "100% 沿用该工程真实的局部变量名、分隔线与实参写法在末尾追加新块，严禁改动存量调度块。"
+                "按已有作用域、实参与缩进增量挂载，保留存量调度块。"
             )
     lines.append("")
 
@@ -2232,8 +2247,12 @@ def _render_markdown(data: Dict[str, Any]) -> str:
     else:
         for pk in data["public_packs"]:
             ver = f"v{pk['current_version']}" if pk["current_version"] else "版本未知"
-            loc_tag = "本地源码就绪" if pk["local_dir_present"] else "仅 _tools.json 声明（当前沙箱未拷贝包目录）"
+            loc_tag = "本地源码就绪" if pk["local_dir_present"] else "本地源码缺失"
+            if not pk["registered"]:
+                loc_tag += "，未在 _tools.json 登记"
             lines.append(f"### `{pk['pack_id']}` —— {pk['name']}（{ver}，{loc_tag}）")
+            if brief:
+                continue
             if pk["module_signatures"]:
                 for mod_name, sig_list in pk["module_signatures"].items():
                     sig_preview = ", ".join(f"`{s}`" for s in sig_list)
@@ -2288,13 +2307,11 @@ def _discover_cross_app_sign_assets(
 ) -> List[Dict[str, Any]]:
     """当目标应用自身无加签模块与 `.js` 时，毫秒级轻扫本机 `Xinge/project` 其他应用的同平台现成加签资产（零业务源码读取）。"""
     proj_root: Optional[Path] = None
-    if project_root_arg and project_root_arg.strip():
-        cand = Path(project_root_arg).expanduser().resolve()
-        if (cand / "project").is_dir():
-            cand = cand / "project"
-        if cand.is_dir():
-            proj_root = cand
-    elif app_dir.name.isdigit() and app_dir.parent.parent.is_dir():
+    if project_root_arg is not None:
+        if not project_root_arg.strip():
+            raise ValueError("--root 不得为空")
+        proj_root = _resolve_xinge_project_root(project_root_arg)
+    elif app_dir.name.isdigit() and re.fullmatch(r"[0-9]{19}", app_dir.parent.name):
         proj_root = app_dir.parent.parent.resolve()
     else:
         try:
@@ -2446,7 +2463,9 @@ def _expand_query_terms(query: str) -> Tuple[List[str], Set[str]]:
 
 def _resolve_xinge_project_root(root_arg: Optional[str]) -> Path:
     """定向解析信鸽 `project/` 根目录（绝不跨盘盲扫）。"""
-    if root_arg and root_arg.strip():
+    if root_arg is not None:
+        if not root_arg.strip():
+            raise ValueError("--root 不得为空")
         base = Path(root_arg).expanduser().resolve()
     else:
         local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
@@ -2464,12 +2483,12 @@ def _extract_start_execute_flow_pairs(se_path: Path) -> List[Tuple[str, str]]:
     if not se_path.is_file():
         return []
     try:
-        lines = se_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-    except OSError:
+        lines = _read_python_text(se_path).splitlines()
+    except (OSError, UnicodeError):
         return []
     skip_mods = {
         "GLV_LOG", "GLV_Z", "zbot", "time", "os", "sys", "re", "json", "logging",
-        "datetime", "result", "web", "page", "traceback", "global_data",
+        "datetime", "result", "res", "r", "log", "web", "page", "traceback", "global_data",
     }
     pairs: List[Tuple[str, str]] = []
     seen_keys: Set[str] = set()
@@ -2664,15 +2683,306 @@ def _render_find_markdown(res: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _read_pack_imports(path: Path) -> Set[str]:
+    try:
+        return _pack_imports(_parse_ast_quiet(_read_python_text(path), filename=str(path)))
+    except (OSError, UnicodeError, SyntaxError, ValueError):
+        return set()
+
+
+def _collect_imported_pack_ids_in_app(app_dir: Path, required_modules: Optional[Set[str]] = None) -> List[str]:
+    """扫描应用顶层与本地 1 层工具包 `.py` 中已导入的 `a<15+位数字>` 指令集数字 ID（不含前缀 `a`）。"""
+    found_ids: Set[str] = set()
+    py_candidates: List[Path] = []
+    try:
+        with os.scandir(app_dir) as it:
+            for ent in it:
+                if ent.is_file() and ent.name.endswith(".py") and ent.name != "_lib.py":
+                    py_candidates.append(Path(ent.path))
+                elif (
+                    ent.is_dir(follow_symlinks=False)
+                    and not _RE_PACK_DIR.match(ent.name)
+                    and ent.name not in _SKIP_LOCAL_SUBDIRS
+                    and not ent.name.startswith(".")
+                ):
+                    try:
+                        with os.scandir(ent.path) as sit:
+                            for sent in sit:
+                                if sent.is_file() and sent.name.endswith(".py") and sent.name != "_lib.py":
+                                    py_candidates.append(Path(sent.path))
+                    except OSError:
+                        pass
+    except OSError:
+        return []
+
+    for pf in py_candidates:
+        imports = _read_pack_imports(pf)
+        if required_modules is not None:
+            required_modules.update(imports)
+        found_ids.update(name.partition(".")[0][1:] for name in imports)
+    return sorted(found_ids)
+
+
+def _pack_root_candidates(app_dir: Path, root_arg: Optional[str]) -> List[Path]:
+    """显式根目录是边界。仅标准注册目录可推断同级项目。"""
+    if root_arg is not None:
+        if not root_arg.strip():
+            raise ValueError("--root 不得为空")
+        return [_resolve_xinge_project_root(root_arg)]
+    roots: List[Path] = []
+    if app_dir.name.isdigit() and re.fullmatch(r"[0-9]{19}", app_dir.parent.name):
+        roots.append(app_dir.parent.parent)
+    try:
+        default = _resolve_xinge_project_root(None)
+    except FileNotFoundError:
+        return roots
+    if default not in roots:
+        roots.append(default)
+    return roots
+
+
+def _ignore_pack_noise(folder: str, names: List[str]) -> Set[str]:
+    ignored = set(shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "logs", "*.log", ".git")(folder, names))
+    for name in set(names) - ignored:
+        if _is_link(Path(folder) / name):
+            raise ValueError(f"指令集含链接，不能安全装配：{name}")
+    return ignored
+
+
+def _same_pack_files(left: Path, right: Path) -> bool:
+    # 没有登记记录的本地包，必须逐文件匹配同一来源，不能猜版本。
+    left_names = {p.name for p in left.iterdir()}
+    right_names = {p.name for p in right.iterdir()}
+    left_names -= _ignore_pack_noise(str(left), list(left_names))
+    right_names -= _ignore_pack_noise(str(right), list(right_names))
+    if left_names != right_names:
+        return False
+    for name in left_names:
+        a, b = left / name, right / name
+        if a.is_dir() != b.is_dir():
+            return False
+        if a.is_dir():
+            if not _same_pack_files(a, b):
+                return False
+        elif not filecmp.cmp(a, b, shallow=False):
+            return False
+    return True
+
+
+def _find_best_local_pack_source(
+    pack_num_id: str, exclude_app_dir: Path, search_roots: List[Path],
+    required_modules: Optional[Set[str]] = None,
+) -> Optional[Tuple[Path, Dict[str, Any], str]]:
+    """选择有版本依据的物理来源。仅补登记时须匹配现有文件。"""
+    pack_name = f"a{pack_num_id}"
+    existing = exclude_app_dir / pack_name
+    match_existing = _installed_pack(existing)
+    best_version = -1
+    best = None
+    for root in search_roots:
+        for project in sorted(root.iterdir()):
+            if not project.is_dir() or _is_link(project) or not project.name.isdigit():
+                continue
+            try:
+                versions = sorted(
+                    (v for v in project.iterdir() if v.name.isdigit() and v.is_dir() and not _is_link(v)),
+                    key=lambda v: int(v.name), reverse=True,
+                )
+            except OSError:
+                continue
+            for app in versions:
+                if app == exclude_app_dir:
+                    continue
+                if project.name == pack_num_id:
+                    src = app
+                    if not (app / "_config.json").is_file() or not _installed_pack(app):
+                        continue
+                    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(app.stat().st_mtime))
+                    meta = {
+                        "id": pack_num_id, "name": _KNOWN_PUBLIC_PACK_NAMES.get(pack_name, pack_name),
+                        "currentVersion": app.name, "currentTime": stamp,
+                        "latestVersion": app.name, "latestTime": stamp,
+                    }
+                else:
+                    src = app / pack_name
+                    tools = app / "_tools.json"
+                    if not _installed_pack(src) or not tools.is_file() or _is_link(tools):
+                        continue
+                    try:
+                        meta = _load_tool_entries(tools.read_bytes()).get(pack_num_id, {})
+                    except (ValueError, OSError):
+                        continue
+                ver = str(meta.get("currentVersion", "")).strip()
+                if not re.fullmatch(r"[0-9]+", ver) or int(ver) <= best_version:
+                    continue
+                if src in exclude_app_dir.parents or any(
+                    not _pack_has_module(src, name) for name in (required_modules or ())
+                ):
+                    continue
+                if match_existing and not _same_pack_files(existing, src):
+                    continue
+                best_version = int(ver)
+                best = (src, dict(meta), f"{project.name}/{app.name}")
+    return best
+
+
+def ensure_xinge_scaffold_and_packs(
+    raw_target: str,
+    init_scaffold: bool = False,
+    ensure_packs: bool = False,
+    extra_pack_ids: Optional[List[str]] = None,
+    root_arg: Optional[str] = None,
+) -> Dict[str, Any]:
+    """同盘预备文件，逐项原子替换，最后发布清单。异常时撤回本次新增项。"""
+    p = Path(raw_target).expanduser()
+    app_dir = (p.parent if p.suffix.lower() == ".py" else p).resolve()
+    if not app_dir.is_dir():
+        raise FileNotFoundError(f"目标信鸽目录不存在：{app_dir}")
+
+    report: Dict[str, Any] = {
+        "created_scaffold_files": [], "installed_packs": [], "already_present_packs": [],
+        "unresolved_packs": [], "unresolved_reasons": {}, "tools_backup": None,
+    }
+    tools = app_dir / "_tools.json"
+    original = None
+    entries: Dict[str, Dict[str, Any]] = {}
+    ordered_ids: List[str] = []
+    roots: List[Path] = []
+    required_modules: Set[str] = set()
+    if root_arg is not None and not ensure_packs:
+        _resolve_xinge_project_root(root_arg)
+    if ensure_packs:
+        roots = _pack_root_candidates(app_dir, root_arg)
+        if _is_link(tools):
+            raise ValueError("_tools.json 为链接，已停止写入")
+        if tools.exists():
+            original = tools.read_bytes()
+            try:
+                entries = _load_tool_entries(original)
+            except ValueError as exc:
+                raise ValueError(f"_tools.json 无法安全解析，保留原文件：{exc}") from exc
+        ordered_ids = ["8499646584401379328", "8509353705923231744"]
+        for val in _collect_imported_pack_ids_in_app(app_dir, required_modules) + (extra_pack_ids or []):
+            if not re.fullmatch(r"a?[0-9]+", val.strip()):
+                raise ValueError(f"指令集 ID 格式不正确：{val}")
+            pid = val.strip().lstrip("a")
+            if pid not in ordered_ids:
+                ordered_ids.append(pid)
+
+    with tempfile.TemporaryDirectory(prefix=".xinge-stage-", dir=app_dir) as tmp:
+        stage = Path(tmp)
+        pending: List[Path] = []
+        if init_scaffold:
+            template_dir = Path(__file__).resolve().parent.parent / "templates" / "app_scaffold"
+            for name in ("main.py", "global_data.py", "start_execute.py"):
+                dst = app_dir / name
+                if _is_link(dst) or (dst.exists() and not dst.is_file()):
+                    raise ValueError(f"骨架目标不是普通文件：{dst}")
+                if not dst.exists():
+                    shutil.copyfile(template_dir / f"{name}.tpl", stage / name)
+                    if ensure_packs:
+                        required_modules.update(_read_pack_imports(stage / name))
+                    report["created_scaffold_files"].append(name)
+                    pending.append(dst)
+
+        for name in sorted(required_modules):
+            pid = name.partition(".")[0][1:]
+            if pid not in ordered_ids:
+                ordered_ids.append(pid)
+        for pid in ordered_ids:
+            dst = app_dir / f"a{pid}"
+            needed = {name for name in required_modules if name.partition(".")[0] == dst.name}
+            has_dir = _installed_pack(dst)
+            if _is_link(dst) or (dst.exists() and not dst.is_dir()):
+                raise ValueError(f"指令集目标不是普通目录，未覆盖：{dst}")
+            missing = sorted(name for name in needed if not _pack_has_module(dst, name)) if has_dir else []
+            if has_dir and not missing and pid in entries and str(entries[pid].get("currentVersion", "")).isdigit():
+                report["already_present_packs"].append(pid)
+                continue
+            reason = ""
+            if missing:
+                reason = "本地包缺少模块，已保留原目录，请核对版本：" + ", ".join(missing)
+            elif dst.exists() and not has_dir and any(dst.iterdir()):
+                reason = "目录含未知文件，未覆盖"
+            else:
+                source = _find_best_local_pack_source(pid, app_dir, roots, needed)
+                if source is None:
+                    reason = "缺少与本地文件一致的版本依据" if has_dir else "未找到包含所需模块且有版本依据的缓存"
+                else:
+                    src, meta, label = source
+                    if not has_dir:
+                        shutil.copytree(src, stage / dst.name, ignore=_ignore_pack_noise)
+                        pending.append(dst)
+                    entries[pid] = {**entries.get(pid, {}), **meta}
+                    report["installed_packs"].append({
+                        "id": pid, "name": meta.get("name", dst.name),
+                        "version": meta["currentVersion"], "source": label,
+                    })
+            if reason:
+                report["unresolved_packs"].append(pid)
+                report["unresolved_reasons"][pid] = reason
+
+        if report["installed_packs"]:
+            staged_json = stage / tools.name
+            staged_json.write_text(
+                json.dumps(list(entries.values()), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            if original is not None:
+                # 保留原始字节，不覆盖任何已有备份。
+                backup = app_dir / f"_tools.json.{time.time_ns()}.bak"
+                with backup.open("xb") as f:
+                    f.write(original)
+                report["tools_backup"] = str(backup)
+
+        applied: List[Path] = []
+        empty_dirs: List[Path] = []
+        try:
+            for dst in pending:
+                if dst.exists() or _is_link(dst):
+                    if not dst.is_dir() or _is_link(dst) or any(dst.iterdir()):
+                        raise FileExistsError(f"装配时目标发生变化：{dst}")
+                    dst.rmdir()
+                    empty_dirs.append(dst)
+                os.replace(stage / dst.name, dst)
+                applied.append(dst)
+            if report["installed_packs"]:
+                if _is_link(tools) or (tools.read_bytes() if tools.exists() else None) != original:
+                    raise RuntimeError("_tools.json 已被其他程序修改，已取消装配")
+                os.replace(staged_json, tools)
+        except BaseException:
+            for dst in reversed(applied):
+                os.replace(dst, stage / dst.name)
+            for dst in empty_dirs:
+                dst.mkdir()
+            raise
+    return report
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="轻量探查目标信鸽 RPA 工程目录结构、命名前缀、已挂载流程与顶层 a* 指令集签名（支持 --find 跨应用秒查）。"
+        description="轻量探查目标信鸽 RPA 工程目录结构、命名前缀、已挂载流程与顶层 a* 指令集签名（支持 --find 秒查及 --init-scaffold / --ensure-packs 自动装配）。"
     )
     parser.add_argument(
         "--xinge",
         type=str,
         default=None,
         help="目标信鸽应用目录路径，或目标子流程 .py 文件路径",
+    )
+    parser.add_argument(
+        "--init-scaffold",
+        action="store_true",
+        help="空白新应用自动补齐缺失的 main.py / global_data.py / start_execute.py（绝不覆盖已有文件）",
+    )
+    parser.add_argument(
+        "--ensure-packs",
+        action="store_true",
+        help="从本机已安装信鸽项目中选取最新版本，原子成对同步缺失的 a* 公共指令集物理目录与 _tools.json 元数据",
+    )
+    parser.add_argument(
+        "--packs",
+        type=str,
+        default=None,
+        help="配合 --ensure-packs 使用：额外指定逗号分隔的指令集 ID（默认自动包含 8509353705923231744,8499646584401379328 及代码已导入的 a* 包）",
     )
     parser.add_argument(
         "--find",
@@ -2684,13 +2994,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--root",
         type=str,
         default=None,
-        help="配合 --find 使用：信鸽根目录或 Xinge/project 目录（省略时自动探测默认路径）",
+        help="限制查找、跨应用资产探查与装配来源，仅搜索指定的信鸽根或 project 目录",
     )
     parser.add_argument(
         "--limit",
         type=int,
         default=8,
         help="配合 --find 使用：最多返回的信鸽应用条数（默认 8）",
+    )
+    parser.add_argument(
+        "--brief", action="store_true",
+        help="精简 Markdown 探测报告，保留入口、KEY、风险、包版本和加签线索，省略大段 API 列表",
     )
     parser.add_argument(
         "--json",
@@ -2703,6 +3017,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
+    if args.packs and not args.ensure_packs:
+        parser.error("--packs 需配合 --ensure-packs 使用")
+    if args.find and (args.init_scaffold or args.ensure_packs or args.xinge):
+        parser.error("--find 只读查找，不与 --xinge 或装配选项混用")
     try:
         if args.find and args.find.strip():
             find_res = _find_xinge_apps(args.find, root_arg=args.root, limit=args.limit)
@@ -2714,12 +3032,24 @@ def main() -> int:
         if not args.xinge or not args.xinge.strip():
             sys.stderr.write("错误：必须指定 `--xinge <信鸽应用目录或.py>` 或 `--find \"<关键词>\"`。\n")
             return 1
-        report = probe_xinge_environment(args.xinge)
+        bootstrap_res: Optional[Dict[str, Any]] = None
+        if args.init_scaffold or args.ensure_packs:
+            extra_pids = [x.strip() for x in (args.packs or "").split(",") if x.strip()]
+            bootstrap_res = ensure_xinge_scaffold_and_packs(
+                args.xinge,
+                init_scaffold=bool(args.init_scaffold),
+                ensure_packs=bool(args.ensure_packs),
+                extra_pack_ids=extra_pids,
+                root_arg=args.root,
+            )
+        report = probe_xinge_environment(args.xinge, project_root=args.root)
+        if bootstrap_res is not None:
+            report["bootstrap_actions"] = bootstrap_res
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
-            print(_render_markdown(report))
-        return 0
+            print(_render_markdown(report, brief=args.brief))
+        return 2 if bootstrap_res and bootstrap_res["unresolved_packs"] else 0
     except Exception as exc:
         sys.stderr.write(f"信鸽环境探查失败：{exc}\n")
         return 1
