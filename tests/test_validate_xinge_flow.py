@@ -2019,6 +2019,46 @@ def start(account='', shop_name='', data_range='全部', app_process=''):
             self.assertFalse(gate["predicted_pass"], f"存在 ERROR 时 predicted_pass 必须为 False：{sample_diags}")
             self.assertTrue(gate["blocking_error_codes"], sample_diags)
 
+    def test_invalid_mime_header_and_httpsend_call_contract(self):
+        # 1) Accept 头用逗号连接 charset= 必触发 HTTP 406 -> 拦截为 INVALID_MIME_HEADER_SYNTAX
+        bad_mime = VALID_BASE_FLOW.replace(
+            "    page = web.get_current_page()",
+            "    page = web.get_current_page()\n"
+            "    req_headers = {'Accept': 'application/json,charset=UTF-8', 'Content-Type': 'application/json'}\n"
+            "    GLV_LOG.p().info(str(len(req_headers)))",
+        )
+        p_mime = self.app_dir / "p_mime.py"
+        p_mime.write_text(bad_mime, encoding="utf-8")
+        diags_mime = vf.validate_single_flow_file(p_mime)
+        self.assertIn("INVALID_MIME_HEADER_SYNTAX", _codes(diags_mime, "ERROR"))
+        self.assertFalse(vf._compute_client_gate_prediction(diags_mime)["predicted_pass"])
+
+        # 分号 ;charset=UTF-8 与标准多 MIME 列表均合法
+        good_mime = bad_mime.replace(
+            "'application/json,charset=UTF-8'",
+            "'application/json;charset=UTF-8'",
+        ).replace(
+            "'Content-Type': 'application/json'",
+            "'Accept-Fallback': 'application/json, text/plain, */*'",
+        )
+        p_mime.write_text(good_mime, encoding="utf-8")
+        self.assertNotIn("INVALID_MIME_HEADER_SYNTAX", _codes(vf.validate_single_flow_file(p_mime)))
+
+        # 2) page.httpsend 误传 headers= 或未序列化 dict 作为 body= -> HTTPSEND_INVALID_CALL_CONTRACT
+        bad_httpsend = VALID_BASE_FLOW.replace(
+            "    page = web.get_current_page()",
+            "    page = web.get_current_page()\n"
+            "    payload = {'pageNum': 1}\n"
+            "    try:\n"
+            "        page.httpsend(method='POST', func='httpthissend', url='https://example.com/api', headers={}, body=payload)\n"
+            "    finally:\n"
+            "        page.web_data.pop('data', None)",
+        )
+        p_hs = self.app_dir / "p_hs.py"
+        p_hs.write_text(bad_httpsend, encoding="utf-8")
+        hs_diags = [d for d in vf.validate_single_flow_file(p_hs) if d.code == "HTTPSEND_INVALID_CALL_CONTRACT"]
+        self.assertEqual(len(hs_diags), 2, hs_diags)
+
 
 if __name__ == "__main__":
     unittest.main()

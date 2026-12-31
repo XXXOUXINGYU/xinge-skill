@@ -63,7 +63,7 @@ if page.exist_element(path=zpath, type=PathType.ZPATH):
 | `page.close(wait=1)` | `None` | 关闭当前标签页 |
 | `page.active(wait=1)` | 激活 | 切到当前标签。 |
 | `page.downlaod(path='', file_name='', method='GET', func='httpthissend', url='', header={}, body='', wait=1)` | 下载调用结果 | 用关键字指定 `url`、`path`、`file_name`，内部调用 `httpsend`，返回不等于落盘完成。 |
-| `page.httpsend(method='GET', func='httpthissend', url='', header={}, body='', filename='', timeout=30, wait=1)` | 文本或对象 | 扩展隔离域代发。不能假定会触发页面 SDK。两种调用均用 `finally: page.web_data.pop('data', None)`，文件需另验。 |
+| `page.httpsend(method='GET', func='httpthissend', url='', header={}, body='', filename='', timeout=30, wait=1)` | 文本或对象 | 扩展隔离域代发，`header` 单数，`body` 须传字符串（传 `dict` 会被扩展丢弃），`Accept` 参数用 `;charset=` 防 406。均配 `finally: page.web_data.pop('data', None)`。 |
 | `page.executescript(script, wait=1)` | 视脚本而定 | 普通页面脚本。新代码要返回值优先用 V3。 |
 | `page.executescriptV3(script, wait=1)` | 结果或 `None` | 使用自执行表达式 `(() => { return document.title; })()`，禁裸写顶层 `return`。按耗时设置等待并核实执行完成。大响应见 §1.6。 |
 | `page.get_cookies(wait=1)` | `cookie` | `ck.str`、`ck.dic`、`ck.list` 分别为请求头字符串、字典、原始列表，禁止输出真实值。 |

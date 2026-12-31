@@ -65,8 +65,8 @@
 | 源指令和证据 | 对应写法 | 验证 |
 | --- | --- | --- |
 | 浏览器直接下载已授权的 GET 链接 | `dl_res = page.downlaod(url=download_url, path=zd_directory, file_name=zd_file_name)` | `path` 是目录。按下方统一收尾。 |
-| `send_by_web=True`，取文本 | `raw_resp = page.httpsend(method='POST', func='httpthissend', url=api_url, header=headers, body=payload, timeout=30)` | 按实际类型解码，字符串 JSON 用 `json.loads`，字典直接取值。 |
-| `send_by_web=True, save_to_file=True` | `dl_res = page.httpsend(method=method, func='httpthissend', url=download_url, header=headers, body=payload, filename=file_path, timeout=60)` | `filename` 是完整文件路径。按下方统一收尾。 |
+| `send_by_web=True`，取文本 | `raw_resp = page.httpsend(method='POST', func='httpthissend', url=api_url, header=headers, body=body_str, timeout=30)` | `header` 单数，`body` 须传序列化字符串（传 `dict` 会被扩展丢弃），MIME 参数用分号 `;charset=`。 |
+| `send_by_web=True, save_to_file=True` | `dl_res = page.httpsend(method=method, func='httpthissend', url=download_url, header=headers, body=body_str, filename=file_path, timeout=60)` | `filename` 是完整文件路径。按下方统一收尾。 |
 | `send_by_web=False` | `resp = requests.request(method, url, headers=headers, data=payload, timeout=30)`，再 `resp.raise_for_status()` | 多行请求头按每行首个冒号拆分。表单、JSON 和原始字节按实际协议传入。大文件超时可用 120 秒。 |
 | 源流程调用页面内接口 | 已装 `http_module.opt_send_get/opt_send_post` 或 `page.executescriptV3` | 需要页面自身行为时，扩展隔离域代发不能视为等价。 |
 

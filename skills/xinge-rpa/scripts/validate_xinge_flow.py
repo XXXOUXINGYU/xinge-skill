@@ -110,6 +110,9 @@ _RE_HARDCODED_TS = re.compile(r"(?:^|[?&])ts___=(\d{10,13})(?=$|&)")
 _RE_HARDCODED_CO_ID = re.compile(r"(?:^|[?&])(?:owner_co_id|authorize_co_id)=(\d{5,})(?=$|&)")
 _RE_HARDCODED_CHROME_UA = re.compile(r"Chrome/\d{2,3}\.\d+\.\d+\.\d+")
 _RE_HARDCODED_SEC_CH_UA = re.compile(r'(?i)(?:Google Chrome|Chromium)"\s*;\s*v="\d+')
+_RE_INVALID_MIME_PARAM = re.compile(
+    r"(?i)\b(?:application|text|multipart|image|audio|video|\*)/[a-z0-9.*+-]+\s*,\s*(?:charset|boundary|q)\s*="
+)
 _RE_HARDCODED_JWT = re.compile(r"(?:Bearer\s+)?eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}")
 _RE_HARDCODED_CLOUD_AK = re.compile(r"\b(?:LTAI[A-Za-z0-9]{12,24}|AKID[A-Za-z0-9]{20,40}|AKIA[0-9A-Z]{16})\b")
 _RE_HARDCODED_BIZ_DATE = re.compile(
@@ -214,6 +217,8 @@ _CLIENT_GATE_CRITICAL_CODES = {
     "BASE_PACK_BUGGY_API",
     "ZBOT_WAIT_ELEMENT_BUG",
     "ZWEB_DOWNLOAD_TYPO",
+    "HTTPSEND_INVALID_CALL_CONTRACT",
+    "INVALID_MIME_HEADER_SYNTAX",
     "FLOW_IMPLICIT_NONE_RETURN",
     "MISSING_LOCAL_PACK_DIR",
     "UNREGISTERED_PACK_IN_TOOLS_JSON",
@@ -2933,6 +2938,30 @@ def validate_single_flow_file(
         and _get_dotted_name(st.value.func).split(".")[-1] in ("Workbook", "load_workbook")
         for t in st.targets if isinstance(t, ast.Name)
     }
+    container_assigned_vars: Set[str] = set()
+    non_container_assigned_vars: Set[str] = set()
+    for st in ast.walk(tree):
+        if isinstance(st, (ast.Assign, ast.AnnAssign)):
+            val = st.value
+            if val is None:
+                continue
+            tgts = st.targets if isinstance(st, ast.Assign) else [st.target]
+            is_nonempty_container = (
+                (isinstance(val, ast.Dict) and bool(val.keys or val.values))
+                or isinstance(val, (ast.List, ast.Tuple))
+                or (
+                    isinstance(val, ast.Call)
+                    and _get_dotted_name(val.func) == "dict"
+                    and bool(val.args or val.keywords)
+                )
+            )
+            for t in tgts:
+                if isinstance(t, ast.Name):
+                    if is_nonempty_container:
+                        container_assigned_vars.add(t.id)
+                    else:
+                        non_container_assigned_vars.add(t.id)
+    nonempty_container_only_vars = container_assigned_vars - non_container_assigned_vars
     reported_sensitive_lines: Set[Tuple[int, str]] = set()
     rpa_date_level = "ERROR" if enforce_rpa_date_error else "WARN"
     check_rpa_date = strict_new_flow or enforce_rpa_date_error
@@ -3303,6 +3332,55 @@ def validate_single_flow_file(
                                 f"调用 `{_short_expr(node.func)}(...)` 方法名拼写错误：信鸽 `zweb` 原生下载接口必须写为 `page.downlaod(url=..., path=..., file_name=...)`（注意原生方法名中 `laod` 的字母顺序）",
                             )
                         )
+                elif node.func.attr in ("httpsend", "downlaod"):
+                    recv_name = _get_dotted_name(node.func.value)
+                    kw_arg_names = {kw.arg for kw in node.keywords if kw.arg}
+                    is_zweb_receiver = (
+                        recv_name in zweb_page_vars
+                        or recv_name.endswith("_page")
+                        or "func" in kw_arg_names
+                        or "header" in kw_arg_names
+                        or "file_name" in kw_arg_names
+                    )
+                    if is_zweb_receiver and recv_name not in session_vars:
+                        allowed_kws = (
+                            {"method", "func", "url", "header", "body", "filename", "timeout", "wait"}
+                            if node.func.attr == "httpsend"
+                            else {"path", "file_name", "method", "func", "url", "header", "body", "wait"}
+                        )
+                        bad_kws = sorted(k for k in kw_arg_names if k not in allowed_kws)
+                        if bad_kws:
+                            diags.append(
+                                Diagnostic(
+                                    "ERROR",
+                                    "HTTPSEND_INVALID_CALL_CONTRACT",
+                                    f_label,
+                                    node.lineno,
+                                    f"`{_short_expr(node.func)}(...)` 传入了不支持的关键字参数 `{bad_kws}`（运行时必抛 `TypeError`；信鸽 `zweb` 请求头形参为单数 `header=`，请求体形参为 `body=`，且 `downlaod` 不接受 `timeout=`）",
+                                )
+                            )
+                        body_arg = _arg(node, "body", 4 if node.func.attr == "httpsend" else 6)
+                        is_bad_body_container = False
+                        if isinstance(body_arg, ast.Dict) and (body_arg.keys or body_arg.values):
+                            is_bad_body_container = True
+                        elif isinstance(body_arg, (ast.List, ast.Tuple)):
+                            is_bad_body_container = True
+                        elif isinstance(body_arg, ast.Call) and _get_dotted_name(body_arg.func) == "dict" and (
+                            body_arg.args or body_arg.keywords
+                        ):
+                            is_bad_body_container = True
+                        elif isinstance(body_arg, ast.Name) and body_arg.id in nonempty_container_only_vars:
+                            is_bad_body_container = True
+                        if is_bad_body_container:
+                            diags.append(
+                                Diagnostic(
+                                    "ERROR",
+                                    "HTTPSEND_INVALID_CALL_CONTRACT",
+                                    f_label,
+                                    node.lineno,
+                                    f"`{_short_expr(node.func)}(..., body=...)` 不可直接传入未序列化的 `dict`/`list`（信鸽浏览器扩展用 `dt.body.length > 0` 判定，传 `dict` 会因 `.length` 为 `undefined` 被静默丢弃请求体；请传入 `json.dumps(payload, ensure_ascii=False)` 或表单字符串）",
+                                )
+                            )
                 elif node.func.attr == "open":
                     # 修复 100% 误报：仅追踪 zweb 实例且不在 with 块内、非页面工厂函数的 .open()
                     recv_name = _get_dotted_name(node.func.value)
@@ -3583,6 +3661,20 @@ def validate_single_flow_file(
                                 f_label,
                                 lineno,
                                 "检测到硬编码浏览器版本号的 `sec-ch-ua` 请求头（与动态 `page.get_user_agent()` 版本可能不一致；建议直接移除非必需的 `sec-ch-ua*` 抓包头，仅保留动态 `user-agent`）",
+                            )
+                        )
+                m_mime = _RE_INVALID_MIME_PARAM.search(sval)
+                if m_mime and role in ("flow", "utility"):
+                    key = (lineno, "INVALID_MIME")
+                    if key not in reported_sensitive_lines:
+                        reported_sensitive_lines.add(key)
+                        diags.append(
+                            Diagnostic(
+                                "ERROR" if strict_new_flow else "WARN",
+                                "INVALID_MIME_HEADER_SYNTAX",
+                                f_label,
+                                lineno,
+                                f"请求头 MIME 语法错误：检测到 `{m_mime.group(0)}` 用逗号 `,` 连接参数（Spring/Tomcat 等服务端会因非法媒体类型返回 HTTP 406/415，导致信鸽 `httpsend` 报 `HTTP出现异常，请检查参数后再试`；请改用分号 `;` 如 `'application/json;charset=UTF-8'` 或标准列表 `'application/json, text/plain, */*'`）",
                             )
                         )
                 m_ts = _RE_HARDCODED_TS.search(sval)
