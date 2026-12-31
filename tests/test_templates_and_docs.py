@@ -244,7 +244,8 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
             self.assertIn("<CORE_DIR>", text)
         for text in (create, migrate):
             for marker in ("--brief", "--init-scaffold", "--ensure-packs", "unresolved_packs", "0 ERROR, 0 WARN",
-                           "flow_http_export.py.tpl", "flow_json_to_excel.py.tpl", "flow_ui_automation.py.tpl"):
+                           "flow_http_export.py.tpl", "flow_json_to_excel.py.tpl", "flow_ui_automation.py.tpl",
+                           "产物：\n1. 文件名：", "调试：\n1.", "待完成：\n1."):
                 self.assertIn(marker, text)
             self.assertNotIn("app_scaffold/*.tpl", text)
         for marker in ("summarize_capture.py", "get_network_request", "if override is not None:",
@@ -252,11 +253,13 @@ class TestTemplatesAndDocsHealth(unittest.TestCase):
             self.assertIn(marker, create)
         for marker in ("upstream_flow_keys", "--dump-payloads", "processN.py", "字节", "workflow.test"):
             self.assertIn(marker, migrate)
-        for marker in ("只读", "client_review_gate", "review_warning_codes"):
+        for marker in ("只读", "client_review_gate", "review_warning_codes",
+                       "检查结论：\n1.", "问题清单：", "待完成：\n1."):
             self.assertIn(marker, check)
         convention = (core / "references" / "xinge-conventions.md").read_text(encoding="utf-8")
         for marker in ("分天", "区间", "昨日累计快照", "日周月", "日期类型", "uni_ident", "zd_row_count < 2",
-                       "GLV_Z.pop('_glv_robotId', None)", "data_storage", "save_msg", "GLV_Z['_glv_数据存储'] = {'way': 0}", "19 行"):
+                       "GLV_Z.pop('_glv_robotId', None)", "data_storage", "save_msg", "GLV_Z['_glv_数据存储'] = {'way': 0}", "19 行",
+                       "产物：\n1. 文件名：", "待完成：\n1."):
             self.assertIn(marker, convention, f"共享文档缺少 {marker}")
 
     def test_templates_use_dynamic_yesterday_and_download_log(self):
