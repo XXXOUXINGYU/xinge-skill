@@ -27,10 +27,22 @@ class TestInspectXingeEnv(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self._sys_tmp = self.root / "_sys_tmp"
+        self._sys_tmp.mkdir()
         # 在所有探测入口隔离真实客户端、注册表、进程与 Node。专门测试再模拟各环境。
         for ctx in (
-            mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.root), "XINGE_DISABLE_PROC_HOST_DETECT": "1"}),
+            mock.patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": str(self.root),
+                    "APPDATA": str(self.root),
+                    "USERPROFILE": str(self.root),
+                    "HOME": str(self.root),
+                    "XINGE_DISABLE_PROC_HOST_DETECT": "1",
+                },
+            ),
             mock.patch.object(Path, "home", return_value=self.root),
+            mock.patch.object(tempfile, "gettempdir", return_value=str(self._sys_tmp)),
             mock.patch.object(ixe, "_check_local_debug_preflight", return_value=[]),
             mock.patch.object(ixe, "_check_chrome_devtools_mcp_preflight", return_value={}),
         ):
@@ -243,7 +255,10 @@ class TestInspectXingeEnv(unittest.TestCase):
         local.mkdir()
         (local / "entry.py").write_bytes((first / local.name / "entry.py").read_bytes())
         res = ixe.ensure_xinge_scaffold_and_packs(str(target), ensure_packs=True, root_arg=str(sources))
-        self.assertEqual(Path(res["tools_backup"]).read_bytes(), old)
+        backup_path = Path(res["tools_backup"])
+        self.assertEqual(backup_path.read_bytes(), old)
+        self.assertEqual(backup_path.parent.name, "xinge-rpa-backups")
+        self.assertEqual(list(target.glob("*.bak")), [], "app_dir 内不得残留任何 .bak 文件")
         self.assertFalse(res["unresolved_packs"])
         meta = {i["id"]: i for i in json.loads(tools.read_bytes())}
         self.assertEqual(meta["8499646584401379328"]["currentVersion"], "20")
@@ -296,6 +311,8 @@ class TestInspectXingeEnv(unittest.TestCase):
             self.assertFalse((target / "a8499646584401379328").exists())
             self.assertFalse((target / "main.py").exists())
             self.assertFalse(list(target.glob(".xinge-stage-*")))
+            self.assertEqual(list(target.glob("*.bak")), [])
+            self.assertEqual(list((self._sys_tmp / "xinge-rpa-backups").glob("*.bak")) if (self._sys_tmp / "xinge-rpa-backups").exists() else [], [])
         (src / "_tools.json").write_bytes(b"{")
         self.assertEqual(len(install()["unresolved_packs"]), 2)
         self.assertEqual(tools.read_bytes(), b"[]")
@@ -660,6 +677,168 @@ class TestInspectXingeEnv(unittest.TestCase):
         self.assertIn("本机其他信鸽应用可参考的同平台加签兜底资产", md_cp)
         self.assertNotIn("DE_WU_SIGIN.js", md_cp)
 
+    def test_from_pack_import_missing_submodule_and_completeness_preference(self):
+        proj_root = self.root / "project"
+        # 高版本 v30 残缺包（缺大部分核心模块）
+        partial = proj_root / "8800000000000000011" / "30"
+        (partial / "a8499646584401379328").mkdir(parents=True)
+        (partial / "a8499646584401379328" / "other.py").write_text("pass\n", encoding="utf-8")
+        (partial / "a8509353705923231744").mkdir(parents=True)
+        (partial / "a8509353705923231744" / "param_module.py").write_text("pass\n", encoding="utf-8")
+        (partial / "_tools.json").write_text(
+            json.dumps([
+                {"id": "8499646584401379328", "currentVersion": "30"},
+                {"id": "8509353705923231744", "currentVersion": "30"},
+            ]),
+            encoding="utf-8",
+        )
+
+        # 低版本 v20 完整包（放在带备注项目目录下，核心模块齐全）
+        complete = proj_root / "8825000000000000099_正式旗舰版" / "20"
+        (complete / "a8499646584401379328").mkdir(parents=True)
+        (complete / "a8499646584401379328" / "change_chrome.py").write_text("def open_chrome(): pass\n", encoding="utf-8")
+        for mod in ("param_module.py", "message_module.py", "create_folder.py", "excel_module.py", "data_module.py", "tool/Tools.py"):
+            p = complete / "a8509353705923231744" / mod
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("pass\n", encoding="utf-8")
+        (complete / "_tools.json").write_text(
+            json.dumps([
+                {"id": "8499646584401379328", "currentVersion": "20"},
+                {"id": "8509353705923231744", "currentVersion": "20"},
+            ]),
+            encoding="utf-8",
+        )
+
+        # 空白应用初始化：无显式业务代码导入，但应按基线完整度击败高版本残缺包选中 v20
+        blank = self.root / "blank_init"
+        blank.mkdir()
+        res = ixe.ensure_xinge_scaffold_and_packs(str(blank), ensure_packs=True, root_arg=str(proj_root))
+        self.assertEqual(res["unresolved_packs"], [])
+        self.assertEqual({p["id"]: p["version"] for p in res["installed_packs"]}, {
+            "8499646584401379328": "20",
+            "8509353705923231744": "20",
+        })
+        self.assertTrue((blank / "a8499646584401379328" / "change_chrome.py").is_file())
+        self.assertEqual(list(blank.glob("*.bak")), [])
+
+        # `from a8499646584401379328 import change_chrome` 缺少 change_chrome.py 时须规范拦截
+        (blank / "a8499646584401379328" / "change_chrome.py").unlink()
+        (blank / "a8499646584401379328" / "other.py").write_text("pass\n", encoding="utf-8")
+        (blank / "flow_demo.py").write_text(
+            "from a8499646584401379328 import change_chrome\n"
+            "def start(start_date, end_date, account, shop_name, flow_name): return True\n",
+            encoding="utf-8",
+        )
+        rep = ixe.probe_xinge_environment(str(blank), project_root=str(proj_root))
+        self.assertEqual(rep["missing_pack_modules"], ["a8499646584401379328.change_chrome"])
+        self.assertIn("a8499646584401379328", rep["missing_core_packs"])
+        res2 = ixe.ensure_xinge_scaffold_and_packs(str(blank), ensure_packs=True, root_arg=str(proj_root))
+        self.assertIn("8499646584401379328", res2["unresolved_packs"])
+        self.assertIn("a8499646584401379328.change_chrome", res2["unresolved_reasons"]["8499646584401379328"])
+
+    def test_brief_mode_shows_local_tools_ext_packs_and_distinct_dispatch_shapes(self):
+        app = self.root / "brief_app"
+        app.mkdir()
+        (app / "my_helper.py").write_text(
+            '"""本地工具与加签类"""\n'
+            "class SignClient:\n"
+            "    def make_sign(self, data): return data\n"
+            "def helper_alpha(x): return x\n"
+            "def helper_beta(x): return x\n",
+            encoding="utf-8",
+        )
+        # 基础包与非基础扩展登录包
+        base_pack = app / "a8509353705923231744"
+        base_pack.mkdir()
+        (base_pack / "base_util.py").write_text("def base_hidden_fn(a): return a\n", encoding="utf-8")
+        ext_pack = app / "a8509782927837839360"
+        ext_pack.mkdir()
+        (ext_pack / "login_mod.py").write_text(
+            "def single_login(account, password, shop_name): return True\n",
+            encoding="utf-8",
+        )
+        (app / "_tools.json").write_text(
+            json.dumps([
+                {"id": "8509353705923231744", "name": "纵道基础流程指令集", "currentVersion": "230"},
+                {"id": "8509782927837839360", "name": "纵道登录扩展指令集", "currentVersion": "15"},
+            ], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        for fn in ("f5.py", "f6.py", "f9.py"):
+            (app / fn).write_text("def start(*a): return True\n", encoding="utf-8")
+        (app / "start_execute.py").write_text(
+            "import f5, f6, f9\n"
+            "from a8509353705923231744.message_module import dete_exec_msg_sub\n"
+            "def start(account='', shop_name='', shop_id='', app_process='', cfg_data=None):\n"
+            "    r = dete_exec_msg_sub(curr_process='流A')\n"
+            "    if r['zd_opt_result'] == False:\n"
+            "        f5.start('d1', 'd2', account, shop_name, '流A')\n"
+            "        f6.start('d1', 'd2', account, shop_name, shop_id, '流B')\n"
+            "        f9.start('d1', 'd2', account, shop_name, shop_id, '流C', '全部', '直播', cfg_data)\n",
+            encoding="utf-8",
+        )
+        report = ixe.probe_xinge_environment(str(app))
+        brief_md = ixe._render_markdown(report, brief=True)
+        # 本地工具函数与加签类在 --brief 下均保留
+        self.assertIn("SignClient.make_sign(data)", brief_md)
+        self.assertIn("helper_alpha(x)", brief_md)
+        self.assertIn("helper_beta(x)", brief_md)
+        # 基础包仍单行概览；非基础扩展登录包保留紧凑签名预览
+        self.assertNotIn("base_hidden_fn", brief_md)
+        self.assertIn("a8509782927837839360.login_mod.single_login(account, password, shop_name)", brief_md)
+        # 调度签名按不同参数形态去重保留 3 条代表
+        self.assertIn("f5.start(", brief_md)
+        self.assertIn("f6.start(", brief_md)
+        self.assertIn("f9.start(", brief_md)
+
+    def test_registered_container_toml_fallback_and_flow_pairs_imports(self):
+        # 外层 19 位容器目录不得误判为注册版本目录
+        container = self.root / "8826148399400681472"
+        ver_dir = container / "1"
+        ver_dir.mkdir(parents=True)
+        self.assertFalse(ixe.probe_xinge_environment(str(container))["is_registered_xinge_app"])
+        self.assertTrue(ixe.probe_xinge_environment(str(ver_dir))["is_registered_xinge_app"])
+
+        # Python 3.8~3.10 简易 TOML 回退：多行数组含独立行 ["--autoConnect"] 不误判为 section
+        toml_path = self.root / "fallback_config.toml"
+        toml_path.write_text(
+            '[mcp_servers.chrome-devtools]\n'
+            'command = "cmd"\n'
+            'args = [\n'
+            '  "/c",\n'
+            '  "npx",\n'
+            '  "-y",\n'
+            '  "chrome-devtools-mcp@latest",\n'
+            '  ["--autoConnect"]\n'
+            ']\n'
+            'default_tools_approval_mode = "approve"\n'
+            '[other_section]\n'
+            'enabled = false\n',
+            encoding="utf-8",
+        )
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            parsed = ixe._probe_codex_toml(toml_path)
+        self.assertTrue(parsed["configured"])
+        self.assertFalse(parsed["missing_auto_connect"])
+        self.assertFalse(parsed["npx_missing_yes"])
+        self.assertTrue(parsed["approval_mode_approved"])
+
+        # _extract_start_execute_flow_pairs：不误杀 import res_flow as res，也不把局部变量 cfg.get() 误认成模块
+        se = self.root / "se_pairs.py"
+        se.write_text(
+            "import res_flow as res\n"
+            "import p_real\n"
+            "def start():\n"
+            "    r1 = dete_exec_msg_sub(curr_process='流一')\n"
+            "    cfg.get('k')\n"
+            "    res.start()\n"
+            "    r2 = dete_exec_msg_sub(curr_process='流二')\n"
+            "    item.strip()\n"
+            "    p_real.start()\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(ixe._extract_start_execute_flow_pairs(se), [("流一", "res_flow"), ("流二", "p_real")])
+
 
 class TestLocateAndExtractYingdao(unittest.TestCase):
     """影刀定点解包与跨应用秒查离线合成测试。"""
@@ -667,6 +846,20 @@ class TestLocateAndExtractYingdao(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        for ctx in (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": str(self.root),
+                    "APPDATA": str(self.root),
+                    "USERPROFILE": str(self.root),
+                    "HOME": str(self.root),
+                },
+            ),
+            mock.patch.object(Path, "home", return_value=self.root),
+        ):
+            ctx.start()
+            self.addCleanup(ctx.stop)
 
     def tearDown(self):
         self._tmp.cleanup()

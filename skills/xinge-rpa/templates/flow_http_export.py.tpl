@@ -5,6 +5,7 @@ import os
 import time
 import random
 import requests
+from urllib.parse import urlsplit
 import zbot.date
 import zbot.text
 from zbot.zweb import zweb
@@ -115,11 +116,11 @@ def start(start_date, end_date, account, shop_name, flow_name):
         }
         create_resp = requests.post(export_url, headers=req_headers, json=export_payload, timeout=30)
         create_resp.raise_for_status()
-        # 只记录状态和任务编号，不记录完整响应或下载链接。
-        GLV_LOG.p().info(f'{execute_tag}，[提交导出] HTTP {create_resp.status_code}，响应长度={len(create_resp.text)}')
+        # 非下载接口保留截断响应摘要，禁止打印 req_headers/Cookie。
+        GLV_LOG.p().info(f'{execute_tag}，[提交导出] HTTP {create_resp.status_code}，返回：{create_resp.text[:300]}')
         task_id = zbot.text.convert_json_object(create_resp.text).get('task_id')
         if task_id in (None, ''):
-            raise ValueError(f'{execute_tag}，[提交导出] 未获取到有效 task_id，请检查提交响应与登录状态')
+            raise ValueError(f'{execute_tag}，[提交导出] 未获取到有效 task_id，返回：{create_resp.text[:200]}')
         GLV_LOG.p().info(f'{execute_tag}，已提交导出任务：task_id={task_id}')
 
         down_url = ''
@@ -135,10 +136,11 @@ def start(start_date, end_date, account, shop_name, flow_name):
                     continue
                 status = item.get('status', '')
                 if status == '导出失败':
-                    raise ValueError(f'{execute_tag}，[轮询导出] 任务 task_id={task_id} 导出失败')
-                # 只记录匹配任务的状态，避免输出列表中的其他任务与临时下载链接。
+                    raise ValueError(f'{execute_tag}，[轮询导出] 任务 task_id={task_id} 导出失败：{str(item)[:200]}')
+                # 首轮/每 5 轮/完成时记录状态与脱链响应摘要，避免输出临时下载链接。
                 if round_idx == 1 or round_idx % 5 == 0 or status == '导出完成':
-                    GLV_LOG.p().info(f'{execute_tag}，第 {round_idx} 次轮询 task_id={task_id}，状态={str(status)[:100]}')
+                    item_brief = {k: v for k, v in item.items() if k != 'url'}
+                    GLV_LOG.p().info(f'{execute_tag}，第 {round_idx} 次轮询 task_id={task_id}，状态={str(status)[:100]}，摘要：{str(item_brief)[:300]}')
                 if status == '导出完成' and item.get('url'):
                     down_url = zbot.text.replace_content(item['url'], r'\u0026', '&')
                     break
@@ -149,8 +151,27 @@ def start(start_date, end_date, account, shop_name, flow_name):
             raise TimeoutError(f'{execute_tag}，[轮询导出] 任务 task_id={task_id} 轮询超时未完成')
 
         # 文件下载接口不打印二进制响应体，打印状态码/元信息后落盘校验文件大小与文件头
-        # 下载域可能与查询域不同，外域直链不携带查询域的 Cookie。
-        download_headers = req_headers if down_url.startswith(req_headers['Origin'] + '/') else {'User-Agent': user_agent}
+        # 同域或同注册父域且非预签名直链保留会话头；外域 OSS 或带预签名参数直链仅传 User-Agent。
+        dl_parsed = urlsplit(down_url)
+        dl_host = (dl_parsed.hostname or '').lower()
+        orig_host = (urlsplit(req_headers['Origin']).hostname or '').lower()
+        dl_parts = [p for p in dl_host.split('.') if p]
+        orig_parts = [p for p in orig_host.split('.') if p]
+        multi_tlds = {'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'co.uk', 'com.hk', 'com.tw'}
+        dl_suffix_n = 3 if len(dl_parts) >= 3 and '.'.join(dl_parts[-2:]) in multi_tlds else 2
+        orig_suffix_n = 3 if len(orig_parts) >= 3 and '.'.join(orig_parts[-2:]) in multi_tlds else 2
+        same_site = bool(dl_host and orig_host) and (
+            dl_host == orig_host
+            or (
+                len(dl_parts) >= dl_suffix_n
+                and len(orig_parts) >= orig_suffix_n
+                and not dl_parts[-1].isdigit()
+                and dl_parts[-dl_suffix_n:] == orig_parts[-orig_suffix_n:]
+            )
+        )
+        dl_query_low = dl_parsed.query.lower()
+        is_presigned = any(k in dl_query_low for k in ('signature=', 'x-amz-signature=', 'ossaccesskeyid=', 'q-signature='))
+        download_headers = req_headers if (same_site and not is_presigned) else {'User-Agent': user_agent}
         file_resp = requests.get(down_url, headers=download_headers, timeout=120)
         file_resp.raise_for_status()
         GLV_LOG.p().info(f'{execute_tag}，[下载接口] status={file_resp.status_code}，size={len(file_resp.content)}')

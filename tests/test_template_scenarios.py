@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import urlsplit
 
 import openpyxl
 
@@ -33,7 +34,7 @@ def _table(lst, dic_arr, col_arr, defed, append, def_str):
 
 
 def _response(data):
-    return SimpleNamespace(text=json.dumps(data), status_code=200, raise_for_status=MagicMock())
+    return SimpleNamespace(text=json.dumps(data, ensure_ascii=False), status_code=200, raise_for_status=MagicMock())
 
 
 def _start_from_template(filename, ns):
@@ -183,6 +184,7 @@ class TestTemplateScenarios(unittest.TestCase):
         self.logger = MagicMock()
         self.ns = {
             "os": os, "json": json, "Decimal": Decimal, "Workbook": openpyxl.Workbook,
+            "urlsplit": urlsplit,
             "web": self.web, "requests": self.http, "tools_chrome": self.ui,
             "GLV_Z": {"_glv_directory": str(self.root)}, "GLV_LOG": self.logger,
             "DateOptMode": SimpleNamespace(DAY="DAY"), "DateOptType": SimpleNamespace(ADD="ADD"),
@@ -229,7 +231,7 @@ class TestTemplateScenarios(unittest.TestCase):
         self.assertEqual(self.http.mock_calls, [])
 
     def test_http_task_identity_and_cookie_isolation(self):
-        self.http.post.return_value = _response({"task_id": "502-B"})
+        self.http.post.return_value = _response({"task_id": "502-B", "msg": "submitted-ok"})
         def get(url, headers, timeout):
             if "export_list" in url:
                 return _response({"datas": [
@@ -244,17 +246,52 @@ class TestTemplateScenarios(unittest.TestCase):
         self.http.get.side_effect = get
         self.assertTrue(self.invoke("http_export"))
         self.assert_completed_once()
-        self.assertNotIn("https://static.invalid", str(self.logger.mock_calls))
-        self.assertNotIn("demo-session", str(self.logger.mock_calls))
+        logs = str(self.logger.mock_calls)
+        self.assertIn("submitted-ok", logs)
+        self.assertNotIn("https://static.invalid", logs)
+        self.assertNotIn("demo-session", logs)
+        self.assertNotIn("'Cookie'", logs)
 
-    def test_http_timeout_or_failure_never_writes_success(self):
+    def test_http_same_parent_domain_keeps_headers_and_presigned_strips_cookie(self):
+        cases = [
+            ("https://download.example.com/files/report.xlsx", True),
+            ("https://example.com/files/report.xlsx", True),
+            ("https://oss.example.com/files/report.xlsx?OSSAccessKeyId=abc&Signature=xyz", False),
+            ("https://s3.example.com/files/report.xlsx?X-Amz-Signature=xyz", False),
+            ("https://cos.example.com/files/report.xlsx?q-signature=xyz", False),
+            ("https://cdn.otherdomain.com/files/report.xlsx", False),
+        ]
+        for down_url, expect_cookie in cases:
+            with self.subTest(down_url=down_url):
+                self.events.clear()
+                self.logger.reset_mock()
+                self.http.reset_mock()
+                self.http.post.return_value = _response({"task_id": "901"})
+                seen_headers = {}
+
+                def get(url, headers, timeout, _down=down_url):
+                    if "export_list" in url:
+                        return _response({"datas": [{"id": "901", "status": "导出完成", "url": _down}]})
+                    seen_headers.update(headers)
+                    return SimpleNamespace(content=b"PK\x03\x04mock", status_code=200, raise_for_status=MagicMock())
+
+                self.http.get.side_effect = get
+                self.assertTrue(self.invoke("http_export"))
+                self.assertEqual("Cookie" in seen_headers, expect_cookie)
+                self.assertEqual(seen_headers.get("User-Agent"), "demo-agent")
+                self.assertNotIn("demo-session", str(self.logger.mock_calls))
+
+    def test_http_timeout_or_failure_includes_server_detail_and_never_writes_success(self):
+        self.http.post.return_value = _response({"code": 403, "msg": "权限不足无法导出"})
+        with self.assertRaisesRegex(ValueError, "权限不足无法导出"):
+            self.invoke("http_export")
         self.http.post.return_value = _response({"task_id": "502"})
         self.http.get.return_value = _response({"datas": [{"id": 501, "status": "导出完成"}]})
         with self.assertRaises(TimeoutError):
             self.invoke("http_export")
         self.assertEqual(self.http.get.call_count, 30)
-        self.http.get.return_value = _response({"datas": [{"id": 502, "status": "导出失败"}]})
-        with self.assertRaisesRegex(ValueError, "导出失败"):
+        self.http.get.return_value = _response({"datas": [{"id": 502, "status": "导出失败", "errMsg": "日期跨度超限"}]})
+        with self.assertRaisesRegex(ValueError, "日期跨度超限"):
             self.invoke("http_export")
         self.assertEqual(self.events, [])
 
@@ -272,13 +309,16 @@ class TestTemplateScenarios(unittest.TestCase):
             query = json.loads(body)
             self.assertEqual(query["startDate"], "2024-03-01")
             # 每页实返 1 条，远少于申请的 pageSize。仍须尊重明确的 total。
-            return json.dumps({"code": 0, "data": {"list": [rows[query["pageNum"] - 1]], "total": 2}})
+            return json.dumps({"code": 0, "data": {"list": [rows[query["pageNum"] - 1]], "total": 2}}, ensure_ascii=False)
         self.page.httpsend.side_effect = send
         self.assertTrue(self.invoke("json_to_excel", end="2024-03-01"))
         self.assertEqual(self.page.httpsend.call_count, 2)
         self.assertNotIn("data", self.page.web_data)
         self.assert_completed_once()
-        self.assertNotIn("0000123456789012345678", str(self.logger.mock_calls))
+        logs = str(self.logger.mock_calls)
+        self.assertIn("响应：", logs)
+        self.assertNotIn("demo-session", logs)
+        self.assertNotIn("'Cookie'", logs)
         workbook = openpyxl.load_workbook(next(self.root.glob("*.xlsx")))
         self.addCleanup(workbook.close)
         self.assertEqual(len(workbook.worksheets), 1)
@@ -290,18 +330,18 @@ class TestTemplateScenarios(unittest.TestCase):
             for cell in row:
                 self.assertEqual((cell.number_format, cell.data_type), ("@", "s"))
 
-    def test_short_page_without_total_or_later_omission(self):
-        for first_total, pages in ((None, 3), (2, 2)):
-            with self.subTest(first_total=first_total):
+    def test_pagination_total_zero_later_short_page_and_repeat_without_total(self):
+        # 1. 首包返 total=2，后续页返 total=0 或省略 total，均须正常拉全 2 条
+        for second_data in ({"list": [{"item_id": "B"}], "total": 0}, {"list": [{"item_id": "B"}]}):
+            with self.subTest(case="first_total_only", second_data=second_data):
                 self.events.clear()
                 self.page.httpsend.reset_mock()
                 self.page.httpsend.side_effect = [
-                    {"code": "0", "data": {"list": [{"item_id": "A"}], "total": first_total}},
-                    {"code": 0, "data": {"list": [{"item_id": "B"}]}},
-                    {"code": 0, "data": {"list": []}},
+                    {"code": "0", "data": {"list": [{"item_id": "A"}], "total": 2}},
+                    {"code": 0, "data": second_data},
                 ]
                 self.assertTrue(self.invoke("json_to_excel"))
-                self.assertEqual(self.page.httpsend.call_count, pages)
+                self.assertEqual(self.page.httpsend.call_count, 2)
                 self.assert_completed_once()
                 book = openpyxl.load_workbook(next(self.root.glob("*.xlsx")), read_only=True)
                 try:
@@ -309,14 +349,61 @@ class TestTemplateScenarios(unittest.TestCase):
                 finally:
                     book.close()
 
-    def test_json_error_empty_repeat_and_incomplete_are_distinct(self):
+        # 2. 翻页期间实时新增（total 2 -> 3）平滑拉全不崩
+        self.events.clear()
+        self.page.httpsend.reset_mock()
+        self.page.httpsend.side_effect = [
+            {"code": 0, "data": {"list": [{"item_id": "A"}], "total": 2}},
+            {"code": 0, "data": {"list": [{"item_id": "B"}], "total": 3}},
+            {"code": 0, "data": {"list": [{"item_id": "C"}], "total": 3}},
+        ]
+        self.assertTrue(self.invoke("json_to_excel"))
+        self.assertEqual(self.page.httpsend.call_count, 3)
+
+        # 3. 无 total 接口：满页(100) + 短页(1) 安全终止
+        full_page = [{"item_id": f"ID{i}"} for i in range(100)]
+        self.events.clear()
+        self.page.httpsend.reset_mock()
+        self.page.httpsend.side_effect = [
+            {"code": 0, "data": {"list": full_page}},
+            {"code": 0, "data": {"list": [{"item_id": "TAIL"}]}},
+        ]
+        self.assertTrue(self.invoke("json_to_excel"))
+        self.assertEqual(self.page.httpsend.call_count, 2)
+
+        # 4. 无 total 接口：超末页重复返末页，安全 break 且不重复写入
+        self.events.clear()
+        self.page.httpsend.reset_mock()
+        self.page.httpsend.side_effect = [
+            {"code": 0, "data": {"list": full_page}},
+            {"code": 0, "data": {"list": full_page}},
+        ]
+        self.assertTrue(self.invoke("json_to_excel"))
+        self.assertEqual(self.page.httpsend.call_count, 2)
+        book = openpyxl.load_workbook(next(self.root.glob("*.xlsx")), read_only=True)
+        try:
+            self.assertEqual(len(list(book.active.values)), 101)
+        finally:
+            book.close()
+
+    def test_json_error_details_empty_and_incomplete_repeat_guard(self):
         def row_page(items, total):
             return {"code": 0, "data": {"list": items, "total": total}}
         first = row_page([{"item_id": "x"}], 2)
-        for response in ([None], [{"code": 0}], [{"code": 0, "data": {"other": []}}],
-                         [first, first], [first, row_page([], 2)], [row_page([{}], 0)],
-                         [{"code": False, "data": {"list": []}}], [first, row_page([], None)],
-                         [first, row_page([{"item_id": "y"}], 3)]):
+        # 业务异常与缺 list 须把服务端详情带入 ValueError
+        self.page.httpsend.side_effect = [{"code": 401, "message": "登录已过期请重登"}]
+        with self.assertRaisesRegex(ValueError, "登录已过期请重登"):
+            self.invoke("json_to_excel")
+        self.page.httpsend.side_effect = [{"code": 0, "data": {"other_key": []}}]
+        with self.assertRaisesRegex(ValueError, "other_key"):
+            self.invoke("json_to_excel")
+        for response in (
+            [None],
+            [{"code": 0}],
+            [first, first],
+            [row_page([], 5)],
+            [{"code": False, "data": {"list": []}}],
+        ):
             with self.subTest(response=response):
                 self.page.httpsend.side_effect = response
                 with self.assertRaises(ValueError):

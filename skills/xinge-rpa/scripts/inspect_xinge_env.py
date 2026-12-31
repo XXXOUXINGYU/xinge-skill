@@ -29,12 +29,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 if __package__:
     from ._xinge_contracts import (
         _is_link, _installed_pack, _load_tool_entries, _extract_add_col_calls_keys, _is_main_guard,
-        _pack_imports, _pack_has_module,
+        _pack_imports, _pack_has_module, _missing_pack_module, _pack_root_name,
     )
 else:
     from _xinge_contracts import (
         _is_link, _installed_pack, _load_tool_entries, _extract_add_col_calls_keys, _is_main_guard,
-        _pack_imports, _pack_has_module,
+        _pack_imports, _pack_has_module, _missing_pack_module, _pack_root_name,
     )
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -43,6 +43,18 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 _FRAMEWORK_PY_FILES = {"main.py", "global_data.py", "start_execute.py", "__init__.py", "_lib.py"}
+_CORE_PACK_IDS = {"a8499646584401379328", "a8509353705923231744"}
+_CORE_PACK_BASELINE_MODULES: Dict[str, Tuple[str, ...]] = {
+    "8499646584401379328": ("a8499646584401379328.change_chrome",),
+    "8509353705923231744": (
+        "a8509353705923231744.param_module",
+        "a8509353705923231744.message_module",
+        "a8509353705923231744.create_folder",
+        "a8509353705923231744.excel_module",
+        "a8509353705923231744.data_module",
+        "a8509353705923231744.tool.Tools",
+    ),
+}
 _RE_PACK_DIR = re.compile(r"^a\d+$")
 _RE_PREFIX = re.compile(r"^([a-zA-Z][a-zA-Z0-9]*_)")
 _SKIP_PACK_MODULE_STEMS = {"test", "xxx1"}
@@ -481,6 +493,7 @@ def _probe_codex_toml(path: Path) -> Dict[str, Any]:
                 break
         return res
 
+    bracket_depth = 0
     in_target_section = False
     found_section = False
     disabled = False
@@ -493,26 +506,31 @@ def _probe_codex_toml(path: Path) -> Dict[str, Any]:
         ln = raw_ln.strip()
         if not ln or ln.startswith("#"):
             continue
-        m = sec_re.match(ln)
-        if m:
-            sec_name = m.group(1).strip()
-            norm = sec_name.replace('"', "").replace("'", "").strip()
-            if norm in target_secs:
-                in_target_section = True
-                found_section = True
-            else:
-                in_target_section = False
+        # 旧 Python 保留引号中的 #，只剥离行尾注释。
+        ln_no_comment = re.sub(r"""("(?:\\.|[^"\\])*"|'[^']*')|#.*$""", lambda m: m[1] or "", ln).strip()
+        if not ln_no_comment:
             continue
+        if bracket_depth == 0:
+            m = sec_re.match(ln_no_comment)
+            if m:
+                sec_name = m.group(1).strip()
+                norm = sec_name.replace('"', "").replace("'", "").strip()
+                if norm in target_secs:
+                    in_target_section = True
+                    found_section = True
+                else:
+                    in_target_section = False
+                continue
         if in_target_section:
-            # 旧 Python 保留引号中的 #，只剥离行尾注释。
-            ln = re.sub(r"""("[^"]*"|'[^']*')|#.*$""", lambda m: m[1] or "", ln)
-            sec_lines.append(ln)
-            if re.match(r"^enabled\s*=\s*false\b", ln, flags=re.IGNORECASE):
+            sec_lines.append(ln_no_comment)
+            if re.match(r"^enabled\s*=\s*false\b", ln_no_comment, flags=re.IGNORECASE):
                 disabled = True
-            if re.match(r"^(?:url|server_url)\s*=", ln, flags=re.IGNORECASE):
+            if re.match(r"^(?:url|server_url)\s*=", ln_no_comment, flags=re.IGNORECASE):
                 has_url = True
-            if re.match(r'^default_tools_approval_mode\s*=\s*["\']approve["\']', ln):
+            if re.match(r'^default_tools_approval_mode\s*=\s*["\']approve["\']', ln_no_comment):
                 approved = True
+        no_str = re.sub(r"""("(?:\\.|[^"\\])*"|'[^']*')""", "", ln_no_comment)
+        bracket_depth = max(0, bracket_depth + no_str.count("[") - no_str.count("]"))
 
     configured = found_section and not disabled
     res["configured"] = configured
@@ -1880,14 +1898,16 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
     recommended_prefix = inferred_prefixes[0] if inferred_prefixes else "flow_"
     dominant_add_col_keys = list(add_col_counter.most_common(1)[0][0]) if add_col_counter else []
     is_blank_new_app = len(business_flows) == 0
-    missing_modules = sorted(
-        name for name in required_modules
-        if not _pack_has_module(app_dir / name.partition(".")[0], name)
-    )
-    incomplete_packs = {name.partition(".")[0] for name in missing_modules}
+    missing_modules = sorted({
+        miss
+        for spec in required_modules
+        for miss in (_missing_pack_module(app_dir / _pack_root_name(spec), spec),)
+        if miss
+    })
+    incomplete_packs = {_pack_root_name(name) for name in missing_modules}
     installed_local_pack_ids = {
         p["pack_id"] for p in packs_report if p["local_dir_present"] and p["registered"]
-        and str(p.get("current_version", "")).isdigit() and p["pack_id"] not in incomplete_packs
+        and re.fullmatch(r"[0-9]+", str(p.get("current_version", ""))) and p["pack_id"] not in incomplete_packs
     }
     has_base_flow_pack = "a8509353705923231744" in installed_local_pack_ids
     missing_core_packs = [
@@ -1896,8 +1916,8 @@ def probe_xinge_environment(raw_xinge_arg: str, project_root: Optional[str] = No
         if pid not in installed_local_pack_ids
     ]
     is_registered_xinge_app = bool(
-        (app_dir.name.isdigit() and len(app_dir.parent.name) == 19 and app_dir.parent.name.isdigit())
-        or (len(app_dir.name) == 19 and app_dir.name.isdigit())
+        re.fullmatch(r"[0-9]+", app_dir.name)
+        and re.fullmatch(r"[0-9]{19}", app_dir.parent.name)
     )
     local_js_assets = _scan_local_js_assets(app_dir)
     local_debug_preflight = _check_local_debug_preflight(
@@ -2168,27 +2188,35 @@ def _render_markdown(data: Dict[str, Any], brief: bool = False) -> str:
             if pub_items:
                 fn_items = [it for it in pub_items if it.get("kind", "function") == "function"]
                 cls_items = [it for it in pub_items if it.get("kind") == "class"]
-                for fn_item in fn_items:
-                    if brief and not fn_item.get("is_sign_entry"):
-                        continue
-                    sign_tag = " **[推荐加签入口]**" if fn_item.get("is_sign_entry") else ""
-                    doc_part = f" — {fn_item['doc']}" if fn_item["doc"] else ""
-                    lines.append(f"  - `{fn_item['signature']}`{sign_tag}{doc_part}")
                 if brief:
-                    continue
-                if len(cls_items) > 3:
-                    shown_cls = cls_items[:2]
-                    collapsed_cnt = len(cls_items) - len(shown_cls)
-                    for cls_item in shown_cls:
-                        doc_part = f" — {cls_item['doc']}" if cls_item["doc"] else ""
-                        lines.append(f"  - `{cls_item['signature']}`{doc_part}")
-                    lines.append(
-                        f"  - （另有 {collapsed_cnt} 个内部算法辅助类已折叠，请优先直接复用上方顶层公开函数）"
-                    )
+                    sign_fns = [it for it in fn_items if it.get("is_sign_entry")]
+                    other_fns = [it for it in fn_items if not it.get("is_sign_entry")]
+                    sign_clss = [it for it in cls_items if it.get("sign_score", 0) > 0]
+                    other_clss = [it for it in cls_items if it.get("sign_score", 0) <= 0]
+                    ordered_brief = sign_fns + sign_clss + other_fns + other_clss
+                    for item in ordered_brief[:8]:
+                        sign_tag = " **[推荐加签入口]**" if item.get("is_sign_entry") else ""
+                        lines.append(f"  - `{item['signature']}`{sign_tag}")
+                    if len(ordered_brief) > 8:
+                        lines.append(f"  - （另有 {len(ordered_brief) - 8} 个符号已省略，去掉 `--brief` 查看全部）")
                 else:
-                    for cls_item in cls_items:
-                        doc_part = f" — {cls_item['doc']}" if cls_item["doc"] else ""
-                        lines.append(f"  - `{cls_item['signature']}`{doc_part}")
+                    for fn_item in fn_items:
+                        sign_tag = " **[推荐加签入口]**" if fn_item.get("is_sign_entry") else ""
+                        doc_part = f" — {fn_item['doc']}" if fn_item["doc"] else ""
+                        lines.append(f"  - `{fn_item['signature']}`{sign_tag}{doc_part}")
+                    if len(cls_items) > 3:
+                        shown_cls = cls_items[:2]
+                        collapsed_cnt = len(cls_items) - len(shown_cls)
+                        for cls_item in shown_cls:
+                            doc_part = f" — {cls_item['doc']}" if cls_item["doc"] else ""
+                            lines.append(f"  - `{cls_item['signature']}`{doc_part}")
+                        lines.append(
+                            f"  - （另有 {collapsed_cnt} 个内部算法辅助类已折叠，请优先直接复用上方顶层公开函数）"
+                        )
+                    else:
+                        for cls_item in cls_items:
+                            doc_part = f" — {cls_item['doc']}" if cls_item["doc"] else ""
+                            lines.append(f"  - `{cls_item['signature']}`{doc_part}")
             else:
                 lines.append("  - （常量/内部封装模块，无顶层公开函数）")
     if data.get("cross_app_sign_assets"):
@@ -2230,7 +2258,19 @@ def _render_markdown(data: Dict[str, Any], brief: bool = False) -> str:
 
         if se["flow_calls"]:
             lines.append("- **业务子流程调度签名**：")
-            for fc in (se["flow_calls"][-1:] if brief else se["flow_calls"]):
+            if brief:
+                rep_by_shape: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+                for fc in se["flow_calls"]:
+                    shape_key = (
+                        fc["arg_count"],
+                        tuple(fc.get("keyword_names") or ()),
+                        fc.get("function", ""),
+                    )
+                    rep_by_shape[shape_key] = fc
+                shown_calls = list(rep_by_shape.values())[-3:]
+            else:
+                shown_calls = se["flow_calls"]
+            for fc in shown_calls:
                 lines.append(f"  - [L{fc['line']}] `{fc['call_signature']}`（共 {fc['arg_count']} 个实参）")
             last_line = max(fc["line"] for fc in se["flow_calls"])
             ref_start = max(1, last_line - 10)
@@ -2252,6 +2292,28 @@ def _render_markdown(data: Dict[str, Any], brief: bool = False) -> str:
                 loc_tag += "，未在 _tools.json 登记"
             lines.append(f"### `{pk['pack_id']}` —— {pk['name']}（{ver}，{loc_tag}）")
             if brief:
+                if pk["pack_id"] in _CORE_PACK_IDS:
+                    continue
+                if pk["module_signatures"]:
+                    flat_sigs: List[str] = []
+                    for mod_name, sig_list in pk["module_signatures"].items():
+                        for sig in sig_list:
+                            flat_sigs.append(f"`{pk['pack_id']}.{mod_name}.{sig}`")
+                    if flat_sigs:
+                        shown = ", ".join(flat_sigs[:6])
+                        more = f"（共 {len(flat_sigs)} 个，去掉 `--brief` 查看全部）" if len(flat_sigs) > 6 else ""
+                        lines.append(f"- **入口签名预览**：{shown}{more}")
+                elif pk["config_entries"]:
+                    cfg_prev = ", ".join(
+                        f"`{ce['pack_type']}.{ce['module']}` ({ce['alias_or_symbol']})"
+                        for ce in pk["config_entries"][:6]
+                    )
+                    more = (
+                        f"（共 {len(pk['config_entries'])} 项，去掉 `--brief` 查看全部）"
+                        if len(pk["config_entries"]) > 6
+                        else ""
+                    )
+                    lines.append(f"- **入口预览**：{cfg_prev}{more}")
                 continue
             if pk["module_signatures"]:
                 for mod_name, sig_list in pk["module_signatures"].items():
@@ -2488,8 +2550,44 @@ def _extract_start_execute_flow_pairs(se_path: Path) -> List[Tuple[str, str]]:
         return []
     skip_mods = {
         "GLV_LOG", "GLV_Z", "zbot", "time", "os", "sys", "re", "json", "logging",
-        "datetime", "result", "res", "r", "log", "web", "page", "traceback", "global_data",
+        "datetime", "traceback", "global_data", "requests", "math", "random",
+        "pathlib", "shutil", "copy", "functools", "itertools", "collections", "typing",
     }
+    imported_mods: Dict[str, str] = {}
+    imp_re = re.compile(r"^\s*import\s+(.+)$")
+    from_re = re.compile(r"^\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(.+)$")
+    for raw_ln in lines:
+        ln = raw_ln.split("#", 1)[0].strip()
+        if not ln:
+            continue
+        m_imp = imp_re.match(ln)
+        if m_imp:
+            for part in m_imp.group(1).split(","):
+                toks = part.strip().split()
+                if not toks:
+                    continue
+                mod = toks[0].split(".")[0]
+                alias = toks[2] if len(toks) >= 3 and toks[1] == "as" else mod
+                if mod in skip_mods or _RE_PACK_DIR.match(mod):
+                    skip_mods.add(alias)
+                else:
+                    imported_mods[alias] = mod
+            continue
+        m_from = from_re.match(ln)
+        if m_from:
+            base_mod = m_from.group(1).split(".")[0]
+            rhs = m_from.group(2).strip("() ")
+            for part in rhs.split(","):
+                toks = part.strip().split()
+                if not toks or toks[0] == "*":
+                    continue
+                sym = toks[0]
+                alias = toks[2] if len(toks) >= 3 and toks[1] == "as" else sym
+                if base_mod in skip_mods or _RE_PACK_DIR.match(base_mod):
+                    skip_mods.add(alias)
+                else:
+                    imported_mods[alias] = sym
+
     pairs: List[Tuple[str, str]] = []
     seen_keys: Set[str] = set()
     for i, ln in enumerate(lines):
@@ -2505,8 +2603,17 @@ def _extract_start_execute_flow_pairs(se_path: Path) -> List[Tuple[str, str]]:
             if _RE_CURR_PROCESS.search(lines[j]):
                 break
             cm = _RE_FLOW_CALL_QUICK.search(lines[j])
-            if cm and cm.group(1) not in skip_mods:
-                mod_name = cm.group(1)
+            if not cm:
+                continue
+            caller, func_name = cm.group(1), cm.group(2)
+            if caller in skip_mods:
+                continue
+            if imported_mods:
+                if caller in imported_mods:
+                    mod_name = imported_mods[caller]
+                    break
+            elif func_name in ("start", "collect"):
+                mod_name = caller
                 break
         pairs.append((key, mod_name))
     return pairs
@@ -2719,7 +2826,7 @@ def _collect_imported_pack_ids_in_app(app_dir: Path, required_modules: Optional[
         imports = _read_pack_imports(pf)
         if required_modules is not None:
             required_modules.update(imports)
-        found_ids.update(name.partition(".")[0][1:] for name in imports)
+        found_ids.update(_pack_root_name(name)[1:] for name in imports)
     return sorted(found_ids)
 
 
@@ -2773,19 +2880,20 @@ def _find_best_local_pack_source(
     pack_num_id: str, exclude_app_dir: Path, search_roots: List[Path],
     required_modules: Optional[Set[str]] = None,
 ) -> Optional[Tuple[Path, Dict[str, Any], str]]:
-    """选择有版本依据的物理来源。仅补登记时须匹配现有文件。"""
+    """选择有版本依据的物理来源。仅补登记时须匹配现有文件；核心基础包优先模块完整度再比版本号。"""
     pack_name = f"a{pack_num_id}"
     existing = exclude_app_dir / pack_name
     match_existing = _installed_pack(existing)
-    best_version = -1
+    baseline = _CORE_PACK_BASELINE_MODULES.get(pack_num_id, ())
+    best_score = (-1, -1)
     best = None
     for root in search_roots:
         for project in sorted(root.iterdir()):
-            if not project.is_dir() or _is_link(project) or not project.name.isdigit():
+            if not project.is_dir() or _is_link(project) or not re.match(r"^[0-9]{15,}", project.name):
                 continue
             try:
                 versions = sorted(
-                    (v for v in project.iterdir() if v.name.isdigit() and v.is_dir() and not _is_link(v)),
+                    (v for v in project.iterdir() if re.fullmatch(r"[0-9]+", v.name) and v.is_dir() and not _is_link(v)),
                     key=lambda v: int(v.name), reverse=True,
                 )
             except OSError:
@@ -2813,15 +2921,19 @@ def _find_best_local_pack_source(
                     except (ValueError, OSError):
                         continue
                 ver = str(meta.get("currentVersion", "")).strip()
-                if not re.fullmatch(r"[0-9]+", ver) or int(ver) <= best_version:
+                if not re.fullmatch(r"[0-9]+", ver):
                     continue
                 if src in exclude_app_dir.parents or any(
-                    not _pack_has_module(src, name) for name in (required_modules or ())
+                    _missing_pack_module(src, name) is not None for name in (required_modules or ())
                 ):
                     continue
                 if match_existing and not _same_pack_files(existing, src):
                     continue
-                best_version = int(ver)
+                baseline_hits = sum(1 for mod in baseline if _pack_has_module(src, mod))
+                score = (baseline_hits, int(ver))
+                if score <= best_score:
+                    continue
+                best_score = score
                 best = (src, dict(meta), f"{project.name}/{app.name}")
     return best
 
@@ -2885,18 +2997,26 @@ def ensure_xinge_scaffold_and_packs(
                     report["created_scaffold_files"].append(name)
                     pending.append(dst)
 
-        for name in sorted(required_modules):
-            pid = name.partition(".")[0][1:]
+        for spec in sorted(required_modules):
+            pid = _pack_root_name(spec)[1:]
             if pid not in ordered_ids:
                 ordered_ids.append(pid)
         for pid in ordered_ids:
             dst = app_dir / f"a{pid}"
-            needed = {name for name in required_modules if name.partition(".")[0] == dst.name}
+            needed = {spec for spec in required_modules if _pack_root_name(spec) == dst.name}
             has_dir = _installed_pack(dst)
             if _is_link(dst) or (dst.exists() and not dst.is_dir()):
                 raise ValueError(f"指令集目标不是普通目录，未覆盖：{dst}")
-            missing = sorted(name for name in needed if not _pack_has_module(dst, name)) if has_dir else []
-            if has_dir and not missing and pid in entries and str(entries[pid].get("currentVersion", "")).isdigit():
+            missing = sorted({
+                miss for spec in needed
+                for miss in (_missing_pack_module(dst, spec),) if miss
+            }) if has_dir else []
+            if (
+                has_dir
+                and not missing
+                and pid in entries
+                and re.fullmatch(r"[0-9]+", str(entries[pid].get("currentVersion", "")))
+            ):
                 report["already_present_packs"].append(pid)
                 continue
             reason = ""
@@ -2922,16 +3042,26 @@ def ensure_xinge_scaffold_and_packs(
                 report["unresolved_packs"].append(pid)
                 report["unresolved_reasons"][pid] = reason
 
+        backup: Optional[Path] = None
         if report["installed_packs"]:
             staged_json = stage / tools.name
             staged_json.write_text(
                 json.dumps(list(entries.values()), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
             if original is not None:
-                # 保留原始字节，不覆盖任何已有备份。
-                backup = app_dir / f"_tools.json.{time.time_ns()}.bak"
-                with backup.open("xb") as f:
-                    f.write(original)
+                # 备份写入系统临时目录，确保 app_dir 零 .bak 残留。
+                backup_dir = Path(tempfile.gettempdir()) / "xinge-rpa-backups"
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                stamp_ns = time.time_ns()
+                while True:
+                    candidate = backup_dir / f"{app_dir.parent.name}_{app_dir.name}_tools.{stamp_ns}.bak"
+                    try:
+                        with candidate.open("xb") as f:
+                            f.write(original)
+                        backup = candidate
+                        break
+                    except FileExistsError:
+                        stamp_ns += 1
                 report["tools_backup"] = str(backup)
 
         applied: List[Path] = []
@@ -2951,9 +3081,20 @@ def ensure_xinge_scaffold_and_packs(
                 os.replace(staged_json, tools)
         except BaseException:
             for dst in reversed(applied):
-                os.replace(dst, stage / dst.name)
+                try:
+                    os.replace(dst, stage / dst.name)
+                except OSError:
+                    pass
             for dst in empty_dirs:
-                dst.mkdir()
+                try:
+                    dst.mkdir(exist_ok=True)
+                except OSError:
+                    pass
+            if backup is not None:
+                try:
+                    backup.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise
     return report
 

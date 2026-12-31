@@ -110,29 +110,38 @@ def start(start_date, end_date, account, shop_name, flow_name):
                 raise ValueError(f'{execute_tag}，[第{page_num}页查询] 响应为空，请核实登录与接口状态')
             resp_json = json.loads(raw_resp) if isinstance(raw_resp, str) else raw_resp
             if not isinstance(resp_json, dict) or str(resp_json.get('code')) not in ('0', '200'):
-                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 业务状态异常')
+                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 接口返回异常：{str(raw_resp)[:200]}')
             data_obj = resp_json.get('data')
             if not isinstance(data_obj, dict) or not isinstance(data_obj.get('list'), list):
-                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 缺少预期明细列表')
+                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 缺少预期明细列表：{str(raw_resp)[:200]}')
             page_items = data_obj['list']
-            if data_obj.get('total') is not None:
-                if total is not None and total != int(data_obj['total']):
-                    raise ValueError(f'{execute_tag}，[分页核对] 查询期间总数变化，请核对筛选条件或数据快照')
-                total = int(data_obj['total'])
-            if page_num == 1 or page_num % 5 == 0 or not page_items or len(page_items) < page_size:
-                GLV_LOG.p().info(f'{execute_tag}，[第{page_num}页查询] 返回 {len(page_items)} 条，总数={total}')
+            raw_total = data_obj.get('total')
+            if raw_total not in (None, ''):
+                parsed_total = int(raw_total)
+                if parsed_total > 0 or total is None:
+                    total = parsed_total
+            if (
+                page_num == 1
+                or page_num % 5 == 0
+                or not page_items
+                or len(page_items) < page_size
+                or (total is not None and len(all_rows) + len(page_items) >= total)
+            ):
+                GLV_LOG.p().info(f'{execute_tag}，[第{page_num}页查询] 返回 {len(page_items)} 条，总数={total}，响应：{str(raw_resp)[:300]}')
             if page_items and page_items == last_page:
-                raise ValueError(f'{execute_tag}，[第{page_num}页查询] 连续两页重复，核实分页参数')
-            all_rows.extend(page_items)
-            if len(all_rows) > 1048575:
-                raise ValueError(f'{execute_tag}，明细超过单张 Excel 可写行数，请按业务分段')
-            if total is not None:
-                if len(all_rows) > total or (not page_items and len(all_rows) < total):
-                    raise ValueError(f'{execute_tag}，[分页核对] 已取 {len(all_rows)} 条，与总数 {total} 不符')
-                if len(all_rows) == total:
+                if total is None:
                     break
-            elif not page_items:
-                # 无总数且未证实短页就是末页时，以空页为止，防止服务端缩小 pageSize 导致漏数。
+                if len(all_rows) < total:
+                    raise ValueError(f'{execute_tag}，[第{page_num}页查询] 未取满总数({len(all_rows)}/{total})却重复返回同一页，请核实分页参数')
+                break
+            all_rows.extend(page_items)
+            if not page_items:
+                if total is not None and total > 0 and not all_rows:
+                    raise ValueError(f'{execute_tag}，[第{page_num}页查询] 接口声明总数={total}但明细列表为空，请核对列表字段')
+                break
+            if total is not None and len(all_rows) >= total:
+                break
+            if total is None and len(page_items) < page_size:
                 break
             last_page = page_items
             page_num += 1
